@@ -57,11 +57,12 @@ func stampMeasure58Event() measure58Stamp {
 	return nextMeasure58StampLocked()
 }
 
-func traceMeasure58Playback(engine uint64, command string) {
-	stamp := stampMeasure58Event()
-	if measure58Trace != nil && stamp.sequence != 0 {
+func traceMeasure58Playback(engine uint64, command string, started measure58Stamp, result uintptr) {
+	if measure58Trace != nil && started.sequence != 0 {
+		returned := stampMeasure58Event()
 		measure58Trace(map[string]any{"event": "mf-playback-command", "command": command, "engine_id": engine,
-			"trace_sequence": stamp.sequence, "utc_ns": stamp.utcNS})
+			"trace_sequence": started.sequence, "utc_ns": started.utcNS, "hresult": uint32(result),
+			"returned_trace_sequence": returned.sequence, "returned_utc_ns": returned.utcNS})
 	}
 }
 

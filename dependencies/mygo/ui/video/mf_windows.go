@@ -722,13 +722,13 @@ func (e *mfEngine) Play() {
 		e.state = media.Ready
 	}
 	e.mu.Unlock()
-	traceMeasure58Playback(e.id, "play")
-	call(e.engine, enginePlay)
+	started := stampMeasure58Event()
+	traceMeasure58Playback(e.id, "play", started, call(e.engine, enginePlay))
 }
 
 func (e *mfEngine) Pause() {
-	traceMeasure58Playback(e.id, "pause")
-	call(e.engine, enginePause)
+	started := stampMeasure58Event()
+	traceMeasure58Playback(e.id, "pause", started, call(e.engine, enginePause))
 }
 
 func (e *mfEngine) Seek(d time.Duration) {

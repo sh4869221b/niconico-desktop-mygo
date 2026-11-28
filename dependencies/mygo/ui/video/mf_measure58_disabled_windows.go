@@ -8,7 +8,7 @@ func traceMeasure58Seek(time.Duration, uintptr) {}
 
 func skipMeasure58PausedStep() bool { return false }
 
-func traceMeasure58Playback(uint64, string) {}
+func traceMeasure58Playback(uint64, string, measure58Stamp, uintptr) {}
 
 type measure58Stamp struct{}
 

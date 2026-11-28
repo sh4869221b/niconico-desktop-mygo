@@ -84,7 +84,7 @@ python tools/issue58/summarize.py baseline-player.jsonl baseline-http.jsonl
 
 - 対照アームでは `MYGO_HLS_SUPPRESS_PAUSED_STEP` を未設定にします。比較アームでは起動前に `$env:MYGO_HLS_SUPPRESS_PAUSED_STEP = '1'` を設定します。比較アームで抑止するのは通常シーク後の単発 FrameStep です。初回映像の準備処理は別です。`player_config.suppress_paused_step` でアームを確認し、終了後に変数を削除します。
 - シーク成功は、目標付近の PTS の転送と画面のタイムコードが一致し、手動で再生を指示するまで一時停止が続くことです。`step_called` と `step_suppressed` を比較し、`no_sentinel` など FrameStep の条件を満たさなかった試行は別集計します。HTTP は同じ最初の 10 秒枠で GET 件数と追加 URL＋Range を照合します。初回表示の失敗と F9 までに確認できなかった結果も記録します。
-- 再生再開と新しいシークの優先は、主比較とは別に確認します。Play をできるだけ早く押し、`playback_commands` の `play` が FrameStep の呼び出しと完了通知の間に実際に入った試行だけを競合の証拠とします。直後の別目標へのシークでは最後に要求したタイムコードへ進むことと、旧目標への巻き戻りがないことを確認します。Play が再生に移ったかは画面の進行で確認します。実際に順序が重なる試行を取れなかった場合は競合未検証です。
+- 再生再開と新しいシークの優先は、主比較とは別に確認します。Play をできるだけ早く押し、`playback_commands` の `play` が FrameStep の呼び出し後に始まり、完了通知前に戻った試行を競合の証拠とします。Play の HRESULT と画面の進行を併記します。直後の別目標へのシークでは最後に要求したタイムコードへ進むことと、旧目標への巻き戻りがないことを確認します。実際に順序が重なる試行を取れなかった場合は競合未検証です。
 
 | 条件/試行 | Seek 数 | segment GET 数 / 重複 URL+Range 数 | 最終 Seek →位置が連続進行するまで ms | 目視/音声の再開 ms | エラー |
 |---|---:|---:|---:|---:|---|

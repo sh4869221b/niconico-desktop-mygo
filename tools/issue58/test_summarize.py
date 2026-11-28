@@ -58,12 +58,13 @@ class TrialSummary(unittest.TestCase):
         self.assertEqual(observed["last_seek_to_near_target_transfer_ms"], 460)
 
         play = dict(event="mf-playback-command", command="play", engine_id=7, utc_ns=1_395_000_000,
-                    trace_sequence=19)
-        completed["trace_sequence"] = 20
-        raced, = summarize([start, seek, same_clock, frame, play, completed, step, shown, end], [])
+                    trace_sequence=19, hresult=0, returned_trace_sequence=20, returned_utc_ns=1_397_000_000)
+        completed["trace_sequence"] = 21
+        raced, = summarize([start, seek, same_clock, frame, completed, play, step, shown, end], [])
         observed = raced["frame_observations"]
         self.assertLess(observed["frame_step_calls"][0]["trace_sequence"], observed["playback_commands"][0]["trace_sequence"])
-        self.assertLess(observed["playback_commands"][0]["trace_sequence"], observed["frame_step_completions"][0]["trace_sequence"])
+        self.assertLess(observed["playback_commands"][0]["returned_trace_sequence"],
+                        observed["frame_step_completions"][0]["trace_sequence"])
 
     def test_reports_video_transfer_separately_from_a_confirmed_clock(self):
         target = 80_000_000_000

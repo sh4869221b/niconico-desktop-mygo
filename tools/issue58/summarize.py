@@ -124,7 +124,8 @@ def frame_observations(seeks, events):
         frame_step_completions=[dict(engine_id=row["engine_id"], trace_sequence=row["trace_sequence"], utc_ns=row["utc_ns"])
                                 for row in after if row["event"] == "mf-step-completed"],
         playback_commands=[dict(engine_id=row["engine_id"], trace_sequence=row["trace_sequence"],
-                                utc_ns=row["utc_ns"], command=row["command"])
+                                utc_ns=row["utc_ns"], command=row["command"], hresult=row["hresult"],
+                                returned_trace_sequence=row["returned_trace_sequence"], returned_utc_ns=row["returned_utc_ns"])
                            for row in after if row["event"] == "mf-playback-command"],
         dropped_frame_step_callbacks=sum(row["dropped"] for row in after if row["event"] == "mf-step-trace-overflow"),
     )
