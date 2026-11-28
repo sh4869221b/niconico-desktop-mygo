@@ -179,13 +179,13 @@ func TestAsyncPinUndoRereadsAndPreservesTheOriginalPosition(t *testing.T) {
 	view.Frame()
 	clickLibraryControl(t, view, "元に戻す")
 	b.undoLibraryRemoval()
-	if !b.undoPending || b.librarySaves.pending != 1 {
+	if b.undoPending == nil || b.librarySaves.pending != 1 {
 		t.Fatal("a second undo was accepted before the first finished")
 	}
 	receive()
 	got, err := loadLibrary(b.libraryPath)
 	if err != nil || !slices.Equal(got.Pins, []entry{external, a, middle, c}) ||
-		!slices.Equal(b.data.Pins, got.Pins) || b.undoRemoval != nil || b.undoPending {
+		!slices.Equal(b.data.Pins, got.Pins) || b.undoRemoval != nil || b.undoPending != nil {
 		t.Fatalf("undo did not retain placement and an intervening write: %+v (%v)", got.Pins, err)
 	}
 }
@@ -293,6 +293,9 @@ func TestPlayerSwitchKeepsOutgoingProgressWhenSaveQueueIsFull(t *testing.T) {
 				p.recordWebSnapshot([]any{old.target, old.key, 30.0, true, 123.0, false}, old)
 			}
 			b.recordVideo(p, old.link, "outgoing video")
+			if p.native != nil {
+				p.native.recorded = true
+			}
 			receive()
 			if b.data.History[0].PositionKnown {
 				t.Fatal("the outgoing sample was already on disk")
@@ -354,5 +357,82 @@ func TestPlayerSwitchKeepsOutgoingProgressWhenSaveQueueIsFull(t *testing.T) {
 				t.Fatalf("the outgoing position was lost: %+v (%v)", got.History, err)
 			}
 		})
+	}
+}
+
+func TestInitialNativeHistoryIsRetriedAfterTheQueueFrees(t *testing.T) {
+	b, receive := newLibrarySaveTestBrowser(t, library{})
+	stream, err := ui.NewVideoPlayer(danmakuTestVideo{image.NewRGBA(image.Rect(0, 0, 40, 30))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	stream.Pause()
+	stream.Seek(13 * time.Second)
+	n := &nativePlayer{stream: stream}
+	p := &playerWindow{target: b.current(), mode: nativePlayback, native: n}
+	b.player = p
+	unlock := holdLibraryTestLock(t, b.libraryPath)
+	for range librarySaveQueueCapacity {
+		if !b.mutateLibrary(func(*library) bool { return false }, nil) {
+			t.Fatal("could not fill the queue")
+		}
+	}
+	view := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 1000, 750)
+	view.Frame()
+	if !stream.Ready() || n.recorded || p.queuedHistoryVisit != nil || b.requestLibraryClose() {
+		t.Fatal("the full queue marked an unrecorded visit as recorded or allowed closing")
+	}
+	unlock()
+	receive()
+	view.Frame()
+	if !n.recorded || p.queuedHistoryVisit == nil {
+		t.Fatal("the native view did not retry after a queue slot became available")
+	}
+	if b.requestLibraryClose() {
+		t.Fatal("close did not wait for history and the final sample")
+	}
+	for range librarySaveQueueCapacity + 1 {
+		receive()
+	}
+	result, err := loadLibrary(b.libraryPath)
+	if err != nil || len(result.History) != 1 || !result.History[0].PositionKnown ||
+		result.History[0].PositionSeconds != stream.Position().Seconds() || !b.libraryCloseReady {
+		t.Fatalf("retry or close lost the outgoing native visit: %+v (%v)", result, err)
+	}
+}
+
+func TestLibraryCloseFlushesHistoryAfterPendingUndo(t *testing.T) {
+	b, receive := newLibrarySaveTestBrowser(t, library{})
+	r := routeFor(b.current())
+	p := &playerWindow{target: r.target, mode: webPlayback}
+	b.player = p
+	b.recordVideo(p, r.link, "fixture")
+	receive()
+	p.recordWebSnapshot([]any{r.target, r.key, 10.0, true, 123.0, false}, r)
+	b.recordPlaybackProgress(p, time.Now(), true)
+	receive()
+	b.history = true
+	b.remove(b.data.History[0])
+	receive()
+	if len(b.data.History) != 0 || !p.historySuppressed[r.link] {
+		t.Fatal("fixture deletion did not suppress further writes")
+	}
+	p.recordWebSnapshot([]any{r.target, r.key, 43.0, true, 123.0, false}, r)
+	unlock := holdLibraryTestLock(t, b.libraryPath)
+	b.undoLibraryRemoval()
+	if b.requestLibraryClose() || b.librarySaves.pending != 2 || b.undoPending == nil {
+		t.Fatal("close did not queue the final sample after the undo")
+	}
+	unlock()
+	receive()
+	if b.libraryCloseReady {
+		t.Fatal("close was allowed before updating restored history")
+	}
+	receive()
+	result, err := loadLibrary(b.libraryPath)
+	if err != nil || len(result.History) != 1 || result.History[0].PositionSeconds != 43 ||
+		!result.History[0].PositionKnown || !b.libraryCloseReady || p.historySuppressed[r.link] {
+		t.Fatalf("undo and close did not save the final position: %+v (%v)", result, err)
 	}
 }

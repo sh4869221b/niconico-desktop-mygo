@@ -32,8 +32,9 @@ func (b *browser) submitLibrarySave(request librarySaveRequest) bool {
 	if b.closed || b.librarySessionEnding {
 		return false
 	}
+	before := b.librarySaves.message
 	accepted := b.librarySaves.submit(request)
-	if b.win != nil {
+	if b.win != nil && (accepted || b.librarySaves.message != before) {
 		b.win.Invalidate()
 	}
 	return accepted
@@ -60,6 +61,9 @@ func (b *browser) receiveLibrarySave(s *librarySaveSession, result librarySaveRe
 	b.finishLibraryClose(s)
 	if b.win != nil && !b.closed {
 		b.win.Invalidate()
+	}
+	if p := b.player; result.err == nil && !b.closed && p != nil && p.win != nil && p.native != nil && !p.native.recorded {
+		p.win.Invalidate()
 	}
 }
 

@@ -79,7 +79,7 @@ func (b *browser) remove(e entry) {
 
 func (b *browser) undoLibraryRemoval() {
 	u := b.undoRemoval
-	if u == nil || b.undoPending {
+	if u == nil || b.undoPending != nil {
 		return
 	}
 	if b.storeWarning != "" {
@@ -115,7 +115,7 @@ func (b *browser) undoLibraryRemoval() {
 		*items = slices.Insert(*items, i, u.item)
 		return true
 	}, func(_, saved bool) {
-		b.undoPending = false
+		b.undoPending = nil
 		if full {
 			if saved {
 				b.reportStatus("件数が上限のため元に戻せません。")
@@ -132,6 +132,6 @@ func (b *browser) undoLibraryRemoval() {
 			b.reportStatus(u.item.Title + "を元に戻しました。")
 		}
 	}) && b.librarySaves != nil {
-		b.undoPending = true
+		b.undoPending = u
 	}
 }

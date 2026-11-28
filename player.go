@@ -33,6 +33,7 @@ type playerWindow struct {
 	historyTarget          string     // saved watch URL before applying a generated resume position
 	shareNotice            string
 	progressSaveNotice     string
+	webHistoryPending      bool
 	webVideo               string // the video currently allowed in this WebView
 	returningToVideo       bool
 	playedWatch            screenRoute
@@ -48,6 +49,7 @@ func (p *playerWindow) resumeHistory(video string) {
 	p.historyVisitURL = ""
 	p.historyVisitAt, p.lastHistoryWrite = time.Time{}, time.Time{}
 	p.queuedHistoryVisit = nil
+	p.webHistoryPending = false
 }
 
 func (p *playerWindow) visitWebVideo(video string) {
@@ -579,10 +581,11 @@ func (b *browser) observePlayerPage(p *playerWindow, page *mygo.Page, active fun
 	if d.observe(raw, route) {
 		if d.video != "" {
 			p.visitWebVideo(d.video)
-			b.recordVideo(p, d.video, d.title)
+			p.webHistoryPending = true
 		}
 		p.setWebTitle()
 	}
+	b.retryWebHistory(p)
 	if route.kind == screenVideo {
 		p.applyWebRestore(page, route)
 		p.captureWebPosition(page)
@@ -598,7 +601,7 @@ func (b *browser) observePlayerPage(p *playerWindow, page *mygo.Page, active fun
 	revision, video := d.revision, d.video
 	applyTitle := func(title string) {
 		if active() && routeFor(page.URL()).link == video && !page.IsLoading() && d.acceptTitle(revision, video, title) {
-			b.recordVideo(p, video, d.title)
+			p.webHistoryPending = !b.recordVideo(p, video, d.title)
 			p.setWebTitle()
 		}
 	}
@@ -633,6 +636,13 @@ func (b *browser) observePlayerPage(p *playerWindow, page *mygo.Page, active fun
 			}
 		})
 	}()
+}
+
+func (b *browser) retryWebHistory(p *playerWindow) bool {
+	if p.webHistoryPending {
+		p.webHistoryPending = !b.recordVideo(p, p.document.video, p.document.title)
+	}
+	return !p.webHistoryPending
 }
 
 func watchResponseTitle(value any, raw, videoID string) string {

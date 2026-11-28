@@ -33,7 +33,7 @@ type browser struct {
 	libraryCloseReady             bool
 	libraryClosePreparing         bool
 	librarySessionEnding          bool
-	undoPending                   bool
+	undoPending                   *libraryRemoval
 	pendingPinAdds                map[string]int
 	history, loaded, closed       bool
 	showLibrary                   bool
@@ -454,10 +454,10 @@ func (b *browser) changeLibrary(edit func(*library) bool) (changed, saved bool) 
 	return changed, true
 }
 
-func (b *browser) recordVideo(p *playerWindow, raw, title string) {
+func (b *browser) recordVideo(p *playerWindow, raw, title string) bool {
 	e, ok := makeEntry(raw, title)
 	if p == nil || b.player != p || !ok || e.Kind != "動画" {
-		return
+		return true
 	}
 	if p.historyTarget != "" {
 		if saved, ok := makeEntry(p.historyTarget, title); ok && saved.URL == e.URL {
@@ -526,13 +526,14 @@ func (b *browser) recordVideo(p *playerWindow, raw, title string) {
 				*visit = recordedAt
 			}
 		}}
-		if b.submitLibrarySave(request) && !suppressHistory {
+		accepted := b.submitLibrarySave(request)
+		if accepted && !suppressHistory {
 			if newVisit || p.queuedHistoryVisit == nil {
 				p.lastHistoryWrite = time.Time{}
 			}
 			p.historyVisitURL, p.queuedHistoryVisit = e.URL, visit
 		}
-		return
+		return accepted
 	}
 	b.changeLibrary(edit)
 	if recording {
@@ -544,6 +545,7 @@ func (b *browser) recordVideo(p *playerWindow, raw, title string) {
 	if b.win != nil {
 		b.win.Invalidate()
 	}
+	return true
 }
 
 func (b *browser) updatePinTitle(raw, title string) {
@@ -680,7 +682,7 @@ func (b *browser) draw(c *ui.Context) {
 		if savingLibrary || b.undoRemoval != nil || b.ngReadWarning != "" || b.status != "" || b.storeWarning != "" || b.official && b.commentLanguageWarning {
 			ui.Row(c).FillWidth().Wrap().Padding(5, 12).Gap(8).Background(t.Surface).Children(func() {
 				b.drawLibrarySaveStatus(c)
-				if b.undoRemoval != nil && ui.Button(c, "元に戻す").Disabled(b.undoPending).Clicked() {
+				if b.undoRemoval != nil && ui.Button(c, "元に戻す").Disabled(b.undoPending != nil).Clicked() {
 					b.undoLibraryRemoval()
 				}
 				if b.status != "" {

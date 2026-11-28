@@ -68,8 +68,15 @@ func (b *browser) savePlaybackProgress(p *playerWindow, now time.Time, force, fi
 	key, kind := canonical(raw)
 	visit := p.historyVisitAt
 	queuedVisit := p.queuedHistoryVisit
-	if kind != "動画" || key != p.historyVisitURL || (visit.IsZero() && queuedVisit == nil) || p.historySuppressed[key] {
+	if kind != "動画" || key != p.historyVisitURL || (visit.IsZero() && queuedVisit == nil) {
 		return true
+	}
+	if p.historySuppressed[key] {
+		undo := b.undoPending
+		if undo == nil || !undo.history || undo.player != p || undo.suppressed || undo.item.URL != key {
+			return true
+		}
+		// The worker restores this visit before applying the queued sample.
 	}
 	if !force && p.lastHistoryCompleted == completed && !p.lastHistoryWrite.IsZero() && now.Sub(p.lastHistoryWrite) < historyProgressInterval {
 		return true
@@ -125,6 +132,19 @@ func (b *browser) savePlaybackProgress(p *playerWindow, now time.Time, force, fi
 	return accepted
 }
 func (b *browser) flushPlayerProgress(p *playerWindow) bool {
+	if p == nil || b.player != p {
+		return true
+	}
+	if n := p.native; n != nil && !n.recorded && n.stream != nil &&
+		n.stream.Ready() && !n.stream.Preparing() && n.stream.Err() == nil {
+		n.recorded = b.recordVideo(p, p.target, p.title)
+		if !n.recorded {
+			return false
+		}
+	}
+	if !b.retryWebHistory(p) {
+		return false
+	}
 	if p.native == nil && p.view != nil {
 		p.captureWebPosition(p.view.Page())
 	}

@@ -352,8 +352,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 				n.startAt = 0
 			}
 			if !n.recorded {
-				n.recorded = true
-				b.recordVideo(p, p.target, p.title)
+				n.recorded = b.recordVideo(p, p.target, p.title)
 			}
 		}
 		current, confirmed := s.ConfirmedPosition()
