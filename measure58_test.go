@@ -64,10 +64,13 @@ func TestMeasure58(t *testing.T) {
 	defer f.Close()
 	seek58Log = json.NewEncoder(f)
 	defer func() { seek58Log = nil }()
-	_ = seek58Log.Encode(map[string]any{"event": "config", "utc_ns": time.Now().UnixNano(), "go_version": runtime.Version()})
+	suppressPausedStep := os.Getenv("MYGO_HLS_SUPPRESS_PAUSED_STEP") == "1"
+	_ = seek58Log.Encode(map[string]any{"event": "config", "utc_ns": time.Now().UnixNano(), "go_version": runtime.Version(),
+		"suppress_paused_step": suppressPausedStep})
 	mygo.App.SetName("MyGo Issue 58 measurement")
 	var openErr error
 	mygo.App.WhenReady(func() {
+		video.SetMeasure58SuppressPausedStep(suppressPausedStep)
 		s, err := video.OpenURL(u.String())
 		if err != nil {
 			openErr = err

@@ -6,9 +6,13 @@ import "time"
 
 func traceMeasure58Seek(time.Duration, uintptr) {}
 
+func skipMeasure58PausedStep() bool { return false }
+
+func traceMeasure58Playback(uint64, string) {}
+
 type measure58Stamp struct{}
 
-func stampMeasure58Step() measure58Stamp { return measure58Stamp{} }
+func stampMeasure58Event() measure58Stamp { return measure58Stamp{} }
 
 func (*mfEngine) recordMeasure58StepCompleted() {}
 

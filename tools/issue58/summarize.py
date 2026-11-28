@@ -123,6 +123,9 @@ def frame_observations(seeks, events):
                           for row in frames if "step_call_sequence" in row],
         frame_step_completions=[dict(engine_id=row["engine_id"], trace_sequence=row["trace_sequence"], utc_ns=row["utc_ns"])
                                 for row in after if row["event"] == "mf-step-completed"],
+        playback_commands=[dict(engine_id=row["engine_id"], trace_sequence=row["trace_sequence"],
+                                utc_ns=row["utc_ns"], command=row["command"])
+                           for row in after if row["event"] == "mf-playback-command"],
         dropped_frame_step_callbacks=sum(row["dropped"] for row in after if row["event"] == "mf-step-trace-overflow"),
     )
 
@@ -202,6 +205,7 @@ if __name__ == "__main__":
     player = read_rows(args.player)
     segments = segment_ends(args.playlist.read_text(encoding="utf-8-sig").splitlines()) if args.playlist else ()
     print(json.dumps({"http_config": next((r for r in http if r["event"] == "config"), None),
+                      "player_config": next((r for r in player if r["event"] == "config"), None),
                       "startup": next((r for r in player if r["event"] == "startup-result"), None),
                       "native_failure": next((r for r in player if r["event"] == "native-stream-failure"), None),
                       "trials": summarize(player, http, segments)}, ensure_ascii=False, indent=2))

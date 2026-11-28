@@ -11,6 +11,14 @@ import (
 // callback only queues a timestamp and sequence while a trial is active.
 var measure58Trace func(map[string]any)
 
+// SetMeasure58SuppressPausedStep selects the HLS benchmark's comparison arm.
+// Set it on the UI thread before opening the player.
+func SetMeasure58SuppressPausedStep(skip bool) { measure58SuppressPausedStep = skip }
+
+var measure58SuppressPausedStep bool
+
+func skipMeasure58PausedStep() bool { return measure58SuppressPausedStep }
+
 var measure58Steps struct {
 	sync.Mutex
 	active   bool
@@ -40,13 +48,21 @@ func SetMeasure58Trace(trace func(map[string]any)) {
 	measure58Trace = trace
 }
 
-func stampMeasure58Step() measure58Stamp {
+func stampMeasure58Event() measure58Stamp {
 	measure58Steps.Lock()
 	defer measure58Steps.Unlock()
 	if !measure58Steps.active {
 		return measure58Stamp{}
 	}
 	return nextMeasure58StampLocked()
+}
+
+func traceMeasure58Playback(engine uint64, command string) {
+	stamp := stampMeasure58Event()
+	if measure58Trace != nil && stamp.sequence != 0 {
+		measure58Trace(map[string]any{"event": "mf-playback-command", "command": command, "engine_id": engine,
+			"trace_sequence": stamp.sequence, "utc_ns": stamp.utcNS})
+	}
 }
 
 func nextMeasure58StampLocked() measure58Stamp {

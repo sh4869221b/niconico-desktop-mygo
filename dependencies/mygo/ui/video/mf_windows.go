@@ -471,6 +471,7 @@ const (
 	stepNoExtension
 	stepNotPaused
 	stepCalled
+	stepSuppressed
 )
 
 func (e *mfEngine) Frame(time.Time) (media.Picture, bool, bool) {
@@ -504,12 +505,14 @@ func (e *mfEngine) Frame(time.Time) (media.Picture, bool, bool) {
 			decision = stepNoExtension
 		case call(e.engine, engineIsPaused) == 0:
 			decision = stepNotPaused
+		case skipMeasure58PausedStep():
+			decision = stepSuppressed
 		default:
 			// A seek of a paused video landed with no picture, which then
 			// never comes (Media Foundation on Windows on Arm, about one
 			// seek in three): a step forward shows the one there, and
 			// keeps the position.
-			stepStamp = stampMeasure58Step()
+			stepStamp = stampMeasure58Event()
 			step = call(e.ex, engineExFrameStep, 1)
 			decision = stepCalled
 		}
@@ -719,10 +722,14 @@ func (e *mfEngine) Play() {
 		e.state = media.Ready
 	}
 	e.mu.Unlock()
+	traceMeasure58Playback(e.id, "play")
 	call(e.engine, enginePlay)
 }
 
-func (e *mfEngine) Pause() { call(e.engine, enginePause) }
+func (e *mfEngine) Pause() {
+	traceMeasure58Playback(e.id, "pause")
+	call(e.engine, enginePause)
+}
 
 func (e *mfEngine) Seek(d time.Duration) {
 	e.mu.Lock()

@@ -49,6 +49,22 @@ class TrialSummary(unittest.TestCase):
         self.assertEqual(observed["frame_step_completions"], [dict(engine_id=7, trace_sequence=19, utc_ns=1_400_000_000)])
         self.assertEqual(observed["last_seek_to_near_target_transfer_ms"], 460)
 
+        suppressed = dict(frame, utc_ns=1_410_000_000, seeking=False, sentinel_pts=True, has_extension=True,
+                          paused_at_step_check=True, landing_step_decision="step_suppressed")
+        compared, = summarize([start, seek, same_clock, frame, suppressed, shown, end], [])
+        observed = compared["frame_observations"]
+        self.assertEqual(observed["first_consumed_landing_poll"]["landing_step_decision"], "step_suppressed")
+        self.assertEqual(observed["frame_step_calls"], [])
+        self.assertEqual(observed["last_seek_to_near_target_transfer_ms"], 460)
+
+        play = dict(event="mf-playback-command", command="play", engine_id=7, utc_ns=1_395_000_000,
+                    trace_sequence=19)
+        completed["trace_sequence"] = 20
+        raced, = summarize([start, seek, same_clock, frame, play, completed, step, shown, end], [])
+        observed = raced["frame_observations"]
+        self.assertLess(observed["frame_step_calls"][0]["trace_sequence"], observed["playback_commands"][0]["trace_sequence"])
+        self.assertLess(observed["playback_commands"][0]["trace_sequence"], observed["frame_step_completions"][0]["trace_sequence"])
+
     def test_reports_video_transfer_separately_from_a_confirmed_clock(self):
         target = 80_000_000_000
         player = [

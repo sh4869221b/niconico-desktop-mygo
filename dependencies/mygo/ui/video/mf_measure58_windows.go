@@ -23,6 +23,7 @@ func (e *mfEngine) traceMeasure58Frame(tick uintptr, pts int64, transferred bool
 	decisions := [...]string{
 		stepNotLanded: "not_landed", stepStillSeeking: "still_seeking", stepFreshPicture: "fresh_picture",
 		stepNoSentinel: "no_sentinel", stepNoExtension: "no_extension", stepNotPaused: "not_paused", stepCalled: "step_called",
+		stepSuppressed: "step_suppressed",
 	}
 	fields := map[string]any{
 		"event": "mf-frame", "engine_id": e.id, "tick_hresult": uint32(tick), "transferred": transferred,
@@ -39,7 +40,7 @@ func (e *mfEngine) traceMeasure58Frame(tick uintptr, pts int64, transferred bool
 		fields["has_extension"] = decision != stepNoExtension
 	}
 	if decision >= stepNotPaused {
-		fields["paused_at_step_check"] = decision == stepCalled
+		fields["paused_at_step_check"] = decision >= stepCalled
 	}
 	if tick == 0 {
 		fields["pts_100ns"] = pts

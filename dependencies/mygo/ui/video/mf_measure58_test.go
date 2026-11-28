@@ -9,7 +9,7 @@ func TestMeasure58FlushesCallbackWithoutCallingSinkFromWorker(t *testing.T) {
 	var events []map[string]any
 	SetMeasure58Trace(func(event map[string]any) { events = append(events, event) })
 	t.Cleanup(func() { SetMeasure58Trace(nil) })
-	call := stampMeasure58Step()
+	call := stampMeasure58Event()
 	done := make(chan struct{})
 	go func() {
 		enqueueMeasure58Completion(101)
