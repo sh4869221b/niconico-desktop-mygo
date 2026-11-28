@@ -47,9 +47,9 @@ if ($actual -cne $expected) { throw 'SHA-256 が一致しません。起動せ�
 Get-AuthenticodeSignature .\NiconicoDesktopMyGo.exe | Format-List Status,SignerCertificate
 ```
 
-Windows の警告は、取得方法や端末のポリシーによって異なります。警告が出たら表示されたファイル名・発行元・配布元を確認し、不明な場合は起動を中止してください。警告が出なかったことだけでは安全性を判断できません。防御機能や組織のポリシーを無効にする操作は案内しません。Scoop 版を使う場合もパッケージ名 `mybucket/niconico-desktop-mygo` と配布 URL・ハッシュを確認してください。
+Windows の警告は、取得方法や端末のポリシーによって異なります。警告が出たらファイル名・発行元・配布元を確認してください。内容を確認できない場合や Windows が実行をブロックした場合は、そこで起動を中止してください。Scoop 版を使う場合もパッケージ名 `mybucket/niconico-desktop-mygo` とバージョン・配布 URL・ハッシュを確認してください。
 
-ZIP / Scoop の初回表示の比較手順と未検証項目は [検証記録](docs/validation/issue-59.md) にあります。
+ZIP / Scoop の初回表示の比較手順と検証状況は [検証記録](https://github.com/sh4869221b/niconico-desktop-mygo/blob/main/docs/validation/issue-59.md) にあります。
 
 ## 再生プレーヤーの選択
 

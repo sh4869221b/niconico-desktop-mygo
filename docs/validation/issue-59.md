@@ -3,7 +3,7 @@
 初回 NucBox 報告: v0.3.0 の公式 ZIP は公開 SHA-256 と一致、EXE は未署名。CLI 取得には Mark of the Web（MOTW）が付いておらず、**ブラウザー取得時の Windows 警告は未検証**。
 「警告が出なかった」と「警告の検証が成立していない」を区別する。
 
-Scoop の [マニフェスト `d049d9a`](https://github.com/sh4869221b/scoop-bucket/blob/d049d9a45772cc662dbc679b720da82854675768/bucket/niconico-desktop-mygo.json) は **0.3.0** です。URL は [GitHub Release v0.3.0](https://github.com/sh4869221b/niconico-desktop-mygo/releases/tag/v0.3.0) の Windows x64 ZIP を指し、SHA-256 は `0749807d87bb57b4d294465b542e81fd060f7db2a921f00c7723c330f4656f16` です。
+2026-11-28 に照合した Scoop の [マニフェスト `d049d9a`](https://github.com/sh4869221b/scoop-bucket/blob/d049d9a45772cc662dbc679b720da82854675768/bucket/niconico-desktop-mygo.json) は **0.3.0** です。URL は [GitHub Release v0.3.0](https://github.com/sh4869221b/niconico-desktop-mygo/releases/tag/v0.3.0) の Windows x64 ZIP を指します。公開 `SHA256SUMS.txt` と実際の ZIP の SHA-256 は、マニフェストの `0749807d87bb57b4d294465b542e81fd060f7db2a921f00c7723c330f4656f16` と一致しました。
 
 NucBox の既存 Scoop キャッシュ ZIP は同じ SHA-256 でした。キャッシュ ZIP と既存 EXE には MOTW が見つからず、EXE の Authenticode Status は `NotSigned` でした。クリーンな検証用ユーザーでの新規取得・初回起動と、ブラウザー経由での初回警告の比較は未確認です。
 
@@ -25,7 +25,7 @@ Get-Content .\NiconicoDesktopMyGo-win-x64.zip -Stream Zone.Identifier -ErrorActi
 
 4. 通常のエクスプローラーで新しい専用フォルダーへ展開。EXE の Zone.Identifier と Get-AuthenticodeSignature も記録する。
 5. 通常のダブルクリックで起動を試し、表示されたダイアログのタイトル・ファイル名・発行元・文言・時刻・スクリーンショットを保存。実行がブロックされた場合はその時点で中止し、ブロックを回避しない。
-6. Scoop が既に利用できる別の検証用アカウントでは `scoop cat mybucket/niconico-desktop-mygo` で URL / hash / version を確認する。同じタグかを記録し、通常のインストール・初回起動で比較する。ZIP 取得時と同一バージョンでない場合は比較不能と記録する。
+6. Scoop が既に利用できる別の検証用アカウントでは `scoop cat mybucket/niconico-desktop-mygo` でバージョン・ URL ・ハッシュを確認する。その ZIP と同じタグ・ URL ・ハッシュの組み合わせで、通常のインストール・初回起動を比較する。どれかが異なる場合は同一ファイルの比較が未実施であることを記録する。
 7. MOTW が存在しない取得経路はその事実を残す。SmartScreen 等の出なかった理由を、MOTW だけに断定しない。
 
 | タグ/ZIP hash | 経路/ブラウザー | ZIP/EXE MOTW | 署名 Status/発行元 | 警告の文言/結果 | 判定 |
