@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -24,6 +25,10 @@ const responseLimit = 4 << 20
 
 var errSessionUnavailable = errors.New("ログイン情報を確認できません。ログイン状態を再確認してください")
 var errAccessDenied = errors.New("この一覧を閲覧する権限がありません。アカウントと公開設定を確認してください")
+var errCatalogNetwork = errors.New("通信に失敗しました")
+var errCatalogTimeout = errors.New("通信がタイムアウトしました")
+var errCatalogBody = errors.New("応答を読み取れませんでした")
+var errCatalogListFormat = errors.New("一覧の応答形式を確認できませんでした")
 
 var errSignIn = errors.New("ニコニコへのログインが必要です")
 var watchSegment = regexp.MustCompile(`^(?:(?:sm|nm|so)?[0-9]{1,20})$`)
@@ -324,7 +329,7 @@ func (c catalog) request(ctx context.Context, host, path string, q url.Values, p
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
-		return nil, errors.New("通信に失敗しました")
+		return nil, safeCatalogRequestError(ctx, err, errCatalogNetwork)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
@@ -338,15 +343,37 @@ func (c catalog) request(ctx context.Context, host, path string, q url.Values, p
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, responseLimit+1))
 	if err != nil || len(data) > responseLimit {
-		return nil, errors.New("応答を読み取れませんでした")
+		return nil, safeCatalogRequestError(ctx, err, errCatalogBody)
 	}
 	return data, nil
+}
+
+func safeCatalogRequestError(ctx context.Context, err, fallback error) error {
+	// Transport errors can include request URLs. Keep only the classification.
+	if cause := ctx.Err(); cause != nil {
+		err = cause
+	}
+	var networkError net.Error
+	switch {
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &networkError) && networkError.Timeout():
+		return errCatalogTimeout
+	default:
+		return fallback
+	}
 }
 
 type catalogHTTPStatus int
 
 func (s catalogHTTPStatus) Error() string {
 	return fmt.Sprintf("ニコニコから取得できませんでした（HTTP %d）", s)
+}
+
+type catalogListAPIStatus int
+
+func (s catalogListAPIStatus) Error() string {
+	return fmt.Sprintf("一覧 API がエラーを返しました（API ステータス %d）", s)
 }
 
 func decodeJSON[T any](b []byte) (T, error) {
@@ -539,44 +566,52 @@ func (c catalog) list(ctx context.Context, r screenRoute) (catalogPage, error) {
 		WatchID          string
 		Essential, Video apiVideo
 	}
-	result, err := decodeJSON[struct {
+	response, err := decodeJSON[struct {
 		Meta struct{ Status int }
-		Data struct {
-			TotalCount *int
-			HasNext    *bool
-			Items      []row
-			Mylists    []struct {
-				ID          int64
-				Name        string
-				IsPublic    bool
-				ItemsCount  int
-				SampleItems []row
-			}
-			Mylist *struct {
-				Name, Description string
-				TotalItemCount    *int
-				HasNext           *bool
-				Items             []row
-			}
-		}
+		Data json.RawMessage
 	}](data)
-	if err == nil && private {
-		if result.Meta.Status == 401 {
+	status := response.Meta.Status
+	if err != nil || status < 100 || status > 599 {
+		return p, errCatalogListFormat
+	}
+	if private {
+		if status == http.StatusUnauthorized {
 			return p, errSignIn
 		}
-		if result.Meta.Status == 403 {
+		if status == http.StatusForbidden {
 			return p, errAccessDenied
 		}
 	}
-	if err != nil || result.Meta.Status != 200 {
-		return p, errors.New("一覧を取得できませんでした")
+	if status != http.StatusOK {
+		return p, catalogListAPIStatus(status)
+	}
+	result, err := decodeJSON[*struct {
+		TotalCount *int
+		HasNext    *bool
+		Items      []row
+		Mylists    []struct {
+			ID          int64
+			Name        string
+			IsPublic    bool
+			ItemsCount  int
+			SampleItems []row
+		}
+		Mylist *struct {
+			Name, Description string
+			TotalItemCount    *int
+			HasNext           *bool
+			Items             []row
+		}
+	}](response.Data)
+	if err != nil || result == nil {
+		return p, errCatalogListFormat
 	}
 	if directory {
-		if result.Data.Mylists == nil {
+		if result.Mylists == nil {
 			return p, errors.New("マイリスト一覧の応答形式が変わっています")
 		}
-		p.more = hasMoreTotal(result.Data.HasNext, r.page, result.Data.TotalCount, limit)
-		for _, list := range result.Data.Mylists {
+		p.more = hasMoreTotal(result.HasNext, r.page, result.TotalCount, limit)
+		for _, list := range result.Mylists {
 			id := strconv.FormatInt(list.ID, 10)
 			if !numeric(id, 12) || !private && !list.IsPublic {
 				continue
@@ -602,11 +637,11 @@ func (c catalog) list(ctx context.Context, r screenRoute) (catalogPage, error) {
 		}
 		return p, nil
 	}
-	rows := result.Data.Items
-	hasNext := result.Data.HasNext
+	rows := result.Items
+	hasNext := result.HasNext
 	if r.kind == screenUser {
-		p.total = result.Data.TotalCount
-	} else if m := result.Data.Mylist; m != nil {
+		p.total = result.TotalCount
+	} else if m := result.Mylist; m != nil {
 		if m.Name != "" {
 			p.title = m.Name
 		}

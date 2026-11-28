@@ -2,11 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -67,6 +70,112 @@ func TestCollectionFilterWithIncompleteResponseReturnsNoPartialResults(t *testin
 		p, err := client.load(t.Context(), r)
 		if !errors.Is(err, errIncompleteCollection) || len(p.items) != 0 {
 			t.Fatalf("partial collection appeared complete: %+v (%v)", p.items, err)
+		}
+	}
+}
+
+func TestCollectionFilterClassifiesFailuresWithoutExposingRequestData(t *testing.T) {
+	const privateDetail = "fixture-private-detail"
+	for _, tt := range []struct {
+		name        string
+		status      int
+		response    string
+		transport   error
+		want        error
+		rateLimited bool
+	}{
+		{name: "HTTP limit", status: http.StatusTooManyRequests, response: privateDetail,
+			want: catalogHTTPStatus(http.StatusTooManyRequests), rateLimited: true},
+		{name: "API limit", status: http.StatusOK, response: `{"meta":{"status":429,"message":"` + privateDetail + `"},"data":"` + privateDetail + `"}`,
+			want: catalogListAPIStatus(http.StatusTooManyRequests), rateLimited: true},
+		{name: "API failure", status: http.StatusOK, response: `{"meta":{"status":503,"message":"` + privateDetail + `"}}`,
+			want: catalogListAPIStatus(http.StatusServiceUnavailable)},
+		{name: "malformed JSON", status: http.StatusOK, response: `{"raw":` + privateDetail, want: errCatalogListFormat},
+		{name: "missing success data", status: http.StatusOK, response: `{"meta":{"status":200},"data":null}`, want: errCatalogListFormat},
+		{name: "unexpected API envelope", status: http.StatusOK, response: `{"error":"` + privateDetail + `"}`, want: errCatalogListFormat},
+		{name: "timeout", transport: &url.Error{URL: "https://example.invalid/" + privateDetail, Err: context.DeadlineExceeded},
+			want: errCatalogTimeout},
+		{name: "network failure", transport: errors.New(privateDetail), want: errCatalogNetwork},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var pages []string
+			client := catalog{http: &http.Client{Transport: requestFunc(func(req *http.Request) (*http.Response, error) {
+				page := req.URL.Query().Get("page")
+				pages = append(pages, page)
+				if req.URL.Query().Get("q") != "" {
+					t.Fatal("the local title was sent to the API")
+				}
+				if page == "1" {
+					return collectionResponse(map[string]any{"hasNext": true, "items": []map[string]any{
+						{"essential": map[string]any{"id": "sm1", "title": privateDetail}},
+					}}), nil
+				}
+				if tt.transport != nil {
+					return nil, tt.transport
+				}
+				return &http.Response{StatusCode: tt.status, Body: io.NopCloser(strings.NewReader(tt.response)),
+					Header: http.Header{"Retry-After": {"120"}, "Set-Cookie": {"user_session=" + privateDetail}}}, nil
+			})}}
+			route := routeFor(home + "user/123/video")
+			route.collectionQuery = privateDetail
+			result, err := client.load(t.Context(), route)
+			if !errors.Is(err, tt.want) || len(result.items) != 0 || !slices.Equal(pages, []string{"1", "2"}) {
+				t.Fatalf("classification, pagination or retry was incorrect: pages %v, items %d, error %v", pages, len(result.items), err)
+			}
+			text := err.Error()
+			if !strings.Contains(text, "2 ページ目") || strings.Contains(text, privateDetail) ||
+				tt.rateLimited != strings.Contains(text, "しばらく待ってから") {
+				t.Fatalf("unexpected error text: %s", text)
+			}
+		})
+	}
+}
+
+func TestCollectionFilterStopsAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	requests := 0
+	client := catalog{http: &http.Client{Transport: requestFunc(func(*http.Request) (*http.Response, error) {
+		requests++
+		cancel()
+		return collectionResponse(map[string]any{"hasNext": true}), nil
+	})}}
+	route := routeFor(home + "user/123/video")
+	route.collectionQuery = "fixture"
+	result, err := client.load(ctx, route)
+	if !errors.Is(err, context.Canceled) || requests != 1 || len(result.items) != 0 {
+		t.Fatalf("cancellation did not abandon filtering: requests %d, items %d, error %v", requests, len(result.items), err)
+	}
+}
+
+func TestCollectionFilterPreservesPrivateListAuthorization(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		for _, envelope := range []bool{false, true} {
+			client := catalog{
+				http: &http.Client{Transport: requestFunc(func(req *http.Request) (*http.Response, error) {
+					if _, err := req.Cookie("user_session"); err != nil {
+						t.Fatal("the approved private route did not receive its session")
+					}
+					if envelope {
+						body, _ := json.Marshal(map[string]any{"meta": map[string]int{"status": status}})
+						return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body))}, nil
+					}
+					return &http.Response{StatusCode: status, Body: http.NoBody}, nil
+				})},
+				session: func(string) (*http.Cookie, error) {
+					return &http.Cookie{Name: "user_session", Value: "fixture", Secure: true}, nil
+				},
+			}
+			route := routeFor(mylists + "#/123")
+			route.collectionQuery = "fixture"
+			_, err := client.load(t.Context(), route)
+			want := errSignIn
+			if status == http.StatusForbidden {
+				want = errAccessDenied
+			}
+			if !errors.Is(err, want) {
+				t.Fatalf("status %d in envelope %t: %v", status, envelope, err)
+			}
 		}
 	}
 }

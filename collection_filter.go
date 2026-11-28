@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -23,8 +24,14 @@ func (c catalog) filterCollection(ctx context.Context, r screenRoute) (catalogPa
 			return catalogPage{}, err
 		}
 		p, err := c.list(ctx, r.withPage(page))
+		if canceled := ctx.Err(); canceled != nil {
+			return catalogPage{}, canceled
+		}
 		if err != nil {
-			return catalogPage{}, err
+			if errors.Is(err, catalogHTTPStatus(http.StatusTooManyRequests)) || errors.Is(err, catalogListAPIStatus(http.StatusTooManyRequests)) {
+				return catalogPage{}, fmt.Errorf("一覧の %d ページ目で取得が制限されました。しばらく待ってから再試行してください。%w", page+1, err)
+			}
+			return catalogPage{}, fmt.Errorf("一覧の %d ページ目を取得できませんでした。%w", page+1, err)
 		}
 		if page == 0 {
 			result, total = p, p.total
