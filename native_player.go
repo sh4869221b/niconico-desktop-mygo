@@ -261,6 +261,9 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 	w, h := c.Size()
 	b.applyPendingCommentNG(n)
 	ui.Column(c).Fill().Background(t.Surface).Children(func() {
+		if p.progressSaveNotice != "" {
+			ui.Text(c, p.progressSaveNotice).Wrap().Role(ui.RoleStatus)
+		}
 		ui.Scroll(c.Key("player-toolbar")).FillWidth().MaxHeight(h * 0.15).Shrink(0).Children(func() {
 			ui.Row(c).FillWidth().Padding(8, 12).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
 				ui.Text(c, "独自プレーヤー（試験版）").Bold()
@@ -351,8 +354,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 				n.startAt = 0
 			}
 			if !n.recorded {
-				n.recorded = true
-				b.recordVideo(p, p.target, p.title)
+				n.recorded = b.recordVideo(p, p.target, p.title)
 			}
 		}
 		current, confirmed := s.ConfirmedPosition()
