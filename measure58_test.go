@@ -96,6 +96,10 @@ func TestMeasure58(t *testing.T) {
 				trial++
 				inTrial = true
 				mark("trial-start")
+				video.SetMeasure58Trace(func(event map[string]any) {
+					event["utc_ns"] = time.Now().UnixNano()
+					_ = seek58Log.Encode(event)
+				})
 				p.win.SetTitle(fmt.Sprintf("%s / trial %d recording / F9 end", windowTitle, trial))
 			}
 			b.drawPlayer(p, c)
@@ -117,6 +121,7 @@ func TestMeasure58(t *testing.T) {
 				_ = seek58Log.Encode(state)
 			}
 			if c.Shortcut(0, ui.KeyF9) && !c.ShortcutRepeated() && inTrial {
+				video.SetMeasure58Trace(nil)
 				mark("trial-end")
 				inTrial = false
 				p.win.SetTitle(fmt.Sprintf("%s / trial %d recorded / F8 start", windowTitle, trial))
@@ -124,6 +129,7 @@ func TestMeasure58(t *testing.T) {
 			c.After(50 * time.Millisecond)
 		})})
 		p.win.OnClosed(func() {
+			video.SetMeasure58Trace(nil)
 			if inTrial {
 				mark("trial-interrupted")
 			}

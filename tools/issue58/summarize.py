@@ -75,6 +75,37 @@ def seek_observations(seeks, samples):
     )
 
 
+def frame_observations(seeks, events):
+    if not seeks:
+        return dict(transfer_state="no_seek")
+    seek = seeks[-1]
+    after = [row for row in events if row["utc_ns"] >= seek["utc_ns"]]
+    frames = [row for row in after if row["event"] == "mf-frame"]
+    ready = [row for row in frames if row["tick_hresult"] == 0]
+    transferred = [row for row in ready if row["transferred"]]
+    near = next((row for row in transferred
+                 if abs(row["pts_100ns"] * 100 - seek["target_ns"]) <= TARGET_TOLERANCE_NS), None)
+    if not frames:
+        state = "no_frame_trace_after_seek"
+    elif not ready:
+        state = "no_new_picture_reported"
+    elif not transferred:
+        state = "new_picture_not_transferred"
+    elif near is None:
+        state = "only_outside_target_window_transferred"
+    else:
+        state = "near_target_picture_transferred"
+    return dict(
+        transfer_state=state, tick_results=Counter(row["tick_hresult"] for row in frames),
+        seek_command_results=[row["hresult"] for row in after if row["event"] == "mf-seek"],
+        frame_step_results=[row["step_hresult"] for row in frames if "step_hresult" in row],
+        last_tick_after_seek_ms=ms(frames[-1]["utc_ns"] - seek["utc_ns"]) if frames else None,
+        last_seeked_event_count=frames[-1]["seeked_events"] if frames else None,
+        last_tick_seeking=frames[-1]["seeking"] if frames else None,
+        last_seek_to_near_target_transfer_ms=ms(near["utc_ns"] - seek["utc_ns"]) if near else None,
+    )
+
+
 def segment_ends(lines):
     end = 0
     duration = None
@@ -119,6 +150,7 @@ def summarize(player, http, segments=()):
             "http_outcomes": outcomes, "last_seek_to_confirmed_ms": confirmed,
             "last_seek_to_250ms_progress_ms": advanced,
             "seek_observations": seek_observations(seeks, samples),
+            "frame_observations": frame_observations(seeks, events),
             "failures": sorted({row["failure"] for row in samples if row.get("failure")}),
         }
         if segments and seeks:

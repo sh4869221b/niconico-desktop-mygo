@@ -4,6 +4,35 @@ from summarize import segment_ends, summarize
 
 
 class TrialSummary(unittest.TestCase):
+    def test_reports_video_transfer_separately_from_a_confirmed_clock(self):
+        target = 80_000_000_000
+        player = [
+            dict(event="trial-start", trial=1, utc_ns=0, paused=True, ready=True),
+            dict(event="seek", utc_ns=1_000_000_000, target_ns=target),
+            dict(event="mf-seek", utc_ns=1_010_000_000, hresult=0),
+            dict(event="sample", utc_ns=1_150_000_000, confirmed_position_ns=target, playing=False),
+            dict(event="trial-end", trial=1, utc_ns=3_000_000_000),
+        ]
+        tick = dict(event="mf-frame", utc_ns=1_200_000_000, tick_hresult=1,
+                    transferred=False, seeked_events=2, seeking=False, step_hresult=0)
+        stale = dict(tick, tick_hresult=0, transferred=True, pts_100ns=100_000_000)
+        arrived = dict(stale, utc_ns=1_400_000_000, pts_100ns=800_000_000)
+        for frames, state, transfer_ms in (
+            ([], "no_frame_trace_after_seek", None),
+            ([tick], "no_new_picture_reported", None),
+            ([dict(arrived, transferred=False)], "new_picture_not_transferred", None),
+            ([stale], "only_outside_target_window_transferred", None),
+            ([stale, arrived], "near_target_picture_transferred", 400),
+        ):
+            with self.subTest(state=state):
+                trial, = summarize(player[:-1] + frames + player[-1:], [])
+                self.assertEqual(trial["last_seek_to_confirmed_ms"], 150)
+                self.assertIsNone(trial["last_seek_to_250ms_progress_ms"])
+                observation = trial["frame_observations"]
+                self.assertEqual(observation["transfer_state"], state)
+                self.assertEqual(observation["last_seek_to_near_target_transfer_ms"], transfer_ms)
+                self.assertEqual(observation["seek_command_results"], [0])
+
     def test_explains_missing_confirmation_without_inventing_a_resume_time(self):
         target = 408_855_000_000
         player = [

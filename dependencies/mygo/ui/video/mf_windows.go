@@ -464,7 +464,10 @@ func (e *mfEngine) Frame(time.Time) (media.Picture, bool, bool) {
 	}
 	changed := false
 	var pts int64
-	fresh := call(e.engine, engineOnVideoStreamTick, uintptr(unsafe.Pointer(&pts))) == 0 // S_OK: a new picture
+	tick := call(e.engine, engineOnVideoStreamTick, uintptr(unsafe.Pointer(&pts)))
+	fresh := tick == 0 // S_OK: a new picture
+	var step uintptr
+	stepped := false
 	e.mu.Lock()
 	landed := e.landed
 	e.mu.Unlock()
@@ -477,12 +480,14 @@ func (e *mfEngine) Frame(time.Time) (media.Picture, bool, bool) {
 			// never comes (Media Foundation on Windows on Arm, about one
 			// seek in three): a step forward shows the one there, and
 			// keeps the position.
-			call(e.ex, engineExFrameStep, 1)
+			step = call(e.ex, engineExFrameStep, 1)
+			stepped = true
 		}
 	}
 	if fresh {
 		changed = e.captureFrame()
 	}
+	e.traceMeasure58Frame(tick, pts, changed, landed, stepped, step)
 	return e.picture(changed)
 }
 
@@ -696,7 +701,7 @@ func (e *mfEngine) Seek(d time.Duration) {
 	}
 	e.seekTo, e.seekSince, e.landed = d, time.Now(), false
 	e.mu.Unlock()
-	callSetDouble(e.engine, engineSetCurrentTime, d.Seconds())
+	traceMeasure58Seek(d, callSetDouble(e.engine, engineSetCurrentTime, d.Seconds()))
 }
 
 func (e *mfEngine) SetLoop(loop bool) {
