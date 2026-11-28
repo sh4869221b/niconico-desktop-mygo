@@ -98,6 +98,7 @@ type browser struct {
 
 	searchFocus, libraryFocus, contentFocus ui.Handle
 	libraryRegion, contentRegion            ui.Handle
+	tagResultFocusEpoch                     uint64
 
 	searchSortPath, searchSortNotice string
 	searchDefault                    searchSortPreference
@@ -763,6 +764,7 @@ func (b *browser) toolbar(c *ui.Context) {
 			input := ui.TextInput(c, &b.searchInput.field).Bind(&b.searchFocus).Label("キーワード、タグ、動画IDまたはURL").Placeholder("キーワード・タグ・動画ID・URL").Grow(1).MinWidth(0)
 			if b.focusSearch || c.Shortcut(ui.Ctrl, ui.KeyL) {
 				b.focusSearch = false
+				b.tagResultFocusEpoch = 0
 				input.Focus()
 			}
 			keyword := ui.PrimaryButton(c, "検索").Tooltip("キーワード検索").Checked(b.searchInput.active && !b.searchInput.byTag)

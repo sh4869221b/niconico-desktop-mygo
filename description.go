@@ -183,6 +183,10 @@ func (b *browser) followDescription(target string) {
 
 func (b *browser) browseInMain(target string) {
 	b.navigate(target)
+	b.focusMainWindow()
+}
+
+func (b *browser) focusMainWindow() {
 	if b.win != nil {
 		b.win.Show()
 		b.win.Focus()

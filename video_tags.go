@@ -83,8 +83,24 @@ func (b *browser) drawVideoTags(c *ui.Context, tags []string, notice string) {
 	}
 	ui.Row(c).FillWidth().Wrap().Gap(5).Children(func() {
 		for _, tag := range tags {
-			if metadataButton(c.Key(tag), tag, "タグ検索 "+tag, 240).Clicked() {
-				b.browseInMain(exactSearchURL("tag", tag))
+			button := metadataButton(c.Key(tag), tag, "タグ検索 "+tag, 240)
+			pointerRelease := ui.Local(button, "tag pointer release", func() bool { return false })
+			button.ObserveInput(func(ev ui.InputEvent) {
+				if ev.Kind == ui.InputPointerUp && ev.Button == 0 && !ev.Canceled {
+					*pointerRelease = true
+				}
+			})
+			fromPointer := *pointerRelease
+			*pointerRelease = false
+			if button.Clicked() {
+				if target := exactSearchURL("tag", tag); target != "" {
+					b.navigate(target)
+					if !fromPointer {
+						// Focus the heading as the route appears, independent of when it loads.
+						b.tagResultFocusEpoch = b.epoch
+					}
+					b.focusMainWindow()
+				}
 			}
 		}
 	})

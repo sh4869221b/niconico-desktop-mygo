@@ -1,14 +1,18 @@
 # #57: 別窓・公式 WebView からのフォーカスと読み上げ
 
-状態: **NucBox で通知変更後も UIA フォーカスの不一致を再現。読み上げと原因の切り分けは未確認**。
+状態: **旧ビルドでタグ検索後の見出しフォーカスの欠落を確認。修正ビルドの Windows 実機追試が必要**。
 Windows x64 artifact `15267190837`、main `5d178f00d545b2ae57c5a1c955f631d8e3cab3ec`（[Windows CI](https://github.com/sh4869221b/niconico-desktop-mygo/actions/runs/46153497683)）を専用プロファイルで起動した。公開動画 `sm1097445` の詳細から公式 WebView 別窓を開き、Alt+F4 で閉じてメインで Tab を一度押すと「音楽」タグに枠が付き、Enter でタグ検索へ遷移した。UIA が返した focused 要素は検索欄のままだった。Alt+Left での戻りと F6 の領域移動でも、描画と UIA の差が見られた。
 
 NucBox で PR #114 の `757f8613031f0d7faffe6a3f8bed288bb5cc0a84`、Windows x64 artifact `15266374986` を未ログイン・隔離プロファイルで再試験した。購読状態にかかわらず Windows の通知を送る候補でも、Tab 後に「音楽」の青枠とタグ検索を確認し、Windows のアクセシビリティ表示は検索欄を focused と判定した。
 自動テストは、ウィンドウのフォーカス復帰、Tab・F6 が選んだ要素と native accessibility tree の一致、および購読がない場合の Windows プロバイダーの通知経路を検証する。実際の Windows UIA クライアント、別窓の WebView2、Narrator / NVDA の発話は以下で確認する。
 
+旧 PR head `9a8d62d79d5110a2f363eca6bb2a3d29dcfc2e20`（統合コミット `a5410f35461e6a05727db7cbc26ca6b9d7663614`）の NucBox 試行では、3 回のキーボード遷移で操作前のタグ／「戻る」の名前が画面、独立 UIA、Narrator History で一致しました。操作直後の結果側は Pane となり、見出しの発話はありませんでした。詳細へ戻った際の読み込み完了の重複発話も観測しました。Cloud の再現テストではアプリが出す完了通知は 1 回で、重複発話の発生経路は未特定です。
+
+修正ビルドでは動画詳細または独自プレーヤーのタグをキーボードで開くと、結果見出しに一度だけフォーカスを移します。成功・0 件・通信失敗で見出しを維持し、利用者が読み込み中に Ctrl+L などでフォーカスを移した場合はその位置を保ちます。0 件、失敗、再試行の案内と既存の読み込み通知は従来どおりです。
+
 ```powershell
 git rev-parse HEAD
-go test -mod=readonly -run 'Test(TagTransitionKeepsNativeResultKeyboardAccessible|NativeControlsReturnAfterOfficialModeIsDismissed|PlaybackWindowFocusReturnKeepsTabAndF6InNativeRegions)$' -count=1 -v .
+go test -mod=readonly -run 'Test(TagTransitionKeepsNativeResultKeyboardAccessible|TagResultsKeepHeadingOnEmptyOrFailedLoad|PlayerTagKeyboardActivationFocusesMainResultHeading|PointerTagActivationKeepsExistingFocusBehavior|DetailReturnQueuesOneAppLoadedAnnouncement|NativeControlsReturnAfterOfficialModeIsDismissed|PlaybackWindowFocusReturnKeepsTabAndF6InNativeRegions)$' -count=1 -v .
 go test -mod=readonly -run '^TestUIAFocusPublishesWinEventWithoutUIAEventSubscription$' -count=1 -v github.com/egoist/mygo/internal/windows
 go build -mod=readonly -o NiconicoDesktopMyGo-a11y.exe .
 ```

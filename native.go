@@ -283,7 +283,14 @@ func (b *browser) drawNative(c *ui.Context) {
 			_, label := canonical(r.link)
 			ui.Text(scope, label).TextColor(t.TextMuted)
 		}
-		ui.Text(scope, title).FontSize(24).Bold().Wrap().Focusable().Bind(&b.contentFocus)
+		heading := ui.Text(scope, title).FontSize(24).Bold().Wrap().Focusable().Bind(&b.contentFocus)
+		if r.kind == screenSearch && strings.HasPrefix(r.link, home+"tag/") {
+			heading.Role(ui.RoleHeading).Level(1).Label("タグ検索結果 " + r.key)
+			if b.tagResultFocusEpoch != 0 && b.tagResultFocusEpoch == epoch {
+				b.tagResultFocusEpoch = 0
+				heading.Focus()
+			}
+		}
 		if r.kind == screenVideo {
 			ui.Text(scope, videoDetailText(r, p)).Wrap().TextColor(t.TextMuted)
 		}

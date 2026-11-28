@@ -7,6 +7,7 @@ func (b *browser) focusRegionShortcut(c *ui.Context) {
 	if !back && !c.Shortcut(0, ui.KeyF6) {
 		return
 	}
+	b.tagResultFocusEpoch = 0
 	if b.official {
 		b.searchFocus.Focus(c)
 		return
