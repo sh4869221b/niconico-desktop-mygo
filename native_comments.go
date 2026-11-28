@@ -84,8 +84,11 @@ func (b *browser) applyPendingCommentNG(n *nativePlayer) {
 		b.win.Invalidate()
 	}
 	if edit.block {
-		next := sort.SearchInts(n.commentRows, selected)
-		n.commentList.Choose(min(next, len(n.commentRows)-1))
+		next := min(sort.SearchInts(n.commentRows, selected), len(n.commentRows)-1)
+		n.commentList.Choose(next)
+		if next >= 0 {
+			n.commentList.ScrollIntoView(next)
+		}
 		n.focusCommentList = len(n.commentRows) != 0
 		n.ngNotice = "NGに登録しました。" + commentNGScope(edit.author)
 	} else {

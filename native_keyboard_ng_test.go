@@ -77,3 +77,54 @@ func TestNGFocusFindsNextRowWhenEarlierRowsShareAuthor(t *testing.T) {
 		t.Fatalf("skipped next surviving row: %v, selected %d", n.commentRows, n.selectedComment)
 	}
 }
+
+func TestNGKeepsNextCommentVisibleAfterRemovingViewport(t *testing.T) {
+	stream, err := testNativePlaybackStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	stream.Pause()
+	blocked := commentAuthor{ID: "123"}
+	next := commentAuthor{ID: "456", Video: "sm1"}
+	n := &nativePlayer{stream: stream, allComments: []timedComment{{Body: "first"}}}
+	for i := range 40 {
+		n.allComments = append(n.allComments, timedComment{VposMs: int64(i + 1), Body: "blocked", author: blocked})
+	}
+	n.allComments = append(n.allComments, timedComment{VposMs: 41, Body: "next surviving comment", author: next})
+	for i := range 40 {
+		n.allComments = append(n.allComments, timedComment{VposMs: int64(i + 42), Body: "later"})
+	}
+	n.applyCommentNG(nil)
+	b := &browser{commentNG: commentNG{path: filepath.Join(t.TempDir(), "ng.json")}}
+	p := &playerWindow{native: n}
+	v := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560)
+	for i := 0; i < 30 && !v.Focused("コメント一覧の行"); i++ {
+		v.Key(0, ui.KeyTab)
+	}
+	if !v.Focused("コメント一覧の行") {
+		t.Fatal("list not keyboard reachable")
+	}
+	v.Key(0, ui.KeyHome)
+	for range 40 {
+		v.Key(0, ui.KeyDown)
+	}
+	first, _ := n.commentList.Visible()
+	if n.selectedComment != 40 || first <= 1 || first > 40 {
+		t.Fatalf("test requires a selected comment and viewport anchor within the blocked rows: selected=%d, first=%d", n.selectedComment, first)
+	}
+	v.Key(0, ui.KeyContextMenu)
+	if err := v.ChooseMenuItem("このユーザーを NG"); err != nil {
+		t.Fatal(err)
+	}
+	if !v.Focused("コメント一覧の行") || n.selectedComment != 1 {
+		t.Fatalf("did not keep keyboard focus on the next survivor: selected=%d", n.selectedComment)
+	}
+	if item, found := v.Access("next surviving comment"); !found || item.Offscreen {
+		t.Fatal("next surviving comment is offscreen")
+	}
+	v.Key(0, ui.KeyContextMenu)
+	if !slices.Contains(v.Menu(), commentNGScope(next)) {
+		t.Fatal("the second keyboard menu is not for the next surviving comment")
+	}
+}
