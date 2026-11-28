@@ -22,6 +22,7 @@ const userVideoPageSize = 100
 const publicMylistPageSize = 100
 const maxCatalogPage = 4166 // zero based, preserves the accepted range of existing browse links
 const responseLimit = 4 << 20
+const catalogRequestTimeout = 12 * time.Second
 
 var errSessionUnavailable = errors.New("ログイン情報を確認できません。ログイン状態を再確認してください")
 var errAccessDenied = errors.New("この一覧を閲覧する権限がありません。アカウントと公開設定を確認してください")
@@ -270,7 +271,7 @@ type catalog struct {
 
 func newCatalog(session func(string) (*http.Cookie, error)) catalog {
 	return catalog{session: session, http: &http.Client{
-		Timeout: 12 * time.Second,
+		Timeout: catalogRequestTimeout,
 		// Do not forward credentials, even on a redirect to another Niconico host.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
@@ -297,6 +298,9 @@ func sessionEndpoint(u *url.URL) bool {
 }
 
 func (c catalog) request(ctx context.Context, host, path string, q url.Values, private bool) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	switch host {
 	case apiHost, "snapshot.search.nicovideo.jp", "ext.nicovideo.jp":
 	default:
@@ -318,6 +322,9 @@ func (c catalog) request(ctx context.Context, host, path string, q url.Values, p
 			return nil, errSignIn
 		}
 		cookie, err := c.session(target.String())
+		if canceled := ctx.Err(); canceled != nil {
+			return nil, canceled
+		}
 		if err != nil && !errors.Is(err, errSignIn) {
 			return nil, errSessionUnavailable
 		}
@@ -329,7 +336,7 @@ func (c catalog) request(ctx context.Context, host, path string, q url.Values, p
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
-		return nil, safeCatalogRequestError(ctx, err, errCatalogNetwork)
+		return nil, safeCatalogRequestError(ctx, err, errCatalogNetwork, catalogHeaderTimeout)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
@@ -343,12 +350,12 @@ func (c catalog) request(ctx context.Context, host, path string, q url.Values, p
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, responseLimit+1))
 	if err != nil || len(data) > responseLimit {
-		return nil, safeCatalogRequestError(ctx, err, errCatalogBody)
+		return nil, safeCatalogRequestError(ctx, err, errCatalogBody, catalogBodyTimeout)
 	}
 	return data, nil
 }
 
-func safeCatalogRequestError(ctx context.Context, err, fallback error) error {
+func safeCatalogRequestError(ctx context.Context, err, fallback error, timeout catalogTimeoutStage) error {
 	// Transport errors can include request URLs. Keep only the classification.
 	if cause := ctx.Err(); cause != nil {
 		err = cause
@@ -358,11 +365,24 @@ func safeCatalogRequestError(ctx context.Context, err, fallback error) error {
 	case errors.Is(err, context.Canceled):
 		return context.Canceled
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &networkError) && networkError.Timeout():
-		return errCatalogTimeout
+		return timeout
 	default:
 		return fallback
 	}
 }
+
+type catalogTimeoutStage string
+
+const (
+	catalogHeaderTimeout catalogTimeoutStage = "接続または応答ヘッダー待ち"
+	catalogBodyTimeout   catalogTimeoutStage = "応答本文の読み込み中"
+)
+
+func (stage catalogTimeoutStage) Error() string {
+	return errCatalogTimeout.Error() + "（" + string(stage) + "）"
+}
+
+func (catalogTimeoutStage) Unwrap() error { return errCatalogTimeout }
 
 type catalogHTTPStatus int
 

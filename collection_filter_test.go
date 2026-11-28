@@ -8,9 +8,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -81,6 +84,7 @@ func TestCollectionFilterClassifiesFailuresWithoutExposingRequestData(t *testing
 		status      int
 		response    string
 		transport   error
+		read        error
 		want        error
 		rateLimited bool
 	}{
@@ -94,7 +98,8 @@ func TestCollectionFilterClassifiesFailuresWithoutExposingRequestData(t *testing
 		{name: "missing success data", status: http.StatusOK, response: `{"meta":{"status":200},"data":null}`, want: errCatalogListFormat},
 		{name: "unexpected API envelope", status: http.StatusOK, response: `{"error":"` + privateDetail + `"}`, want: errCatalogListFormat},
 		{name: "timeout", transport: &url.Error{URL: "https://example.invalid/" + privateDetail, Err: context.DeadlineExceeded},
-			want: errCatalogTimeout},
+			want: catalogHeaderTimeout},
+		{name: "response timeout", status: http.StatusOK, read: context.DeadlineExceeded, want: catalogBodyTimeout},
 		{name: "network failure", transport: errors.New(privateDetail), want: errCatalogNetwork},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -113,21 +118,154 @@ func TestCollectionFilterClassifiesFailuresWithoutExposingRequestData(t *testing
 				if tt.transport != nil {
 					return nil, tt.transport
 				}
-				return &http.Response{StatusCode: tt.status, Body: io.NopCloser(strings.NewReader(tt.response)),
+				var body io.Reader = strings.NewReader(tt.response)
+				if tt.read != nil {
+					body = iotest.ErrReader(tt.read)
+				}
+				return &http.Response{StatusCode: tt.status, Body: io.NopCloser(body),
 					Header: http.Header{"Retry-After": {"120"}, "Set-Cookie": {"user_session=" + privateDetail}}}, nil
 			})}}
 			route := routeFor(home + "user/123/video")
 			route.collectionQuery = privateDetail
-			result, err := client.load(t.Context(), route)
-			if !errors.Is(err, tt.want) || len(result.items) != 0 || !slices.Equal(pages, []string{"1", "2"}) {
+			result, err := client.scanCollection(t.Context(), route, time.Second, 0)
+			expectedPages := []string{"1", "2"}
+			if errors.Is(tt.want, errCatalogTimeout) {
+				expectedPages = append(expectedPages, "2")
+			}
+			if !errors.Is(err, tt.want) || len(result.items) != 0 || !slices.Equal(pages, expectedPages) {
 				t.Fatalf("classification, pagination or retry was incorrect: pages %v, items %d, error %v", pages, len(result.items), err)
 			}
 			text := err.Error()
 			if !strings.Contains(text, "2 ページ目") || strings.Contains(text, privateDetail) ||
-				tt.rateLimited != strings.Contains(text, "しばらく待ってから") {
+				tt.rateLimited != strings.Contains(text, "しばらく待ってから") ||
+				(errors.Is(tt.want, errCatalogTimeout) != strings.Contains(text, "再試行しても")) {
 				t.Fatalf("unexpected error text: %s", text)
 			}
 		})
+	}
+}
+
+func TestCollectionFilterUsesTheSameFirstPublicListRequest(t *testing.T) {
+	type request struct {
+		method, url string
+		header      http.Header
+	}
+	var requests []request
+	client := newCatalog(func(string) (*http.Cookie, error) {
+		t.Fatal("a public list requested a session")
+		return nil, nil
+	})
+	client.http.Transport = requestFunc(func(req *http.Request) (*http.Response, error) {
+		requests = append(requests, request{req.Method, req.URL.String(), req.Header.Clone()})
+		return collectionResponse(map[string]any{"totalCount": 0, "items": []any{}}), nil
+	})
+	route := routeFor(home + "user/123/video")
+	if _, err := client.load(t.Context(), route); err != nil {
+		t.Fatal(err)
+	}
+	route.collectionQuery = "端末内だけのタイトル"
+	if _, err := client.load(t.Context(), route); err != nil {
+		t.Fatal(err)
+	}
+	if len(requests) != 2 || requests[0].method != http.MethodGet || !reflect.DeepEqual(requests[0], requests[1]) {
+		t.Fatal("the ordinary page and full scan issued different first-page requests")
+	}
+}
+
+func TestCollectionFilterCanRecoverAndRetriesAtMostOnce(t *testing.T) {
+	for _, failLaterPage := range []bool{false, true} {
+		var pages []string
+		client := catalog{http: &http.Client{Transport: requestFunc(func(req *http.Request) (*http.Response, error) {
+			page := req.URL.Query().Get("page")
+			pages = append(pages, page)
+			if len(pages) == 1 || page == "2" && failLaterPage {
+				return nil, context.DeadlineExceeded
+			}
+			return collectionResponse(map[string]any{"hasNext": page == "1", "items": []map[string]any{
+				{"essential": map[string]any{"id": "sm" + page, "title": "fixture"}},
+			}}), nil
+		})}}
+		route := routeFor(home + "user/123/video")
+		route.collectionQuery = "fixture"
+		result, err := client.scanCollection(t.Context(), route, time.Second, 0)
+		if !slices.Equal(pages, []string{"1", "1", "2"}) {
+			t.Fatalf("retry did not stay within the scan's single allowance: %v", pages)
+		}
+		if failLaterPage {
+			if !errors.Is(err, errCatalogTimeout) || len(result.items) != 0 || !strings.Contains(err.Error(), "2 ページ目") {
+				t.Fatalf("failure after the allowance did not discard all matches: %v", err)
+			}
+		} else if err != nil || len(result.items) != 2 || result.items[0].link != home+"watch/sm1" {
+			t.Fatalf("the scan did not recover and preserve the result order: %v", err)
+		}
+	}
+}
+
+func TestCollectionFilterUsesOneDeadlineAcrossRetryAndPages(t *testing.T) {
+	var deadlines []time.Time
+	client := catalog{http: &http.Client{Transport: requestFunc(func(req *http.Request) (*http.Response, error) {
+		deadline, hasDeadline := req.Context().Deadline()
+		if !hasDeadline {
+			t.Fatal("request had no scan deadline")
+		}
+		deadlines = append(deadlines, deadline)
+		switch len(deadlines) {
+		case 1:
+			return nil, context.DeadlineExceeded
+		case 2:
+			return collectionResponse(map[string]any{"hasNext": true, "items": []map[string]any{
+				{"essential": map[string]any{"id": "sm1", "title": "fixture"}},
+			}}), nil
+		default:
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		}
+	})}}
+	route := routeFor(home + "user/123/video")
+	route.collectionQuery = "fixture"
+	result, err := client.scanCollection(t.Context(), route, 100*time.Millisecond, 0)
+	if !errors.Is(err, errCollectionDeadline) || !strings.Contains(err.Error(), "2 ページ目") || len(result.items) != 0 ||
+		len(deadlines) != 3 || !deadlines[0].Equal(deadlines[1]) || !deadlines[0].Equal(deadlines[2]) {
+		t.Fatalf("the scan timed out without honoring one budget across retry and pages: %v", err)
+	}
+}
+
+func TestCollectionFilterCancelsDuringRetryDelay(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	requests := make(chan struct{}, 2)
+	client := catalog{http: &http.Client{Transport: requestFunc(func(*http.Request) (*http.Response, error) {
+		requests <- struct{}{}
+		return nil, context.DeadlineExceeded
+	})}}
+	route := routeFor(home + "user/123/video")
+	route.collectionQuery = "fixture"
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.scanCollection(ctx, route, 3*time.Second, 2*time.Second)
+		done <- err
+	}()
+	select {
+	case <-requests:
+	case <-time.After(time.Second):
+		t.Fatal("initial request did not start")
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("the scan finished before cancellation: %v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancellation was reported as a network error: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("canceling did not interrupt the retry delay")
+	}
+	if len(requests) != 0 {
+		t.Fatal("the canceled scan made a retry request")
 	}
 }
 
@@ -145,6 +283,24 @@ func TestCollectionFilterStopsAfterCancellation(t *testing.T) {
 	result, err := client.load(ctx, route)
 	if !errors.Is(err, context.Canceled) || requests != 1 || len(result.items) != 0 {
 		t.Fatalf("cancellation did not abandon filtering: requests %d, items %d, error %v", requests, len(result.items), err)
+	}
+}
+
+func TestCollectionFilterDoesNotSendPrivateRequestAfterCanceledSessionLookup(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client := newCatalog(func(string) (*http.Cookie, error) {
+		cancel()
+		return &http.Cookie{Name: "user_session", Value: "fixture", Secure: true}, nil
+	})
+	client.http.Transport = requestFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("sent a request after canceling the session lookup")
+		return nil, nil
+	})
+	route := routeFor(mylists + "#/123")
+	route.collectionQuery = "fixture"
+	if _, err := client.load(ctx, route); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the canceled scan returned a different error: %v", err)
 	}
 }
 

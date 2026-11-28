@@ -6,30 +6,77 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
 
 var errIncompleteCollection = errors.New("一覧全体を確認できなかったため、絞り込み結果を表示できません。再試行するか、公式ページを開いてください")
+var errCollectionDeadline = errors.New("一覧全体の取得が制限時間を超えました")
+
+const (
+	collectionScanTimeout = 30 * time.Second
+	collectionRetryDelay  = 250 * time.Millisecond
+)
 
 func (c catalog) filterCollection(ctx context.Context, r screenRoute) (catalogPage, error) {
+	return c.scanCollection(ctx, r, collectionScanTimeout, collectionRetryDelay)
+}
+
+func (c catalog) scanCollection(ctx context.Context, r screenRoute, budget, retryDelay time.Duration) (catalogPage, error) {
 	const maxPages = 100
+	scan, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	deadline, _ := scan.Deadline()
 	query := strings.ToLower(r.collectionQuery)
 	var result catalogPage
 	var matches []card
 	var total *int
 	loaded := 0
+	retryUsed := false
 	for page := range maxPages {
-		if err := ctx.Err(); err != nil {
-			return catalogPage{}, err
+		checkContext := func() error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if scan.Err() != nil {
+				return fmt.Errorf("%w（%d ページ目）。結果は表示できません", errCollectionDeadline, page+1)
+			}
+			return nil
 		}
-		p, err := c.list(ctx, r.withPage(page))
-		if canceled := ctx.Err(); canceled != nil {
-			return catalogPage{}, canceled
+		if stopped := checkContext(); stopped != nil {
+			return catalogPage{}, stopped
+		}
+		pageRoute := r.withPage(page)
+		p, err := c.list(scan, pageRoute)
+		if stopped := checkContext(); stopped != nil {
+			return catalogPage{}, stopped
+		}
+		retriedPage := false
+		// Retry a timed-out GET once for the entire scan. HTTP or API
+		// errors, including rate limits, return their original guidance.
+		if errors.Is(err, errCatalogTimeout) && !retryUsed && time.Until(deadline) > retryDelay {
+			retryUsed, retriedPage = true, true
+			timer := time.NewTimer(retryDelay)
+			select {
+			case <-scan.Done():
+				timer.Stop()
+			case <-timer.C:
+			}
+			if stopped := checkContext(); stopped != nil {
+				return catalogPage{}, stopped
+			}
+			p, err = c.list(scan, pageRoute)
+			if stopped := checkContext(); stopped != nil {
+				return catalogPage{}, stopped
+			}
 		}
 		if err != nil {
 			if errors.Is(err, catalogHTTPStatus(http.StatusTooManyRequests)) || errors.Is(err, catalogListAPIStatus(http.StatusTooManyRequests)) {
 				return catalogPage{}, fmt.Errorf("一覧の %d ページ目で取得が制限されました。しばらく待ってから再試行してください。%w", page+1, err)
+			}
+			if retriedPage {
+				return catalogPage{}, fmt.Errorf("一覧の %d ページ目を再試行しても取得できませんでした。%w", page+1, err)
 			}
 			return catalogPage{}, fmt.Errorf("一覧の %d ページ目を取得できませんでした。%w", page+1, err)
 		}
@@ -50,6 +97,9 @@ func (c catalog) filterCollection(ctx context.Context, r screenRoute) (catalogPa
 		if !p.more {
 			if total != nil && loaded != *total {
 				return catalogPage{}, errIncompleteCollection
+			}
+			if stopped := checkContext(); stopped != nil {
+				return catalogPage{}, stopped
 			}
 			result.items, result.more = matches, false
 			result.emptyNotice = "条件に一致する動画はありません。"
