@@ -146,7 +146,7 @@ func (p *playerWindow) returnToPlayedWatch() {
 		p.restoring = &webPlaybackRestore{video: video, routeID: pl.key, target: target, position: *position,
 			token: p.restoreToken, deadline: time.Now().Add(20 * time.Second)}
 	}
-	p.load(target)
+	p.load(target, false)
 }
 
 func (p *playerWindow) expireWebRestore(now time.Time) bool {
