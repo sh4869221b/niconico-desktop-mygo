@@ -75,7 +75,7 @@ python tools/issue57/compare_focus.py after-return.json $tracePath
 python -m unittest discover -s tools/issue57
 ```
 
-MyGo の子要素は 64 bit のノード ID を下位・上位の符号付き 32 bit に分け、UIA の RuntimeId の末尾に渡します。照合はスナップショット取得区間内の `GetFocus` と同一要素への `HasKeyboardFocus` が一致する場合に限ります。`different_node_suffix` は末尾の違いを示します。どのクライアントやブリッジに原因があるかは、その結果と個別の再試験から絞ります。問い合わせがなかった場合、対象 PID 外、途中でフォーカスが変わった場合は `inconclusive` です。共有するのは比較結果の JSON と試験条件だけにします。[Windows の RuntimeId 仕様](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcore/nf-uiautomationcore-irawelementproviderfragment-getruntimeid)
+MyGo の子要素は 64 bit のノード ID を下位・上位の符号付き 32 bit に分け、UIA の RuntimeId の末尾に渡します。総合判定はスナップショット取得区間内の `GetFocus` と同一要素への `HasKeyboardFocus` が一致する場合に限ります。クライアントが別要素のプロパティだけを問い合わせた場合、総合判定は `inconclusive` ですが、`get_focus_suffix_relation` で `GetFocus` との末尾比較を残し、`client_node_property_queries` でクライアントが示した要素への問い合わせを数えます。これらを使い、プロバイダーから応答がなかった場合と、応答した要素がクライアント表示と異なる場合を分けます。共有するのは比較結果の JSON と試験条件だけにします。[Windows の RuntimeId 仕様](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcore/nf-uiautomationcore-irawelementproviderfragment-getruntimeid)
 
 診断ファイルは新規作成時だけ書き込む。最大 12,000 行で、記録するのはイベント、UTC、数値のウィンドウ・要素 ID、role、真偽だけ。名前、入力文字列、URL は含まない。I/O を伴うので、診断なしでの挙動と比較し、所要時間の測定には使わない。
 

@@ -41,6 +41,19 @@ class FocusComparison(unittest.TestCase):
         trace = [event("provider_get_focus"), event("provider_has_keyboard_focus", time="6000000", node="91")]
         self.assertEqual(compare(snapshot(), trace)["reason"], "provider_has_keyboard_focus_unconfirmed")
 
+    def test_retains_get_focus_disagreement_if_client_queries_the_other_element(self):
+        client_node = str(int(ANONYMOUS_NODE) + 1)
+        client = snapshot([42, 12, -1698898191, -19088744])
+        trace = [event("provider_get_focus"),
+                 event("provider_has_keyboard_focus", time="6000000", node=client_node,
+                       tree_focus=ANONYMOUS_NODE, state=False)]
+        result = compare(client, trace)
+        self.assertEqual(result["result"], "inconclusive")
+        self.assertEqual(result["reason"], "provider_has_keyboard_focus_unconfirmed")
+        self.assertEqual(result["get_focus_suffix_relation"], "different_node_suffix")
+        self.assertEqual(result["client_node_property_queries"], 1)
+        self.assertEqual(result["provider_has_keyboard_focus_calls"], 0)
+
     def test_focus_change_and_foreign_process_are_distinguished(self):
         trace = [event("provider_get_focus"), event("focus_committed", time="6000000", node="91")]
         self.assertEqual(compare(snapshot(), trace)["reason"], "focus_changed_during_capture")

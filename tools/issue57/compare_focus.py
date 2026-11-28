@@ -29,8 +29,8 @@ def runtime_suffix(runtime_id):
 def compare(snapshot, trace):
     counts = {"provider_get_focus_calls": 0, "provider_has_keyboard_focus_calls": 0}
 
-    def inconclusive(reason):
-        return dict(result="inconclusive", reason=reason, **counts)
+    def inconclusive(reason, **evidence):
+        return dict(result="inconclusive", reason=reason, **counts, **evidence)
 
     start = utc_ns(snapshot["global_focus_started_utc"])
     end = utc_ns(snapshot["global_focus_finished_utc"])
@@ -60,14 +60,17 @@ def compare(snapshot, trace):
     if any(row["event"] == "focus_committed" and row["surface_hwnd"] == surface and row["tree_focus"] != node
            for row in observed):
         return inconclusive("focus_changed_during_capture")
-    properties = [row for row in observed if row["event"] == "provider_has_keyboard_focus"
-                  and row["surface_hwnd"] == surface and row["node"] == node]
+    focus_properties = [row for row in observed if row["event"] == "provider_has_keyboard_focus"
+                        and row["surface_hwnd"] == surface]
+    properties = [row for row in focus_properties if row["node"] == node]
     counts["provider_has_keyboard_focus_calls"] = len(properties)
+    relation = "same_node_suffix" if client_node == node else "different_node_suffix"
+    evidence = dict(get_focus_suffix_relation=relation,
+                    client_node_property_queries=sum(row["node"] == client_node for row in focus_properties),
+                    surface_had_foreground_keyboard_focus=all(row.get("foreground_focus_hwnd") == surface for row in gets))
     if not properties or any(row.get("state") is not True or row["tree_focus"] != node for row in properties):
-        return inconclusive("provider_has_keyboard_focus_unconfirmed")
-    return dict(result="same_node_suffix" if client_node == node else "different_node_suffix",
-                surface_had_foreground_keyboard_focus=all(row.get("foreground_focus_hwnd") == surface for row in gets),
-                **counts)
+        return inconclusive("provider_has_keyboard_focus_unconfirmed", **evidence)
+    return dict(result=relation, **evidence, **counts)
 
 
 if __name__ == "__main__":
