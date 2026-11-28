@@ -13,13 +13,18 @@ class TrialSummary(unittest.TestCase):
             dict(event="trial-end", trial=1, utc_ns=30),
         ]
         earlier = dict(event="request", utc_ns=11, method="GET", path="/seg000.ts", range="", seq=1)
-        within = dict(event="request", utc_ns=22, method="GET", path="/seg001.ts", range="", seq=2)
+        within = dict(event="request", utc_ns=22, method="GET", path="/seg001.ts", range="bytes=0-", seq=2)
         result, = summarize(player, [earlier, within], segments)
         self.assertEqual(result["target_segment"], "/seg001.ts")
         self.assertEqual(result["target_gets_before_trial"], 0)
         self.assertEqual(result["target_gets_in_trial"], 1)
+        self.assertEqual(result["target_first_get_range"], "bytes=0-")
+        self.assertTrue(result["target_first_get_after_f8"])
         prefetched, = summarize(player, [earlier, within, dict(within, utc_ns=19, seq=3)], segments)
         self.assertEqual(prefetched["target_gets_before_trial"], 1)
+        self.assertFalse(prefetched["target_first_get_after_f8"])
+        simultaneous, = summarize(player, [earlier, within, dict(within, utc_ns=20, seq=3)], segments)
+        self.assertFalse(simultaneous["target_first_get_after_f8"])
 
     def test_pending_position_and_paused_trial_are_not_counted_as_resume(self):
         player = [

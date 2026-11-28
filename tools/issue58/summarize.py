@@ -89,10 +89,15 @@ def summarize(player, http, segments=()):
             target = seeks[-1]["target_ns"]
             path = next((path for end, path in segments if target < end), None)
             if path is not None:
+                arrivals = [row for row in segment_gets if row["path"] == path]
+                first = min(arrivals, key=lambda row: row["utc_ns"], default=None)
                 trial.update(
                     target_segment=path,
-                    target_gets_before_trial=sum(row["path"] == path and row["utc_ns"] < begin for row in segment_gets),
+                    target_gets_before_trial=sum(row["utc_ns"] < begin for row in arrivals),
                     target_gets_in_trial=sum(row["path"] == path for row in requests),
+                    target_first_get_utc_ns=first["utc_ns"] if first else None,
+                    target_first_get_range=first["range"] if first else None,
+                    target_first_get_after_f8=first is not None and begin < first["utc_ns"] <= stop,
                 )
         result.append(trial)
     return result

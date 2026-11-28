@@ -50,7 +50,7 @@ python tools/issue58/hls_server.py fixture58-long --latency-ms 500 --kib-s 0 --d
 python tools/issue58/summarize.py cold-player.jsonl cold-http.jsonl --playlist fixture58-long/index.m3u8
 ```
 
-最終目標の `target_segment` に `target_gets_before_trial: 0` かつ `target_gets_in_trial` が 1 件以上あれば、試行中に対象が初めてサーバーから要求されたケースとして扱えます。シーク直前に既に取得されていた場合は、試行の開始を早める、目標を後ろへずらす、または新規プロセスで再試行します。マーカー内の GET が 0 件の試行から未取得区間の挙動は判定できません。
+最終目標の `target_first_get_after_f8` が true の試行だけ、対象セグメントが未取得だったケースとして数えます。集計で最初の GET の UTC 時刻と Range を確認できます。最初の GET が F8 より前、F8 と同時、あるいは記録されなかった場合は、試行の開始を早める、目標を後ろへずらす、または新規プロセスで再試行します。
 
 ## 記録と判定
 
