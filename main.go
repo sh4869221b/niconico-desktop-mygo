@@ -21,17 +21,32 @@ const appName = "Niconico Desktop MyGo"
 var version = "dev"
 
 type browser struct {
-	win                       *mygo.Window
-	web                       *mygo.WebView
-	source, title, status     string
-	searchInput               searchInput
-	libraryPath, storeWarning string
-	commentLanguageWarning    bool
-	data                      library
-	pendingLibraryEdits       []func(*library) bool
-	history, loaded, closed   bool
-	showLibrary               bool
-	undoRemoval               *libraryRemoval
+	win                           *mygo.Window
+	web                           *mygo.WebView
+	source, title, status         string
+	searchInput                   searchInput
+	libraryPath, storeWarning     string
+	commentLanguageWarning        bool
+	data                          library
+	pendingLibraryEdits           []func(*library) bool
+	librarySaves                  *librarySaveSession
+	libraryCloseReady             bool
+	libraryClosePreparing         bool
+	librarySessionEnding          bool
+	undoPending                   *libraryRemoval
+	pendingPinAdds                map[string]int
+	history, loaded, closed       bool
+	showLibrary                   bool
+	libraryQuery, libraryKind     string
+	libraryExpanded, focusContent bool
+	undoRemoval                   *libraryRemoval
+
+	historySettingsPath, historyPeriod, historyNotice string
+	historySettingsErr                                error
+	historyDisabled                                   bool
+	historySettingsChecked                            time.Time
+	historySettingPending                             bool
+	historyErasePending                               []entry
 
 	storageOpen, storageBusy, playbackBlocked bool
 	storageFiles                              []profileFile
@@ -39,6 +54,7 @@ type browser struct {
 
 	layoutPath                   string
 	layoutLoadErr                error
+	layoutRevision               uint64
 	focusSearch                  bool
 	closeHelpPath                string
 	closeHelpAcknowledged        bool
@@ -48,6 +64,7 @@ type browser struct {
 	loginCheck                   uint64
 	loginCancel, stopLoginWatch  context.CancelFunc
 	official, openingOfficial    bool
+	officialLoading              bool
 	loginHelp                    bool
 	officialTarget               string
 	officialTitleSource          string
@@ -69,7 +86,11 @@ type browser struct {
 	showPlaybackSettings         bool
 	playbackPath, playbackNotice string
 	commentNG                    commentNG
+	settingsNG                   nativePlayer
 	nativeVolume                 float64
+	statusAnnouncements          []string
+	announcedResult              string
+	announcedResultEpoch         uint64
 	nativeDisplay                nativeDisplayPreferences
 	nativeDisplayNotice          string
 	nativeMuted                  bool
@@ -101,6 +122,8 @@ func (b *browser) start(initial string) {
 	b.nativeVolume = defaultNativeVolume
 	if dir, err := os.UserConfigDir(); err == nil {
 		b.playbackPath = filepath.Join(dir, "NiconicoDesktopMyGo", "playback.json")
+		b.historySettingsPath = filepath.Join(dir, "NiconicoDesktopMyGo", "history.json")
+		b.historyDisabled, b.historySettingsErr = loadHistoryRecording(b.historySettingsPath)
 		if prefs, err := loadNativeDisplay(b.nativeDisplayPath()); err == nil {
 			b.nativeDisplay = prefs
 		} else {
@@ -141,6 +164,23 @@ func (b *browser) start(initial string) {
 		Content: ui.View(b.draw), Page: mygo.PageOptions{DevTools: mygo.DevToolsDisabled},
 	})
 	_ = b.win.SetIcon(appIconPNG)
+	if b.storeWarning == "" {
+		b.startLibrarySaves(mygo.RunOnMain)
+	}
+	b.win.OnClose(func(event *mygo.CloseEvent) {
+		if !b.requestLibraryClose() {
+			event.PreventDefault()
+		}
+	})
+	removeQuitListener := mygo.App.OnBeforeQuit(func(event *mygo.QuitEvent) {
+		if event.SessionEnding {
+			b.librarySessionEnding = true
+			return
+		}
+		if !b.requestLibraryClose() {
+			event.PreventDefault()
+		}
+	})
 	b.session = mygo.NewSession("niconico-desktop-mygo")
 	b.catalog = newCatalog(func(target string) (*http.Cookie, error) {
 		return readSessionCookie(b.session.Cookies.List, target, time.Now())
@@ -152,6 +192,7 @@ func (b *browser) start(initial string) {
 	})
 	b.win.OnClosed(func() {
 		b.closed = true
+		removeQuitListener()
 		if b.stopLoginWatch != nil {
 			b.stopLoginWatch()
 		}
@@ -161,6 +202,9 @@ func (b *browser) start(initial string) {
 		b.cancelLoad()
 		if play := b.player; play != nil {
 			play.win.Close()
+		}
+		if b.librarySaves != nil {
+			close(b.librarySaves.queue.stop)
 		}
 	})
 	b.openNative(routeFor(home), true)
@@ -185,7 +229,8 @@ func (b *browser) attachOfficial() {
 		Page: mygo.PageOptions{Untrusted: true, DevTools: mygo.DevToolsDisabled, Session: b.session},
 	})
 	if err != nil {
-		b.status = "WebView2を起動できません。Microsoft Edge WebView2 Runtimeを確認してください。"
+		b.officialLoading = false
+		b.reportStatus("WebView2を起動できません。Microsoft Edge WebView2 Runtimeを確認してください。")
 		b.win.Invalidate()
 		return
 	}
@@ -203,11 +248,12 @@ func (b *browser) attachOfficial() {
 		}
 		if allowedURL(e.URL) == nil {
 			e.PreventDefault()
-			b.status = "ニコニコ以外への移動をブロックしました。"
+			message := "ニコニコ以外への移動をブロックしました。"
 			if b.officialTarget == login {
-				b.status += "外部事業者のログインは利用できません。"
+				message += "外部事業者のログインは利用できません。"
 				b.loginHelp = true
 			}
+			b.reportStatus(message)
 		} else if b.playOfficialLink(view, e.URL, false) {
 			e.PreventDefault()
 		} else {
@@ -228,16 +274,17 @@ func (b *browser) attachOfficial() {
 			// Do not re-enter the WebView2 callback to navigate.
 			go mygo.RunOnMain(func() {
 				if active() {
+					b.beginOfficialLoading()
 					b.loadOfficial(target)
 				}
 			})
 		} else {
-			b.status = "アプリ外の新規ウィンドウは開きません。"
+			message := "アプリ外の新規ウィンドウは開きません。"
 			if b.officialTarget == login {
-				b.status += "ニコニコのログイン方法を選んでください。"
+				message += "ニコニコのログイン方法を選んでください。"
 				b.loginHelp = true
 			}
-			b.win.Invalidate()
+			b.reportStatus(message)
 		}
 		return nil
 	})
@@ -271,9 +318,10 @@ func (b *browser) attachOfficial() {
 		b.finishOfficialPage(raw)
 		b.showSearchRoute(routeFor(raw))
 		b.checkLogin()
-		b.status = "ニコニコ公式ページ"
-		if !b.loaded {
-			b.status = "対応するページを開いてください。"
+		if b.loaded {
+			b.reportStatus("ニコニコ公式ページ")
+		} else {
+			b.reportStatus("対応するページを開いてください。")
 		}
 		b.win.Invalidate()
 	})
@@ -282,7 +330,8 @@ func (b *browser) attachOfficial() {
 			return
 		}
 		b.loaded = false
-		b.status = "ページを読み込めませんでした。接続を確認してください。"
+		b.officialLoading = false
+		b.reportStatus("ページを読み込めませんでした。接続を確認してください。")
 		b.win.Invalidate()
 	})
 	p.OnRenderProcessGone(func(_ string) {
@@ -290,7 +339,8 @@ func (b *browser) attachOfficial() {
 			return
 		}
 		b.loaded = false
-		b.status = "表示が終了しました。「更新」で再読み込みできます。"
+		b.officialLoading = false
+		b.reportStatus("表示が終了しました。「更新」で再読み込みできます。")
 		b.win.Invalidate()
 	})
 	b.loadOfficial(b.officialTarget)
@@ -305,9 +355,17 @@ func (b *browser) attachOfficial() {
 	})
 }
 
+func (b *browser) beginOfficialLoading() {
+	b.officialLoading = false
+	b.loading()
+}
+
 func (b *browser) loading() {
 	b.loaded = false
-	b.status = "読み込み中…"
+	if !b.officialLoading {
+		b.officialLoading = true
+		b.reportStatus("読み込み中…")
+	}
 	b.title, b.officialTitleSource = "", ""
 }
 
@@ -317,7 +375,8 @@ func (b *browser) loadOfficial(target string) {
 	}
 	b.loading()
 	if err := b.web.Page().LoadURL(target); err != nil {
-		b.status = "ページを開けませんでした。"
+		b.officialLoading = false
+		b.reportStatus("ページを開けませんでした。")
 	}
 	b.win.Invalidate()
 }
@@ -355,33 +414,39 @@ func (b *browser) currentTitle() string {
 	return title
 }
 
+func persistLibraryEdits(path string, pendingEdits []func(*library) bool, edit func(*library) bool) (latest library, changed bool, err error) {
+	err = observeLibrary60("transaction", func() error {
+		return withSettingsLock(path, func() error {
+			var err error
+			latest, err = loadLibrary(path)
+			if err != nil {
+				return err
+			}
+			dirty := false
+			for _, pending := range pendingEdits {
+				dirty = pending(&latest) || dirty
+			}
+			changed = edit(&latest)
+			if dirty || changed {
+				return saveLibrary(path, latest)
+			}
+			return nil
+		})
+	})
+	return latest, changed, err
+}
+
 func (b *browser) changeLibrary(edit func(*library) bool) (changed, saved bool) {
 	if b.storeWarning != "" {
 		return edit(&b.data), false
 	}
-	var latest library
-	err := withSettingsLock(b.libraryPath, func() error {
-		var err error
-		latest, err = loadLibrary(b.libraryPath)
-		if err != nil {
-			return err
-		}
-		dirty := false
-		for _, pending := range b.pendingLibraryEdits {
-			dirty = pending(&latest) || dirty
-		}
-		changed = edit(&latest)
-		if dirty || changed {
-			return saveLibrary(b.libraryPath, latest)
-		}
-		return nil
-	})
+	latest, changed, err := persistLibraryEdits(b.libraryPath, b.pendingLibraryEdits, edit)
 	if err != nil {
 		changed = edit(&b.data)
 		if changed {
 			b.pendingLibraryEdits = append(b.pendingLibraryEdits, edit)
 		}
-		b.status = "保存に失敗しました。次に登録や履歴を操作したときに再試行します。"
+		b.reportStatus("保存に失敗しました。次に登録や履歴を操作したときに再試行します。")
 		return changed, false
 	}
 	b.pendingLibraryEdits = nil
@@ -389,37 +454,103 @@ func (b *browser) changeLibrary(edit func(*library) bool) (changed, saved bool) 
 	return changed, true
 }
 
-func (b *browser) recordVideo(p *playerWindow, raw, title string) {
+func (b *browser) recordVideo(p *playerWindow, raw, title string) bool {
 	e, ok := makeEntry(raw, title)
 	if p == nil || b.player != p || !ok || e.Kind != "動画" {
-		return
+		return true
+	}
+	if p.historyTarget != "" {
+		if saved, ok := makeEntry(p.historyTarget, title); ok && saved.URL == e.URL {
+			e = saved
+		} else {
+			p.historyTarget = ""
+		}
 	}
 	suppressHistory := p.historySuppressed[e.URL]
-	b.changeLibrary(func(data *library) bool {
+	newVisit := p.historyVisitURL != e.URL
+	async := b.librarySaves != nil
+	visit := p.queuedHistoryVisit
+	if newVisit || visit == nil {
+		visit = new(time.Time)
+	}
+	canRecord := b.canRecordHistory
+	if async {
+		path := b.historySettingsPath
+		canRecord = func() bool { return canRecordAt(path) }
+	}
+	visitedAt := time.Now().UTC()
+	recording := false
+	var recordedAt time.Time
+	edit := func(data *library) bool {
+		recordedAt = time.Time{}
 		pinUpdated := data.fillPinTitle(e)
-		if suppressHistory {
+		recording = !suppressHistory && canRecord()
+		if !recording {
 			return pinUpdated
 		}
 		next := e
-		if next.Title == next.URL {
-			if i := slices.IndexFunc(data.History, func(x entry) bool { return x.URL == e.URL }); i >= 0 {
-				next.Title = data.History[i].Title
+		next.LastViewedAt = visitedAt
+		i := slices.IndexFunc(data.History, func(x entry) bool { return x.URL == e.URL })
+		if async && !visit.IsZero() && (i < 0 || !data.History[i].LastViewedAt.Equal(*visit)) {
+			// A title event for an existing visit must not resurrect a removed
+			// entry or replace another process's newer visit.
+			return pinUpdated
+		}
+		if i >= 0 {
+			previous := data.History[i]
+			if async && visit.IsZero() && previous.LastViewedAt.After(visitedAt) {
+				return pinUpdated
+			}
+			next = copyHistoryProgress(next, previous)
+			if next.Title == next.URL {
+				next.Title = previous.Title
+			}
+			sameVisit := !newVisit
+			if async {
+				sameVisit = !visit.IsZero()
+			}
+			if !previous.LastViewedAt.IsZero() && (sameVisit || previous.LastViewedAt.After(visitedAt)) {
+				next.LastViewedAt = previous.LastViewedAt
 			}
 		}
+		recordedAt = next.LastViewedAt
 		if len(data.History) > 0 && data.History[0] == next {
 			return pinUpdated
 		}
 		data.History = putFirst(data.History, next, 100)
 		return true
-	})
+	}
+	if async {
+		request := librarySaveRequest{edit: edit, committed: func() {
+			if !recordedAt.IsZero() {
+				*visit = recordedAt
+			}
+		}}
+		accepted := b.submitLibrarySave(request)
+		if accepted && !suppressHistory {
+			if newVisit || p.queuedHistoryVisit == nil {
+				p.lastHistoryWrite = time.Time{}
+			}
+			p.historyVisitURL, p.queuedHistoryVisit = e.URL, visit
+		}
+		return accepted
+	}
+	b.changeLibrary(edit)
+	if recording {
+		if newVisit || p.historyVisitAt.IsZero() {
+			p.historyVisitAt, p.lastHistoryWrite = recordedAt, time.Time{}
+		}
+		p.historyVisitURL = e.URL
+	}
 	if b.win != nil {
 		b.win.Invalidate()
 	}
+	return true
 }
 
 func (b *browser) updatePinTitle(raw, title string) {
-	if e, ok := makeEntry(raw, title); ok && b.storeWarning == "" && b.data.pinTitleUpdate(e) >= 0 {
-		b.changeLibrary(func(data *library) bool { return data.fillPinTitle(e) })
+	if e, ok := makeEntry(raw, title); ok && b.storeWarning == "" && (b.data.pinTitleUpdate(e) >= 0 || b.pendingPinAdds[e.URL] > 0 && e.Title != e.URL) {
+		b.mutateLibrary(func(data *library) bool { return data.fillPinTitle(e) }, nil)
 	}
 }
 
@@ -431,6 +562,7 @@ func (b *browser) updateOfficialPinTitle() {
 
 func (b *browser) finishOfficialPage(raw string) {
 	b.source, b.loaded = raw, allowedURL(raw) != nil
+	b.officialLoading = false
 	b.updateOfficialPinTitle()
 }
 
@@ -440,11 +572,12 @@ func (b *browser) pinCurrent() {
 		return
 	}
 	if b.storeWarning != "" {
-		b.status = b.storeWarning
+		b.reportStatus(b.storeWarning)
 		return
 	}
 	var added, renamed, duplicate bool
-	_, saved := b.changeLibrary(func(data *library) bool {
+	layoutRevision := b.layoutRevision
+	if b.mutateLibrary(func(data *library) bool {
 		added, renamed = false, false
 		duplicate = slices.ContainsFunc(data.Pins, func(item entry) bool { return item.URL == e.URL })
 		if duplicate {
@@ -457,22 +590,34 @@ func (b *browser) pinCurrent() {
 		data.Pins = putFirst(data.Pins, e, 500)
 		added = true
 		return true
-	})
-	if added {
-		b.showLibrary = true
-	}
-	if saved {
+	}, func(_, saved bool) {
+		if b.pendingPinAdds[e.URL] > 1 {
+			b.pendingPinAdds[e.URL]--
+		} else {
+			delete(b.pendingPinAdds, e.URL)
+		}
+		if added && b.layoutRevision == layoutRevision {
+			b.showLibrary = true
+		}
+		if !saved {
+			return
+		}
 		switch {
 		case renamed:
-			b.status = "登録済みの仮の名前を更新しました。"
+			b.reportStatus("登録済みの仮の名前を更新しました。")
 		case duplicate:
-			b.status = "登録済みです。"
+			b.reportStatus("登録済みです。")
 		case added:
-			b.status = e.Kind + "を登録しました。"
+			b.reportStatus(e.Kind + "を登録しました。")
 		default:
-			b.status = "登録は500件までです。登録済みタブから不要な項目を削除してください。"
+			b.reportStatus("登録は500件までです。登録済みタブから不要な項目を削除してください。")
 			b.history, b.showLibrary = false, true
 		}
+	}) && b.librarySaves != nil {
+		if b.pendingPinAdds == nil {
+			b.pendingPinAdds = make(map[string]int)
+		}
+		b.pendingPinAdds[e.URL]++
 	}
 }
 
@@ -482,12 +627,13 @@ func (b *browser) copyCurrent() {
 		return
 	}
 	if err := mygo.Clipboard.Write(transfer.TextData(target)); err != nil {
-		b.status = "クリップボードにコピーできませんでした。"
+		b.reportStatus("クリップボードにコピーできませんでした。")
 	} else {
-		b.status = "go-nico-list用のURLをコピーしました。"
-		if mylistCopyCondition(b.current()) != "" {
-			b.status += " " + mylistCopyCondition(b.current())
+		message := "go-nico-list用のURLをコピーしました。"
+		if notice := mylistCopyCondition(b.current()); notice != "" {
+			message += " " + notice
 		}
+		b.reportStatus(message)
 	}
 }
 
@@ -503,15 +649,24 @@ func (b *browser) draw(c *ui.Context) {
 		if b.showPlaybackSettings {
 			_, height := c.Size()
 			ui.Scroll(c.Key("settings-panel")).FillWidth().MaxHeight(height * 0.45).Children(func() { b.drawPlaybackSettings(c) })
+		} else {
+			b.historySettingsChecked = time.Time{}
 		}
 		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
 			if b.showLibrary {
 				b.sidebar(c)
+				if b.libraryExpanded {
+					return
+				}
 			}
 			if b.loginHelp {
 				b.drawLoginHelp(c, b.official && b.officialTarget == login)
 			} else if !b.official {
 				b.drawNative(c)
+				if b.focusContent {
+					b.focusContent = false
+					b.contentFocus.Focus(c)
+				}
 			} else if b.web != nil {
 				ui.WebView(c, b.web).Grow(1).MinWidth(0)
 			} else {
@@ -523,9 +678,11 @@ func (b *browser) draw(c *ui.Context) {
 				})
 			}
 		})
-		if b.undoRemoval != nil || b.ngReadWarning != "" || b.status != "" || b.storeWarning != "" || b.official && b.commentLanguageWarning {
+		savingLibrary := b.librarySaves != nil && b.librarySaves.pending != 0
+		if savingLibrary || b.undoRemoval != nil || b.ngReadWarning != "" || b.status != "" || b.storeWarning != "" || b.official && b.commentLanguageWarning {
 			ui.Row(c).FillWidth().Wrap().Padding(5, 12).Gap(8).Background(t.Surface).Children(func() {
-				if b.undoRemoval != nil && ui.Button(c, "元に戻す").Clicked() {
+				b.drawLibrarySaveStatus(c)
+				if b.undoRemoval != nil && ui.Button(c, "元に戻す").Disabled(b.undoPending != nil).Clicked() {
 					b.undoLibraryRemoval()
 				}
 				if b.status != "" {
@@ -543,6 +700,21 @@ func (b *browser) draw(c *ui.Context) {
 			})
 		}
 	})
+	for _, message := range b.statusAnnouncements {
+		c.Announce(message)
+	}
+	clear(b.statusAnnouncements)
+	b.statusAnnouncements = b.statusAnnouncements[:0]
+}
+
+func (b *browser) reportStatus(message string) {
+	b.status = message
+	if message != "" {
+		b.statusAnnouncements = append(b.statusAnnouncements, message)
+	}
+	if b.win != nil {
+		b.win.Invalidate()
+	}
 }
 
 func (b *browser) toolbar(c *ui.Context) {
@@ -556,6 +728,7 @@ func (b *browser) toolbar(c *ui.Context) {
 			back := b.loginHelp || b.official || b.index > 0
 			forward := p != nil && p.CanGoForward() || !b.official && b.index+1 < len(b.navigation)
 			if ui.Button(c, "‹").Label("戻る").Disabled(!back).Clicked() || back && c.Shortcut(ui.Alt, ui.KeyLeft) {
+				b.libraryExpanded = false
 				b.loginHelp = false
 				if p != nil && p.CanGoBack() {
 					p.GoBack()
@@ -566,6 +739,7 @@ func (b *browser) toolbar(c *ui.Context) {
 				}
 			}
 			if ui.Button(c, "›").Label("進む").Disabled(!forward).Clicked() || forward && c.Shortcut(ui.Alt, ui.KeyRight) {
+				b.libraryExpanded = false
 				b.loginHelp = false
 				if p != nil {
 					p.GoForward()
@@ -575,7 +749,7 @@ func (b *browser) toolbar(c *ui.Context) {
 			}
 			if ui.Button(c, "更新").Clicked() || c.Shortcut(0, ui.KeyF5) {
 				if p != nil {
-					b.loading()
+					b.beginOfficialLoading()
 					p.Reload()
 				} else if b.official {
 					go mygo.RunOnMain(b.attachOfficial)
@@ -608,9 +782,12 @@ func (b *browser) toolbar(c *ui.Context) {
 			}
 			if ui.Button(c, "登録・履歴").Checked(b.showLibrary).Clicked() {
 				b.toggleLibrary()
+				if !b.showLibrary {
+					b.libraryExpanded = false
+				}
 			}
 			if ui.Button(c, "結果へ移動").Disabled(b.official).Tooltip("本文へ移動（F6 で領域間を移動、Shift+F6 で逆順）").Clicked() {
-				b.contentFocus.Focus(c)
+				b.focusResults(c)
 			}
 			if ui.Button(c, "マイリスト").Clicked() {
 				b.navigate(mylists)
@@ -628,7 +805,7 @@ func (b *browser) toolbar(c *ui.Context) {
 			}
 			target, label := ordinaryShareURL(b.current())
 			if ui.Button(c, label).Disabled(target == "").Clicked() {
-				copyURL(c, target, func(message string) { b.status = message })
+				copyURL(c, target, b.reportStatus)
 			}
 			if notice := mylistCopyCondition(b.current()); notice != "" {
 				ui.Text(c, notice).Wrap().TextColor(t.TextMuted)
@@ -659,7 +836,13 @@ func (b *browser) sidebar(c *ui.Context) {
 	if width < 900 {
 		sidebarWidth = 174
 	}
-	ui.Column(c).Bind(&b.libraryRegion).Width(sidebarWidth).Background(c.Theme().Surface).Padding(10).Gap(8).Children(func() {
+	pane := ui.Column(c).Bind(&b.libraryRegion).Background(c.Theme().Surface).Padding(10).Gap(8)
+	if b.libraryExpanded {
+		pane.Grow(1).MinWidth(0)
+	} else {
+		pane.Width(sidebarWidth)
+	}
+	pane.Children(func() {
 		ui.Text(c, "登録・履歴").Bold().Focusable().Label("登録・履歴領域").Bind(&b.libraryFocus)
 		ui.Row(c).Gap(5).Children(func() {
 			if ui.Button(c, "登録済み").Disabled(!b.history).Clicked() {
@@ -669,28 +852,52 @@ func (b *browser) sidebar(c *ui.Context) {
 				b.history = true
 			}
 		})
+		label := "ライブラリを広く表示"
+		if b.libraryExpanded {
+			label = "通常表示に戻る"
+		}
+		if ui.Button(c, label).Clicked() {
+			b.libraryExpanded = !b.libraryExpanded
+		}
+		ui.TextInput(c, &b.libraryQuery).Label("ライブラリ内を検索").Placeholder("タイトル・URLを検索").FillWidth().MinWidth(0)
+		kind := b.libraryKind
+		if kind == "" {
+			kind = "すべての種類"
+		}
+		if ui.Select(c, &kind, libraryKinds).Label("保存した項目の種類").FillWidth().Changed() {
+			b.libraryKind = kind
+		}
 		items := b.data.Pins
 		if b.history {
 			items = b.data.History
 		}
-		if len(items) == 0 {
-			notice := "視聴履歴はありません。"
-			if !b.history {
-				notice = "動画や検索結果を開き、上の「☆ 登録」でここに保存できます。"
+		visible := filterLibrary(items, b.libraryQuery, kind)
+		ui.Text(c, fmt.Sprintf("%d / %d 件", len(visible), len(items))).TextColor(c.Theme().TextMuted)
+		if len(visible) == 0 {
+			notice := "条件に一致する項目はありません。"
+			if len(items) == 0 {
+				notice = "視聴履歴はありません。"
+				if !b.history {
+					notice = "動画や検索結果を開き、上の「☆ 登録」でここに保存できます。"
+				}
 			}
 			ui.Text(c, notice).TextColor(c.Theme().TextMuted).Wrap()
 			return
 		}
-		ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
+
+		ui.Scroll(c.Key(libraryResultKey{b.history, normalizeLibraryQuery(b.libraryQuery), kind})).Grow(1).MinHeight(0).Children(func() {
 			ui.Column(c).FillWidth().Gap(4).Children(func() {
-				for _, item := range items {
+				for _, item := range visible {
 					row := c.Key(item.URL)
 					ui.Row(row).Gap(4).AlignItems(ui.Center).Children(func() {
-						name := item.Title
-						if !b.history && item.hasPlaceholderTitle() {
-							name = "仮の名前: " + name
-						}
-						if ui.Button(row, "["+item.Kind+"] "+name).Tooltip(name).Grow(1).MinWidth(0).Clicked() {
+						label := libraryEntryLabel(item, b.history)
+						button := ui.Button(row, "").Label(label).Tooltip(item.Title).Grow(1).MinWidth(0).Justify(ui.Start).Children(func() {
+							line := ui.Text(row, label).Wrap()
+							if !b.libraryExpanded {
+								line.MaxLines(2)
+							}
+						})
+						if button.Clicked() {
 							b.navigate(item.openURL())
 						}
 						if ui.Button(row, "×").Label(libraryDeleteLabel(item, b.history)).Clicked() {
@@ -698,6 +905,12 @@ func (b *browser) sidebar(c *ui.Context) {
 							return
 						}
 					})
+					if b.libraryExpanded {
+						ui.Text(row, item.openURL()).TextColor(c.Theme().TextMuted).Wrap()
+					}
+					if b.history {
+						b.drawHistoryResume(row, item)
+					}
 				}
 			})
 		})
@@ -723,7 +936,7 @@ func (b *browser) drawLoginHelp(c *ui.Context, retry bool) {
 		}
 		if ui.Button(c, "WebView2 Runtime の公式案内（外部ブラウザー）").Clicked() {
 			if err := mygo.Shell.OpenExternal("https://developer.microsoft.com/microsoft-edge/webview2/"); err != nil {
-				b.status = "Runtimeの案内を開けませんでした。"
+				b.reportStatus("Runtimeの案内を開けませんでした。")
 			}
 		}
 	})
