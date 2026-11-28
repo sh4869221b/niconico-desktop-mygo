@@ -90,17 +90,23 @@ func (b *browser) drawVideoTags(c *ui.Context, tags []string, notice string) {
 					*pointerRelease = true
 				}
 			})
+			if !button.Clicked() {
+				// A release with unread pointer movement can deliver its click
+				// on the next build. The button remains pressed in this pass.
+				if *pointerRelease && !button.Pressed() {
+					*pointerRelease = false
+				}
+				continue
+			}
 			fromPointer := *pointerRelease
 			*pointerRelease = false
-			if button.Clicked() {
-				if target := exactSearchURL("tag", tag); target != "" {
-					b.navigate(target)
-					if !fromPointer {
-						// Focus the heading as the route appears, independent of when it loads.
-						b.tagResultFocusEpoch = b.epoch
-					}
-					b.focusMainWindow()
+			if target := exactSearchURL("tag", tag); target != "" {
+				b.navigate(target)
+				if !fromPointer {
+					// Focus the heading as the route appears, independent of when it loads.
+					b.tagResultFocusEpoch = b.epoch
 				}
+				b.focusMainWindow()
 			}
 		}
 	})

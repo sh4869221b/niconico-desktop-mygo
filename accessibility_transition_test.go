@@ -157,26 +157,31 @@ func TestPlayerTagKeyboardActivationFocusesMainResultHeading(t *testing.T) {
 func TestPointerTagActivationKeepsExistingFocusBehavior(t *testing.T) {
 	const tag = "音楽"
 	const button = "タグ検索 " + tag
-	b := &browser{navigation: []screenRoute{routeFor(home + "watch/sm9")}, closed: true,
-		result: catalogPage{title: "元の動画", tags: []string{tag}}}
-	v := ui.NewTester(b.draw, 1000, 700)
-	for i := 0; i < 80 && !v.Focused(button); i++ {
-		v.Key(0, ui.KeyTab)
-	}
-	if !v.Focused(button) {
-		t.Fatal("could not establish keyboard focus on the tag before clicking it")
-	}
-	if err := v.Click(button); err != nil {
-		t.Fatal(err)
-	}
-	b.presentNativeResult(catalogPage{title: tag}, nil)
-	v.Frame()
-	if route := b.navigation[b.index]; route.kind != screenSearch || route.key != tag {
-		t.Fatalf("pointer activation loaded %+v", route)
-	}
-	v.Key(0, ui.KeyTab)
-	if !v.Focused("戻る") {
-		t.Fatal("pointer activation moved keyboard focus into the result region")
+	for name, move := range map[string]float32{"still pointer": 0, "movement delivered with release": 2} {
+		t.Run(name, func(t *testing.T) {
+			b, v := detailWithTagForTransitionTest(tag)
+			for i := 0; i < 80 && !v.Focused(button); i++ {
+				v.Key(0, ui.KeyTab)
+			}
+			access, ok := v.Access(button)
+			if !ok || !access.Focused {
+				t.Fatal("could not establish keyboard focus on the tag before clicking it")
+			}
+			x, y := access.Bounds.X+access.Bounds.W/2, access.Bounds.Y+access.Bounds.H/2
+			v.Press(x, y)
+			// A release at a new coordinate delivers a move before the release,
+			// without rendering a frame between those events.
+			v.Release(x+move, y)
+			b.presentNativeResult(catalogPage{title: tag}, nil)
+			v.Frame()
+			if route := b.navigation[b.index]; route.kind != screenSearch || route.key != tag {
+				t.Fatalf("pointer activation loaded %+v", route)
+			}
+			v.Key(0, ui.KeyTab)
+			if !v.Focused("戻る") {
+				t.Fatal("pointer activation moved keyboard focus into the result region")
+			}
+		})
 	}
 }
 
