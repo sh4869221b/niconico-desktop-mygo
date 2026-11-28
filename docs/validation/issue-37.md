@@ -1,10 +1,10 @@
 # Issue #37 — Windows でウィンドウ配置と登録欄を確認する
 
-[PR #91](https://github.com/sh4869221b/niconico-desktop-mygo/pull/91) でメインとプレーヤーに別々の保存キーを設定しました。登録欄は別のファイルに保存します。Cloud の UI テストでは新規表示と、ツールバーで開閉して別の画面モデルに読み直した場合の表示を確認しています。Windows での復元とディスプレイ切断後の復帰は実機で確認します。
+[PR #91](https://github.com/sh4869221b/niconico-desktop-mygo/pull/91) でメインとプレーヤーに別々の保存キーを設定しました。登録欄は別のファイルに保存します。UI テストは新規表示と、ツールバーで開閉した後に別の画面モデルで設定を読み直した場合の表示を確認します。Windows の配置テストには合成ディスプレイを渡し、第 2 画面上の矩形を復元できる条件と、第 2 画面がない場合に同じ矩形を拒否する条件を確認します。実機での復元とディスプレイ切断後の復帰は未確認です。
 
 ## 隔離して起動
 
-main `3b62b2487e996c26a491c8529d0900c51cae5436` の [Windows x64 artifact 15270145465](https://github.com/sh4869221b/niconico-desktop-mygo/actions/runs/46160872980/artifacts/15270145465) で試せます。別のビルドを使う場合も、run、チェックアウトされたコミット、`SHA256SUMS.txt` と照合した ZIP の SHA-256 を記録します。検証用 PowerShell で以下を実行し、同じシェルから各回を起動します。`$exe` には展開した検証用 EXE を指定してください。
+main `3cdcdbd3223063f2e188031f06eb16e967155901` の [Windows x64 artifact 15273206448](https://github.com/sh4869221b/niconico-desktop-mygo/actions/runs/46169674139/artifacts/15273206448) で試せます。別のビルドを使う場合も、run、チェックアウトされたコミット、`SHA256SUMS.txt` と照合した ZIP の SHA-256 を記録します。検証用 PowerShell で以下を実行し、同じシェルから各回を起動します。`$exe` には展開した検証用 EXE を指定してください。
 
 ```powershell
 $profileRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("MyGo-37-" + [guid]::NewGuid())
@@ -14,7 +14,7 @@ New-Item -ItemType Directory -Path $env:APPDATA, $env:LOCALAPPDATA | Out-Null
 Start-Process -FilePath $exe
 ```
 
-## 位置、寸法、最大化、登録欄
+## 1 画面で確認できる項目
 
 1. 新規プロファイルで登録欄が見えることを確認します。公開動画（例 `sm1097445`）からプレーヤー別窓を開きます。非最大化の主画面と別窓を、区別できる位置と寸法に配置します。ドラッグを終え、0.5 秒以上待ちます。
 2. メインの「登録・履歴」で登録欄を閉じます。プレーヤーを閉じてからメインを通常終了します。下のコマンドで `main` と `player` の別々の通常矩形、および `showLibrary: false` を記録します。
