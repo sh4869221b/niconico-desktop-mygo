@@ -41,6 +41,10 @@ func historyPlaybackURL(e entry, resume bool) string {
 	return r.link
 }
 func (b *browser) recordPlaybackProgress(p *playerWindow, now time.Time, force bool) bool {
+	return b.savePlaybackProgress(p, now, force, false)
+}
+
+func (b *browser) savePlaybackProgress(p *playerWindow, now time.Time, force, final bool) bool {
 	if p == nil || b.player != p || b.storeWarning != "" {
 		return true
 	}
@@ -85,7 +89,7 @@ func (b *browser) recordPlaybackProgress(p *playerWindow, now time.Time, force b
 		path := b.historySettingsPath
 		canRecord = func() bool { return canRecordAt(path) }
 	}
-	accepted := b.mutateLibrary(func(data *library) bool {
+	edit := func(data *library) bool {
 		at := visit
 		if queuedVisit != nil {
 			at = *queuedVisit
@@ -103,11 +107,18 @@ func (b *browser) recordPlaybackProgress(p *playerWindow, now time.Time, force b
 		}
 		e.PositionKnown, e.PositionSeconds, e.DurationSeconds, e.Completed = true, seconds, duration, completed
 		return true
-	}, func(changed, _ bool) {
+	}
+	complete := func(changed, _ bool) {
 		if changed && b.win != nil {
 			b.win.Invalidate()
 		}
-	})
+	}
+	var accepted bool
+	if b.librarySaves != nil {
+		accepted = b.submitLibrarySave(librarySaveRequest{edit: edit, complete: complete, finalProgress: final})
+	} else {
+		accepted = b.mutateLibrary(edit, complete)
+	}
 	if accepted {
 		p.lastHistoryWrite, p.lastHistoryCompleted = now, completed
 	}
@@ -117,7 +128,7 @@ func (b *browser) flushPlayerProgress(p *playerWindow) bool {
 	if p.native == nil && p.view != nil {
 		p.captureWebPosition(p.view.Page())
 	}
-	return b.recordPlaybackProgress(p, time.Now(), true)
+	return b.savePlaybackProgress(p, time.Now(), true, true)
 }
 func (b *browser) drawHistoryResume(c *ui.Context, e entry) {
 	if e.Kind != "動画" {

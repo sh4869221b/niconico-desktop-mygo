@@ -1,9 +1,11 @@
 package main
 
 import (
+	"image"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -253,5 +255,104 @@ func TestQueuedHistoryRecordingChoicePrecedesFollowingProgress(t *testing.T) {
 	if err != nil || len(got.History) != 1 || got.History[0].PositionKnown ||
 		!b.historyDisabled || b.historySettingPending {
 		t.Fatalf("progress ran before the queued privacy setting: %+v (%v)", got.History, err)
+	}
+}
+
+func TestPlayerSwitchKeepsOutgoingProgressWhenSaveQueueIsFull(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		from, to    playbackMode
+		different   bool
+		reserveUsed bool
+	}{
+		{name: "different video in the same mode", from: webPlayback, to: webPlayback, different: true},
+		{name: "same video in another mode", from: nativePlayback, to: webPlayback},
+		{name: "switch waits when the final slot is already in use", from: webPlayback, to: nativePlayback, reserveUsed: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			b, receive := newLibrarySaveTestBrowser(t, library{})
+			old := routeFor(b.current())
+			next := old
+			if test.different {
+				next = routeFor(home + "watch/sm10")
+			}
+			p := &playerWindow{target: old.target, mode: test.from}
+			b.player = p
+			if test.from == nativePlayback {
+				stream, err := ui.NewVideoPlayer(danmakuTestVideo{image.NewRGBA(image.Rect(0, 0, 40, 30))})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(stream.Close)
+				stream.Pause()
+				stream.Seek(30 * time.Second)
+				view := ui.NewTester(func(c *ui.Context) { ui.Video(c, stream).Fill() }, 640, 400)
+				view.Frame()
+				p.native = &nativePlayer{stream: stream}
+			} else {
+				p.recordWebSnapshot([]any{old.target, old.key, 30.0, true, 123.0, false}, old)
+			}
+			b.recordVideo(p, old.link, "outgoing video")
+			receive()
+			if b.data.History[0].PositionKnown {
+				t.Fatal("the outgoing sample was already on disk")
+			}
+			unlock := holdLibraryTestLock(t, b.libraryPath)
+			for range librarySaveQueueCapacity {
+				if !b.mutateLibrary(func(*library) bool { return false }, nil) {
+					t.Fatal("failed to fill the normal queue")
+				}
+			}
+			if b.mutateLibrary(func(*library) bool { return false }, nil) {
+				t.Fatal("a normal edit took the final progress slot")
+			}
+			wantPosition := 30.0
+			if test.reserveUsed {
+				if !b.flushPlayerProgress(p) {
+					t.Fatal("failed to occupy the final progress slot")
+				}
+				wantPosition = 45
+				p.recordWebSnapshot([]any{old.target, old.key, wantPosition, true, 123.0, false}, old)
+			}
+			switches := 0
+			b.playbackRequest++
+			open := func() {
+				switches++
+				if test.from == test.to {
+					p.resumeHistory(next.link)
+					p.target = next.target
+				} else {
+					b.player = &playerWindow{mode: test.to, target: next.target}
+				}
+			}
+			b.openPlayerAfterProgress(b.playbackRequest, next, test.to, open)
+			if test.reserveUsed {
+				if switches != 0 || b.player != p || b.player.target != old.target ||
+					!strings.Contains(b.status, "保存後に切り替えを再試行") || p.progressSaveNotice != b.status {
+					t.Fatal("full final-slot queue let the player discard its current state")
+				}
+			} else if switches != 1 || b.player.target != next.target || b.player.mode != test.to {
+				t.Fatal("switch did not use the reserved slot")
+			}
+			if b.librarySaves.pending != librarySaveQueueCapacity+1 {
+				t.Fatal("the final playback sample was not retained by the queue")
+			}
+			unlock()
+			for range librarySaveQueueCapacity + 1 {
+				receive()
+			}
+			if test.reserveUsed {
+				b.openPlayerAfterProgress(b.playbackRequest, next, test.to, open)
+				if switches != 1 || p.progressSaveNotice != "" {
+					t.Fatal("playback could not switch after the queue drained")
+				}
+				receive()
+			}
+			got, err := loadLibrary(b.libraryPath)
+			if err != nil || len(got.History) != 1 || got.History[0].URL != old.link ||
+				!got.History[0].PositionKnown || got.History[0].PositionSeconds != wantPosition {
+				t.Fatalf("the outgoing position was lost: %+v (%v)", got.History, err)
+			}
+		})
 	}
 }

@@ -17,6 +17,8 @@ type librarySaveRequest struct {
 	committed func()
 	// Only the UI thread calls complete, after a successful transaction.
 	complete func(changed, saved bool)
+	// A final playback sample may use the one slot reserved for transitions.
+	finalProgress bool
 }
 
 type librarySaveResult struct {
@@ -39,8 +41,8 @@ type librarySaveQueue struct {
 
 func newLibrarySaveQueue(path string, notify func()) *librarySaveQueue {
 	q := &librarySaveQueue{
-		requests: make(chan librarySaveRequest, librarySaveQueueCapacity),
-		results:  make(chan librarySaveResult, librarySaveQueueCapacity),
+		requests: make(chan librarySaveRequest, librarySaveQueueCapacity+1),
+		results:  make(chan librarySaveResult, librarySaveQueueCapacity+1),
 		retry:    make(chan struct{}, 1),
 		stop:     make(chan struct{}),
 		notify:   notify,
@@ -108,7 +110,11 @@ func (s *librarySaveSession) submit(request librarySaveRequest) bool {
 	if !s.closeBy.IsZero() {
 		return false
 	}
-	if s.pending >= librarySaveQueueCapacity {
+	limit := librarySaveQueueCapacity
+	if request.finalProgress {
+		limit++
+	}
+	if s.pending >= limit {
 		if !s.failed {
 			s.message = "保存待ちの操作が上限に達しました。この操作は受け付けていません。"
 		}

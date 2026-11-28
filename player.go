@@ -32,6 +32,7 @@ type playerWindow struct {
 	queuedHistoryVisit     *time.Time // Once submitted, the storage worker owns the time.
 	historyTarget          string     // saved watch URL before applying a generated resume position
 	shareNotice            string
+	progressSaveNotice     string
 	webVideo               string // the video currently allowed in this WebView
 	returningToVideo       bool
 	playedWatch            screenRoute
@@ -194,83 +195,113 @@ func (b *browser) openPlayerWithHistoryTarget(raw string, mode playbackMode, his
 	// UI callbacks run while the frame is being built; create and navigate
 	// the native window after that callback finishes.
 	go mygo.RunOnMain(func() {
-		if b.closed || b.playbackRequest != request {
-			return
+		b.openPlayerAfterProgress(request, route, mode, func() {
+			b.showPlayer(raw, route, mode, historyTarget)
+		})
+	})
+}
+
+func (b *browser) openPlayerAfterProgress(request uint64, route screenRoute, mode playbackMode, open func()) {
+	canContinue := func() bool {
+		return !b.closed && b.playbackRequest == request && !b.libraryClosePreparing &&
+			!b.libraryCloseReady && !b.librarySessionEnding &&
+			(b.librarySaves == nil || b.librarySaves.closeBy.IsZero())
+	}
+	if !canContinue() {
+		return
+	}
+	if p := b.player; p != nil {
+		var page playbackPage
+		if mode == webPlayback && p.view != nil {
+			page = p.view.Page()
 		}
-		if p := b.player; p != nil {
-			var page playbackPage
-			if mode == webPlayback && p.view != nil {
-				page = p.view.Page()
-			}
-			if p.canFocusPlayback(route, mode, page) {
-				p.win.Show()
-				p.win.Focus()
-				return
-			}
-		}
-		var restore *webPlaybackRestore
-		if p := b.player; p != nil && p.mode == nativePlayback && mode == webPlayback {
-			restore = p.nativeWebRestore(route, time.Now())
-		}
-		if p := b.player; p != nil && p.mode != mode {
-			b.flushPlayerProgress(p)
-			if historyTarget == "" && raw == p.target {
-				historyTarget = p.historyTarget
-			}
-			b.player = nil
-			p.win.Close()
-		}
-		if p := b.player; p != nil {
-			b.flushPlayerProgress(p)
-			p.resumeHistory(route.link)
-			p.historyTarget = historyTarget
-			if p.mode == nativePlayback {
-				b.loadNativePlayer(p, route)
-				p.win.Show()
-				p.win.Focus()
-				return
-			}
-			p.visitWebVideo(route.link)
-			p.restoring = nil
-			p.target = route.target
-			b.startWebPlayer(p)
+		if p.canFocusPlayback(route, mode, page) {
 			p.win.Show()
 			p.win.Focus()
 			return
 		}
-		p := &playerWindow{mode: mode, target: route.target, historyTarget: historyTarget, webVideo: route.link, status: "再生を準備しています…"}
-		if restore != nil {
-			p.restoring, p.restoreToken, p.target = restore, restore.token, restore.target
+		accepted := b.flushPlayerProgress(p)
+		// Capturing a WebView sample can dispatch other window events.
+		if !canContinue() || b.player != p {
+			return
 		}
-		p.win = mygo.NewWindow(mygo.WindowOptions{
-			StateKey: "player", Title: appName + " · プレーヤー",
-			Width: 1060, Height: 700, MinWidth: 560, MinHeight: 420,
-			Content: ui.View(func(c *ui.Context) { b.drawPlayer(p, c) }),
-			Page:    mygo.PageOptions{DevTools: mygo.DevToolsDisabled},
-		})
-		_ = p.win.SetIcon(appIconPNG)
-		b.player = p
-		p.saveHistory = func(force bool) { b.recordPlaybackProgress(p, time.Now(), force) }
-		p.win.OnClose(func(event *mygo.CloseEvent) {
-			if !b.closed && !b.libraryCloseReady && !b.librarySessionEnding && !b.flushPlayerProgress(p) {
-				event.PreventDefault()
+		if !accepted {
+			p.progressSaveNotice = "再生位置の保存待ちが上限に達しました。保存後に切り替えを再試行してください。"
+			b.reportStatus(p.progressSaveNotice)
+			if p.win != nil {
+				p.win.Invalidate()
 			}
-		})
-		p.win.OnClosed(func() {
-			// MyGo destroys WebViews owned by a closed window.
-			if b.player == p {
-				b.player = nil
-			}
-			p.view = nil
-			p.document.resetTitleLookup()
-			p.stopNative()
-		})
-		if mode == nativePlayback {
+			return
+		}
+		if p.progressSaveNotice != "" && p.progressSaveNotice == b.status {
+			b.reportStatus("")
+		}
+		p.progressSaveNotice = ""
+	}
+	open()
+}
+
+func (b *browser) showPlayer(raw string, route screenRoute, mode playbackMode, historyTarget string) {
+	var restore *webPlaybackRestore
+	if p := b.player; p != nil && p.mode == nativePlayback && mode == webPlayback {
+		restore = p.nativeWebRestore(route, time.Now())
+	}
+	if p := b.player; p != nil && p.mode != mode {
+		if historyTarget == "" && raw == p.target {
+			historyTarget = p.historyTarget
+		}
+		b.player = nil
+		p.win.Close()
+	}
+	if p := b.player; p != nil {
+		p.resumeHistory(route.link)
+		p.historyTarget = historyTarget
+		if p.mode == nativePlayback {
 			b.loadNativePlayer(p, route)
-		} else {
-			b.attachPlayer(p)
+			p.win.Show()
+			p.win.Focus()
+			return
+		}
+		p.visitWebVideo(route.link)
+		p.restoring = nil
+		p.target = route.target
+		b.startWebPlayer(p)
+		p.win.Show()
+		p.win.Focus()
+		return
+	}
+	p := &playerWindow{mode: mode, target: route.target, historyTarget: historyTarget, webVideo: route.link, status: "再生を準備しています…"}
+	if restore != nil {
+		p.restoring, p.restoreToken, p.target = restore, restore.token, restore.target
+	}
+	p.win = mygo.NewWindow(mygo.WindowOptions{
+		StateKey: "player", Title: appName + " · プレーヤー",
+		Width: 1060, Height: 700, MinWidth: 560, MinHeight: 420,
+		Content: ui.View(func(c *ui.Context) { b.drawPlayer(p, c) }),
+		Page:    mygo.PageOptions{DevTools: mygo.DevToolsDisabled},
+	})
+	_ = p.win.SetIcon(appIconPNG)
+	b.player = p
+	p.saveHistory = func(force bool) { b.recordPlaybackProgress(p, time.Now(), force) }
+	p.win.OnClose(func(event *mygo.CloseEvent) {
+		if !b.closed && !b.libraryCloseReady && !b.librarySessionEnding && !b.flushPlayerProgress(p) {
+			event.PreventDefault()
 		}
 	})
+	p.win.OnClosed(func() {
+		// MyGo destroys WebViews owned by a closed window.
+		if b.player == p {
+			b.player = nil
+		}
+		p.view = nil
+		p.document.resetTitleLookup()
+		p.stopNative()
+	})
+	if mode == nativePlayback {
+		b.loadNativePlayer(p, route)
+	} else {
+		b.attachPlayer(p)
+	}
 }
 
 func (b *browser) ownsWebPlayer(p *playerWindow) bool {
@@ -642,6 +673,9 @@ func (p *playerWindow) draw(c *ui.Context, recover func(playbackMode)) {
 		}
 		if p.status != "" {
 			ui.Text(c, p.status).Wrap()
+		}
+		if p.progressSaveNotice != "" {
+			ui.Text(c, p.progressSaveNotice).Wrap().Role(ui.RoleStatus)
 		}
 		if p.failedWebTarget != "" {
 			ui.Row(c).Gap(8).Padding(6, 12).Wrap().Children(func() {
