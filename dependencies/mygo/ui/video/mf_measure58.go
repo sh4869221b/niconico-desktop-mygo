@@ -2,8 +2,96 @@
 
 package video
 
+import (
+	"sync"
+	"time"
+)
+
+// The sink and its JSON encoder stay on the UI thread. The Media Foundation
+// callback only queues a timestamp and sequence while a trial is active.
 var measure58Trace func(map[string]any)
 
+var measure58Steps struct {
+	sync.Mutex
+	active   bool
+	sequence uint64
+	pending  []measure58Completion
+	dropped  int
+}
+
+type measure58Stamp struct {
+	sequence uint64
+	utcNS    int64
+}
+
+type measure58Completion struct {
+	measure58Stamp
+	engine uint64
+}
+
 // SetMeasure58Trace registers the optional HLS benchmark sink on the UI
-// thread. Frame and Seek call it on that same thread.
-func SetMeasure58Trace(trace func(map[string]any)) { measure58Trace = trace }
+// thread. Stopping flushes callbacks already captured in the current trial.
+func SetMeasure58Trace(trace func(map[string]any)) {
+	measure58Steps.Lock()
+	measure58Steps.active = trace != nil
+	pending, dropped := takeMeasure58CompletionsLocked()
+	measure58Steps.Unlock()
+	emitMeasure58Completions(pending, dropped)
+	measure58Trace = trace
+}
+
+func stampMeasure58Step() measure58Stamp {
+	measure58Steps.Lock()
+	defer measure58Steps.Unlock()
+	if !measure58Steps.active {
+		return measure58Stamp{}
+	}
+	return nextMeasure58StampLocked()
+}
+
+func nextMeasure58StampLocked() measure58Stamp {
+	measure58Steps.sequence++
+	return measure58Stamp{measure58Steps.sequence, time.Now().UnixNano()}
+}
+
+func enqueueMeasure58Completion(engine uint64) {
+	measure58Steps.Lock()
+	defer measure58Steps.Unlock()
+	if !measure58Steps.active {
+		return
+	}
+	const maxPending = 64
+	if len(measure58Steps.pending) == maxPending {
+		measure58Steps.dropped++
+		return
+	}
+	measure58Steps.pending = append(measure58Steps.pending, measure58Completion{nextMeasure58StampLocked(), engine})
+}
+
+func drainMeasure58Completions() {
+	measure58Steps.Lock()
+	pending, dropped := takeMeasure58CompletionsLocked()
+	measure58Steps.Unlock()
+	emitMeasure58Completions(pending, dropped)
+}
+
+func takeMeasure58CompletionsLocked() ([]measure58Completion, int) {
+	pending, dropped := measure58Steps.pending, measure58Steps.dropped
+	measure58Steps.pending, measure58Steps.dropped = nil, 0
+	return pending, dropped
+}
+
+func emitMeasure58Completions(pending []measure58Completion, dropped int) {
+	if measure58Trace == nil {
+		return
+	}
+	for _, completion := range pending {
+		measure58Trace(map[string]any{
+			"event": "mf-step-completed", "engine_id": completion.engine,
+			"trace_sequence": completion.sequence, "utc_ns": completion.utcNS,
+		})
+	}
+	if dropped != 0 {
+		measure58Trace(map[string]any{"event": "mf-step-trace-overflow", "dropped": dropped})
+	}
+}

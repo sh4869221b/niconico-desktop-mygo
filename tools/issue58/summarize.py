@@ -95,14 +95,35 @@ def frame_observations(seeks, events):
         state = "only_outside_target_window_transferred"
     else:
         state = "near_target_picture_transferred"
+    landed_polls = [row for row in frames if row.get("landing_hint")]
+    first_landed = next(iter(landed_polls), None)
+    consumed = next((row for row in landed_polls if row.get("landing_step_decision")
+                     not in (None, "still_seeking")), None)
+
+    def describe_poll(row):
+        if row is None:
+            return None
+        keys = ("landing_step_decision", "tick_hresult", "pts_100ns", "transferred", "seeking",
+                "sentinel_pts", "has_extension", "paused_at_step_check", "seeked_events")
+        return dict(after_seek_ms=ms(row["utc_ns"] - seek["utc_ns"]),
+                    **{key: row.get(key) for key in keys})
+
     return dict(
         transfer_state=state, tick_results=Counter(row["tick_hresult"] for row in frames),
         seek_command_results=[row["hresult"] for row in after if row["event"] == "mf-seek"],
         frame_step_results=[row["step_hresult"] for row in frames if "step_hresult" in row],
         last_tick_after_seek_ms=ms(frames[-1]["utc_ns"] - seek["utc_ns"]) if frames else None,
         last_seeked_event_count=frames[-1]["seeked_events"] if frames else None,
-        last_tick_seeking=frames[-1]["seeking"] if frames else None,
+        last_tick_seeking=frames[-1].get("seeking") if frames else None,
         last_seek_to_near_target_transfer_ms=ms(near["utc_ns"] - seek["utc_ns"]) if near else None,
+        first_landed_poll=describe_poll(first_landed),
+        first_consumed_landing_poll=describe_poll(consumed),
+        frame_step_calls=[dict(engine_id=row["engine_id"], trace_sequence=row["step_call_sequence"],
+                               utc_ns=row["step_call_utc_ns"], hresult=row["step_hresult"])
+                          for row in frames if "step_call_sequence" in row],
+        frame_step_completions=[dict(engine_id=row["engine_id"], trace_sequence=row["trace_sequence"], utc_ns=row["utc_ns"])
+                                for row in after if row["event"] == "mf-step-completed"],
+        dropped_frame_step_callbacks=sum(row["dropped"] for row in after if row["event"] == "mf-step-trace-overflow"),
     )
 
 

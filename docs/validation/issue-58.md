@@ -68,6 +68,10 @@ python tools/issue58/summarize.py baseline-player.jsonl baseline-http.jsonl
 
 新しい測定ビルドは F8〜F9 の範囲で `mf-seek` に Media Foundation のシーク指示の HRESULT、`mf-frame` にフレーム照会の HRESULT、シーク完了通知の累計と照会時のシーク状態を記録します。新しいフレームがあれば PTS（100 ns 単位）と転送の成否を記録します。フレーム送りを検討した時点のシーク完了フラグと、既存のフレーム送りが実行された場合の HRESULT も残します。計測版は一時停止中も 50 ms ごとに描画を要求します。
 
+`first_landed_poll` は最終 Seek 後に完了フラグを見た最初のフレーム照会です。`first_consumed_landing_poll` は、そのフラグを消費した最初の照会です。判定 `still_seeking` ではフラグを維持します。`seeking`、`sentinel_pts`、`has_extension`、`paused_at_step_check` は既存の分岐が実際に評価した値だけを表示します。`null` は未評価で、`false` は評価した結果です。`sentinel_pts` は既存の `math.MinInt64` 判定の結果です。既存ログにはこの判定項目がありません。
+
+`frame_step_calls` の HRESULT と、別に記録される `frame_step_completions` を `engine_id`、`trace_sequence`、`utc_ns` の順序で比較します。完了通知は非同期で、JSONL 上では呼び出し結果より先に書かれることがあります。イベントに呼び出し ID はないため、複数のフレーム送りが重なる場合は個別対応を確定できません。F9 までに収集した通知を出力し、取りこぼしがあれば `dropped_frame_step_callbacks` を表示します。Microsoft の仕様では完了時に一時停止状態へ入るため、将来フレーム送りの条件を変える場合は処理中の再生操作も実機で確認します。[FrameStep の仕様](https://learn.microsoft.com/en-us/windows/win32/api/mfmediaengine/nf-mfmediaengine-imfmediaengineex-framestep)
+
 `frame_observations` は、フレーム到着なし、到着したが転送できなかった場合、転送した PTS が目標の許容範囲外の場合、目標付近の PTS の転送を区別します。旧ログのフレーム記録なしは別扱いです。転送成功は共有テクスチャまでの記録です。画面上の時刻表示と録画で確認するまで、目標フレームの画面提示とは判断しません。
 
 旧フレームが残る試行と成功する試行を同じ低速・一時停止条件で比較します。各試行で F8 前の映像、クリック先、F9 前に画面に出ている映像を録画またはタイムコードで記録し、観察時間を揃えます。初回タイムアウトの試行はシーク前の失敗として分け、HTTP の時刻と `startup-result` を照合します。

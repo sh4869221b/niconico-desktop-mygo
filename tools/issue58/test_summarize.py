@@ -4,6 +4,51 @@ from summarize import segment_ends, summarize
 
 
 class TrialSummary(unittest.TestCase):
+    def test_pairs_first_landed_decision_with_step_and_callback_order(self):
+        target = 80_000_000_000
+        start = dict(event="trial-start", trial=1, utc_ns=0, paused=True, ready=True)
+        seek = dict(event="seek", utc_ns=1_000_000_000, target_ns=target)
+        same_clock = dict(event="sample", utc_ns=1_070_000_000, confirmed_position_ns=target, paused=True)
+        frame = dict(event="mf-frame", engine_id=7, utc_ns=1_200_000_000, seeked_events=4, transferred=False,
+                     landing_hint=True, tick_hresult=1, seeking=True, sentinel_pts=None, has_extension=None,
+                     paused_at_step_check=None, landing_step_decision="still_seeking")
+        end = dict(event="trial-end", trial=1, utc_ns=18_000_000_000)
+        decoded = dict(frame, utc_ns=1_300_000_000, tick_hresult=0, pts_100ns=800_000_000,
+                       seeking=None, landing_step_decision="fresh_picture")
+        no_picture = dict(frame, utc_ns=3_000_000_000, landing_hint=False,
+                          landing_step_decision="not_landed", seeking=None)
+        stale, = summarize([start, seek, same_clock, frame, decoded, no_picture, end], [])
+        observed = stale["frame_observations"]
+        self.assertEqual(observed["transfer_state"], "new_picture_not_transferred")
+        self.assertEqual(observed["first_landed_poll"]["seeking"], True)
+        self.assertIsNone(observed["first_consumed_landing_poll"]["seeking"])
+        self.assertIsNone(observed["first_consumed_landing_poll"]["sentinel_pts"])
+        self.assertEqual(observed["frame_step_calls"], [])
+        self.assertEqual(observed["frame_step_completions"], [])
+        self.assertEqual(stale["last_seek_to_confirmed_ms"], 70)
+
+        no_sentinel = dict(frame, seeking=False, sentinel_pts=False, landing_step_decision="no_sentinel")
+        stalled, = summarize([start, seek, same_clock, no_sentinel, no_picture, end], [])
+        observed = stalled["frame_observations"]["first_consumed_landing_poll"]
+        self.assertIs(observed["sentinel_pts"], False)
+        self.assertIsNone(observed["has_extension"])
+
+        step = dict(frame, utc_ns=1_410_000_000, seeking=False, sentinel_pts=True, has_extension=True,
+                    paused_at_step_check=True, landing_step_decision="step_called", step_hresult=0,
+                    step_call_sequence=18, step_call_utc_ns=1_390_000_000)
+        completed = dict(event="mf-step-completed", engine_id=7, utc_ns=1_400_000_000, trace_sequence=19)
+        shown = dict(decoded, utc_ns=1_460_000_000, transferred=True, landing_hint=False,
+                     landing_step_decision="not_landed")
+        late = dict(completed, utc_ns=20_000_000_000, trace_sequence=20)
+        success, = summarize([start, seek, same_clock, frame, completed, step, shown, end, late], [])
+        observed = success["frame_observations"]
+        self.assertEqual(observed["first_consumed_landing_poll"]["seeking"], False)
+        self.assertEqual(observed["first_consumed_landing_poll"]["sentinel_pts"], True)
+        self.assertEqual(observed["first_consumed_landing_poll"]["paused_at_step_check"], True)
+        self.assertEqual(observed["frame_step_calls"], [dict(engine_id=7, trace_sequence=18, utc_ns=1_390_000_000, hresult=0)])
+        self.assertEqual(observed["frame_step_completions"], [dict(engine_id=7, trace_sequence=19, utc_ns=1_400_000_000)])
+        self.assertEqual(observed["last_seek_to_near_target_transfer_ms"], 460)
+
     def test_reports_video_transfer_separately_from_a_confirmed_clock(self):
         target = 80_000_000_000
         player = [

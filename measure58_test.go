@@ -97,7 +97,9 @@ func TestMeasure58(t *testing.T) {
 				inTrial = true
 				mark("trial-start")
 				video.SetMeasure58Trace(func(event map[string]any) {
-					event["utc_ns"] = time.Now().UnixNano()
+					if _, stamped := event["utc_ns"]; !stamped {
+						event["utc_ns"] = time.Now().UnixNano()
+					}
 					_ = seek58Log.Encode(event)
 				})
 				p.win.SetTitle(fmt.Sprintf("%s / trial %d recording / F9 end", windowTitle, trial))

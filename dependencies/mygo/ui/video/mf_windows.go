@@ -440,7 +440,9 @@ func (e *mfEngine) event(event uint32, param1 uintptr, param2 uint32) {
 			e.seekSince = time.Time{}
 			e.landed = true
 		}
-	case eventLoadedMetadata, eventLoadedData, eventDurationChange, eventFrameStepCompleted, eventFirstFrameReady:
+	case eventFrameStepCompleted:
+		e.recordMeasure58StepCompleted()
+	case eventLoadedMetadata, eventLoadedData, eventDurationChange, eventFirstFrameReady:
 	default:
 		e.mu.Unlock()
 		return
@@ -458,6 +460,19 @@ func (e *mfEngine) SetWake(wake func()) {
 	e.mu.Unlock()
 }
 
+type mfStepDecision uint8
+
+// The trace uses this order to recover which short-circuit guards ran.
+const (
+	stepNotLanded mfStepDecision = iota
+	stepStillSeeking
+	stepFreshPicture
+	stepNoSentinel
+	stepNoExtension
+	stepNotPaused
+	stepCalled
+)
+
 func (e *mfEngine) Frame(time.Time) (media.Picture, bool, bool) {
 	if e.start != nil {
 		return e.startFrame()
@@ -467,27 +482,42 @@ func (e *mfEngine) Frame(time.Time) (media.Picture, bool, bool) {
 	tick := call(e.engine, engineOnVideoStreamTick, uintptr(unsafe.Pointer(&pts)))
 	fresh := tick == 0 // S_OK: a new picture
 	var step uintptr
-	stepped := false
+	var stepStamp measure58Stamp
+	decision := stepNotLanded
 	e.mu.Lock()
 	landed := e.landed
 	e.mu.Unlock()
-	if landed && (fresh || call(e.engine, engineIsSeeking) == 0) {
+	switch {
+	case !landed:
+	case !fresh && call(e.engine, engineIsSeeking) != 0:
+		decision = stepStillSeeking
+	default:
 		e.mu.Lock()
 		e.landed = false
 		e.mu.Unlock()
-		if !fresh && pts == math.MinInt64 && e.ex != 0 && call(e.engine, engineIsPaused) != 0 {
+		switch {
+		case fresh:
+			decision = stepFreshPicture
+		case pts != math.MinInt64:
+			decision = stepNoSentinel
+		case e.ex == 0:
+			decision = stepNoExtension
+		case call(e.engine, engineIsPaused) == 0:
+			decision = stepNotPaused
+		default:
 			// A seek of a paused video landed with no picture, which then
 			// never comes (Media Foundation on Windows on Arm, about one
 			// seek in three): a step forward shows the one there, and
 			// keeps the position.
+			stepStamp = stampMeasure58Step()
 			step = call(e.ex, engineExFrameStep, 1)
-			stepped = true
+			decision = stepCalled
 		}
 	}
 	if fresh {
 		changed = e.captureFrame()
 	}
-	e.traceMeasure58Frame(tick, pts, changed, landed, stepped, step)
+	e.traceMeasure58Frame(tick, pts, changed, decision, stepStamp, step)
 	return e.picture(changed)
 }
 
