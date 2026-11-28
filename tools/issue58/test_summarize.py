@@ -4,6 +4,32 @@ from summarize import segment_ends, summarize
 
 
 class TrialSummary(unittest.TestCase):
+    def test_explains_missing_confirmation_without_inventing_a_resume_time(self):
+        target = 408_855_000_000
+        player = [
+            dict(event="trial-start", trial=1, utc_ns=0, paused=False, ready=True),
+            dict(event="seek", utc_ns=500_000_000, target_ns=target),
+            dict(event="seek", utc_ns=1_000_000_000, target_ns=target),
+            dict(event="sample", utc_ns=2_120_000_000, position_ns=target, buffering=True, playing=True),
+            dict(event="sample", utc_ns=4_000_000_000, confirmed_position_ns=target + 3_000_000_000, playing=True),
+            dict(event="sample", utc_ns=4_300_000_000, confirmed_position_ns=target + 3_300_000_000, playing=True),
+            dict(event="trial-end", trial=1, utc_ns=9_000_000_000),
+        ]
+        trial, = summarize(player, [])
+        self.assertEqual(trial["seek_calls"], 2)
+        self.assertEqual(trial["distinct_seek_targets"], 1)
+        self.assertEqual(trial["repeated_consecutive_seek_targets"], 1)
+        self.assertIsNone(trial["last_seek_to_confirmed_ms"])
+        self.assertIsNone(trial["last_seek_to_250ms_progress_ms"])
+        observations = trial["seek_observations"]
+        self.assertEqual(observations["confirmation_state"], "confirmed_outside_target_window")
+        self.assertEqual(observations["first_reported_near_target_while_buffering_ms"], 1120)
+        self.assertEqual(observations["closest_confirmed_position_offset_ms"], 3000)
+        without_confirmation = [row for row in player if "confirmed_position_ns" not in row]
+        trial, = summarize(without_confirmation, [])
+        self.assertEqual(trial["seek_observations"]["confirmation_state"], "no_confirmed_nonbuffering_sample")
+        self.assertIsNone(trial["last_seek_to_confirmed_ms"])
+
     def test_distinguishes_requested_target_from_prefetched_other_segments(self):
         segments = segment_ends(("#EXTM3U", "#EXTINF:2.000,", "seg000.ts",
                                  "#EXTINF:2.250,", "seg001.ts", "#EXT-X-ENDLIST"))

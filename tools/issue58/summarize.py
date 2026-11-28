@@ -5,6 +5,8 @@ from decimal import Decimal
 import json
 from pathlib import Path
 
+TARGET_TOLERANCE_NS = 2_000_000_000
+
 
 def read_rows(path):
     with path.open(encoding="utf-8-sig") as log:
@@ -19,7 +21,7 @@ def playback_timing(seeks, samples, paused):
     if not seeks:
         return None, None
     last = seeks[-1]
-    confirmed_ns = None
+    confirmed_ms = None
     movement_start = None
     for row in samples:
         if row["utc_ns"] < last["utc_ns"]:
@@ -28,9 +30,9 @@ def playback_timing(seeks, samples, paused):
         if position is None or row.get("buffering") or row.get("failure"):
             movement_start = None
             continue
-        near_target = abs(position - last["target_ns"]) <= 2_000_000_000
-        if confirmed_ns is None and near_target:
-            confirmed_ns = ms(row["utc_ns"] - last["utc_ns"])
+        near_target = abs(position - last["target_ns"]) <= TARGET_TOLERANCE_NS
+        if confirmed_ms is None and near_target:
+            confirmed_ms = ms(row["utc_ns"] - last["utc_ns"])
         if paused or not row.get("playing"):
             movement_start = None
             continue
@@ -39,8 +41,38 @@ def playback_timing(seeks, samples, paused):
         if movement_start is None and near_target:
             movement_start = position
         if movement_start is not None and position - movement_start >= 250_000_000:
-            return confirmed_ns, ms(row["utc_ns"] - last["utc_ns"])
-    return confirmed_ns, None
+            return confirmed_ms, ms(row["utc_ns"] - last["utc_ns"])
+    return confirmed_ms, None
+
+
+def seek_observations(seeks, samples):
+    if not seeks:
+        return dict(confirmation_state="no_seek")
+    last = seeks[-1]
+    after = [row for row in samples if row["utc_ns"] >= last["utc_ns"]]
+    buffered = [row for row in after if row.get("buffering") and not row.get("failure")]
+    confirmed = [row for row in after if row.get("confirmed_position_ns") is not None
+                 and not row.get("buffering") and not row.get("failure")]
+    buffered_near_target = next((row for row in buffered if row.get("position_ns") is not None
+                                 and abs(row["position_ns"] - last["target_ns"]) <= TARGET_TOLERANCE_NS), None)
+    closest_confirmed = min(confirmed, key=lambda row: abs(row["confirmed_position_ns"] - last["target_ns"]), default=None)
+    offset = closest_confirmed["confirmed_position_ns"] - last["target_ns"] if closest_confirmed else None
+    if not after:
+        state = "no_samples_after_seek"
+    elif offset is None:
+        state = "no_confirmed_nonbuffering_sample"
+    elif abs(offset) > TARGET_TOLERANCE_NS:
+        state = "confirmed_outside_target_window"
+    else:
+        state = "confirmed_near_target"
+    return dict(
+        confirmation_state=state, samples_after_seek=len(after), buffering_samples=len(buffered),
+        confirmed_nonbuffering_samples=len(confirmed),
+        last_sample_after_seek_ms=ms(after[-1]["utc_ns"] - last["utc_ns"]) if after else None,
+        first_reported_near_target_while_buffering_ms=ms(buffered_near_target["utc_ns"] - last["utc_ns"])
+        if buffered_near_target else None,
+        closest_confirmed_position_offset_ms=ms(offset) if offset is not None else None,
+    )
 
 
 def segment_ends(lines):
@@ -76,13 +108,17 @@ def summarize(player, http, segments=()):
         outcomes = Counter(responses.get(row["seq"], {}).get("outcome", "response-not-recorded")
                            for row in requests)
         confirmed, advanced = playback_timing(seeks, samples, start["paused"])
+        seek_targets = [row["target_ns"] for row in seeks]
         trial = {
             "trial": number, "closed_by_marker": end is not None and end["event"] == "trial-end",
             "ready_at_start": start["ready"], "paused_at_start": start["paused"],
             "seek_calls": len(seeks), "segment_gets": len(requests),
+            "distinct_seek_targets": len(set(seek_targets)),
+            "repeated_consecutive_seek_targets": sum(a == b for a, b in zip(seek_targets, seek_targets[1:])),
             "extra_gets_same_path_and_range": sum(count - 1 for count in keys.values()),
             "http_outcomes": outcomes, "last_seek_to_confirmed_ms": confirmed,
             "last_seek_to_250ms_progress_ms": advanced,
+            "seek_observations": seek_observations(seeks, samples),
             "failures": sorted({row["failure"] for row in samples if row.get("failure")}),
         }
         if segments and seeks:
