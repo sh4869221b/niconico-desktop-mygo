@@ -76,6 +76,13 @@ func (c catalog) scanCollection(ctx context.Context, r screenRoute, budget, retr
 			}
 		}
 		if err != nil {
+			if errors.Is(err, errCatalogListFormat) {
+				attempts := 1
+				if retriedPage {
+					attempts++
+				}
+				err = fmt.Errorf("%w（このページの取得 %d 回）", err, attempts)
+			}
 			if errors.Is(err, catalogHTTPStatus(http.StatusTooManyRequests)) || errors.Is(err, catalogListAPIStatus(http.StatusTooManyRequests)) {
 				return catalogPage{}, fmt.Errorf("一覧の %d ページ目で取得が制限されました。しばらく待ってから再試行してください。%w", page+1, err)
 			}

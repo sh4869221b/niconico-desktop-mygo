@@ -396,6 +396,23 @@ func (s catalogListAPIStatus) Error() string {
 	return fmt.Sprintf("一覧 API がエラーを返しました（API ステータス %d）", s)
 }
 
+type catalogListFormatStage string
+
+const (
+	listEnvelopeSyntax  catalogListFormatStage = "外側の JSON 構文"
+	listEnvelopeShape   catalogListFormatStage = "外側の JSON 項目の型"
+	listEnvelopeStatus  catalogListFormatStage = "API ステータスの欠落または範囲外"
+	listDataMissing     catalogListFormatStage = "一覧データの欠落"
+	listDataShape       catalogListFormatStage = "一覧データまたは行の項目の型"
+	listContentsMissing catalogListFormatStage = "マイリスト項目の欠落"
+)
+
+func (s catalogListFormatStage) Error() string {
+	return errCatalogListFormat.Error() + "（" + string(s) + "）"
+}
+
+func (catalogListFormatStage) Unwrap() error { return errCatalogListFormat }
+
 func decodeJSON[T any](b []byte) (T, error) {
 	var result T
 	if err := json.Unmarshal(b, &result); err != nil {
@@ -586,13 +603,20 @@ func (c catalog) list(ctx context.Context, r screenRoute) (catalogPage, error) {
 		WatchID          string
 		Essential, Video apiVideo
 	}
-	response, err := decodeJSON[struct {
+	var response struct {
 		Meta struct{ Status int }
 		Data json.RawMessage
-	}](data)
+	}
+	if err := json.Unmarshal(data, &response); err != nil {
+		var syntax *json.SyntaxError
+		if errors.As(err, &syntax) {
+			return p, listEnvelopeSyntax
+		}
+		return p, listEnvelopeShape
+	}
 	status := response.Meta.Status
-	if err != nil || status < 100 || status > 599 {
-		return p, errCatalogListFormat
+	if status < 100 || status > 599 {
+		return p, listEnvelopeStatus
 	}
 	if private {
 		if status == http.StatusUnauthorized {
@@ -604,6 +628,9 @@ func (c catalog) list(ctx context.Context, r screenRoute) (catalogPage, error) {
 	}
 	if status != http.StatusOK {
 		return p, catalogListAPIStatus(status)
+	}
+	if len(response.Data) == 0 {
+		return p, listDataMissing
 	}
 	result, err := decodeJSON[*struct {
 		TotalCount *int
@@ -623,12 +650,15 @@ func (c catalog) list(ctx context.Context, r screenRoute) (catalogPage, error) {
 			Items             []row
 		}
 	}](response.Data)
-	if err != nil || result == nil {
-		return p, errCatalogListFormat
+	if err != nil {
+		return p, listDataShape
+	}
+	if result == nil {
+		return p, listDataMissing
 	}
 	if directory {
 		if result.Mylists == nil {
-			return p, errors.New("マイリスト一覧の応答形式が変わっています")
+			return p, listContentsMissing
 		}
 		p.more = hasMoreTotal(result.HasNext, r.page, result.TotalCount, limit)
 		for _, list := range result.Mylists {
@@ -668,7 +698,7 @@ func (c catalog) list(ctx context.Context, r screenRoute) (catalogPage, error) {
 		p.summary, p.links, p.description = plainDescription(m.Description)
 		p.total, hasNext, rows = m.TotalItemCount, m.HasNext, m.Items
 	} else {
-		return p, errors.New("マイリストの応答形式が変わっています")
+		return p, listContentsMissing
 	}
 	p.collectionPaginationKnown = hasNext != nil || p.total != nil
 	p.more = hasMoreTotal(hasNext, r.page, p.total, limit)

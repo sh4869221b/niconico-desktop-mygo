@@ -165,9 +165,10 @@ func TestCollectionFilterClassifiesFailuresWithoutExposingRequestData(t *testing
 			want: catalogListAPIStatus(http.StatusTooManyRequests), rateLimited: true},
 		{name: "API failure", status: http.StatusOK, response: `{"meta":{"status":503,"message":"` + privateDetail + `"}}`,
 			want: catalogListAPIStatus(http.StatusServiceUnavailable)},
-		{name: "malformed JSON", status: http.StatusOK, response: `{"raw":` + privateDetail, want: errCatalogListFormat},
-		{name: "missing success data", status: http.StatusOK, response: `{"meta":{"status":200},"data":null}`, want: errCatalogListFormat},
-		{name: "unexpected API envelope", status: http.StatusOK, response: `{"error":"` + privateDetail + `"}`, want: errCatalogListFormat},
+		{name: "malformed JSON", status: http.StatusOK, response: `{"raw":` + privateDetail, want: listEnvelopeSyntax},
+		{name: "wrong outer type", status: http.StatusOK, response: `{"meta":"` + privateDetail + `"}`, want: listEnvelopeShape},
+		{name: "missing success data", status: http.StatusOK, response: `{"meta":{"status":200},"data":null}`, want: listDataMissing},
+		{name: "missing status", status: http.StatusOK, response: `{"error":"` + privateDetail + `"}`, want: listEnvelopeStatus},
 		{name: "timeout", transport: &url.Error{URL: "https://example.invalid/" + privateDetail, Err: context.DeadlineExceeded},
 			want: catalogHeaderTimeout},
 		{name: "response timeout", status: http.StatusOK, read: context.DeadlineExceeded, want: catalogBodyTimeout},
@@ -213,6 +214,45 @@ func TestCollectionFilterClassifiesFailuresWithoutExposingRequestData(t *testing
 				t.Fatalf("unexpected error text: %s", text)
 			}
 		})
+	}
+}
+
+func TestPublicMylistFormatFailureDiscardsResultsAndAllowsManualRetry(t *testing.T) {
+	for _, priorTimeout := range []bool{false, true} {
+		var pages []string
+		firstScan := true
+		client := catalog{http: &http.Client{Transport: requestFunc(func(req *http.Request) (*http.Response, error) {
+			page := req.URL.Query().Get("page")
+			pages = append(pages, page)
+			if firstScan && page == "4" {
+				if priorTimeout && len(pages) == 4 {
+					return nil, context.DeadlineExceeded
+				}
+				return collectionResponse(map[string]any{"mylist": map[string]any{
+					"items": []map[string]any{{"video": map[string]any{"title": "synthetic-private", "duration": "synthetic-private"}}},
+				}}), nil
+			}
+			return collectionResponse(map[string]any{"mylist": map[string]any{"hasNext": page != "4", "totalItemCount": 4,
+				"items": []map[string]any{{"video": map[string]any{"id": "sm" + page, "title": "target"}}},
+			}}), nil
+		})}}
+		route := routeFor(home + "mylist/123")
+		route.collectionQuery = "target"
+		result, err := client.load(t.Context(), route)
+		expectedPages, expectedCount := []string{"1", "2", "3", "4"}, "取得 1 回"
+		if priorTimeout {
+			expectedPages, expectedCount = append(expectedPages, "4"), "取得 2 回"
+		}
+		if !errors.Is(err, listDataShape) || len(result.items) != 0 || !slices.Equal(pages, expectedPages) ||
+			!strings.Contains(err.Error(), "4 ページ目") || !strings.Contains(err.Error(), expectedCount) ||
+			strings.Contains(err.Error(), "synthetic-private") {
+			t.Fatalf("format failure returned partial results, retried unexpectedly, or leaked detail: pages %v, items %d, error %v", pages, len(result.items), err)
+		}
+		firstScan, pages = false, nil
+		result, err = client.load(t.Context(), route)
+		if err != nil || !slices.Equal(pages, []string{"1", "2", "3", "4"}) || len(result.items) != 4 || result.items[3].link != home+"watch/sm4" {
+			t.Fatalf("manual retry did not restart and complete the list: pages %v, items %d, error %v", pages, len(result.items), err)
+		}
 	}
 }
 
