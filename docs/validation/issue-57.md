@@ -42,14 +42,14 @@ $script = (Resolve-Path tools/issue57/snapshot-uia.ps1).Path
 $job = Start-Job -ArgumentList $script,<PID>,"$PWD/after-return.json" -ScriptBlock {
     param($script,$targetProcess,$destination)
     Start-Sleep -Seconds 8
-    & $script -ProcessId $targetProcess -Label after-return -Output $destination
+    & $script -ProcessId $targetProcess -Label after-return -Output $destination -FocusOnly
 }
 # 8 秒以内にアプリへ戻り、検証する遷移を実施
 Wait-Job $job | Receive-Job
 Remove-Job $job
 ```
 
-`global_focus`（対象プロセス内の名前と role）、`global_focus_process_id`、各窓の UIA `focused` / `focusable` / `bounds` と録画を対応付ける。WebView2 の子要素は別プロセスになる場合があるため、PID だけで一致/不一致を断定しない。truncated=true、要素消失、provider エラーは記録不足とする。
+`-FocusOnly` は対象アプリの全体フォーカスを問い合わせ、ツリーを巡回しません。窓の各要素も確認するときはスイッチを外します。`global_focus`、`global_focus_process_id`、各窓の UIA `focused` / `focusable` / `bounds` と録画を対応付けます。別 PID の子要素は名前や本文を採取しません。WebView2 の子要素は別プロセスになる場合があるため、PID だけで一致を判定しません。
 UIA snapshot は 1 時点の tree であり、読み上げの発話やイベント順を保証しない。スクリプトは UI 操作・設定変更を行わない。
 
 ## Windows プロバイダーとクライアントの照合
@@ -67,6 +67,15 @@ Remove-Item Env:MYGO_UIA57_TRACE
 2. `sm1097445` の詳細から公式 WebView 別窓を開く。上の `Start-Job` で別の出力を事前予約したうえで、別窓を Alt+F4 で閉じてメインで Tab を一度押す。取得が終わるまでフォーカスを変えずに「音楽」の青枠を記録する。その後 Enter でタグ検索を確認する。同じ現象を普段のアクセシビリティ表示と、新しく起動したスナップショットの両方で確認する。
 3. スナップショットの `global_focus_started_utc` と `global_focus_finished_utc` の範囲を JSONL と照合する。`parent_wm_set_focus` と `surface_wm_set_focus` で親から native surface への復帰、`foreground_focus_hwnd` で前面入力キューを確認する。`tree_received` の `tree_focus` は描画後に UI が渡した ID、`focus_committed` はプロバイダーが公開した ID。続く `provider_get_focus` と `provider_has_keyboard_focus` の応答を同時刻の Windows クライアント結果と比べる。
 4. HWND が戻っていなければ復帰経路を調べる。描画後のツリーに新しい ID が現れなければ UI からツリーまでを調べる。新しい ID を `GetFocus` が返し、対応要素の真偽も一致するのにクライアントの結果だけが古ければ、クライアントまたは UIA のキャッシュを調べる。クライアントの問い合わせに該当するコールバックがなければ、別プロバイダーの選択も切り分ける。
+
+診断用アプリは既存の [artifact 15268125171](https://github.com/sh4869221b/niconico-desktop-mygo/actions/runs/46155973112/artifacts/15268125171)（head `6eff9e633459c40c7ce24bb7763a08da1397ae9f`）をそのまま使用できます。新しいスナップショットの試験では、一般のアクセシビリティクライアントや読み上げソフトは別の回にし、この回に並行の UIA 問い合わせができるだけ入らないようにします。取得後に次を実行します。
+
+```powershell
+python tools/issue57/compare_focus.py after-return.json $tracePath
+python -m unittest discover -s tools/issue57
+```
+
+MyGo の子要素は 64 bit のノード ID を下位・上位の符号付き 32 bit に分け、UIA の RuntimeId の末尾に渡します。照合はスナップショット取得区間内の `GetFocus` と同一要素への `HasKeyboardFocus` が一致する場合に限ります。`different_node_suffix` は末尾の違いを示します。どのクライアントやブリッジに原因があるかは、その結果と個別の再試験から絞ります。問い合わせがなかった場合、対象 PID 外、途中でフォーカスが変わった場合は `inconclusive` です。共有するのは比較結果の JSON と試験条件だけにします。[Windows の RuntimeId 仕様](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcore/nf-uiautomationcore-irawelementproviderfragment-getruntimeid)
 
 診断ファイルは新規作成時だけ書き込む。最大 12,000 行で、記録するのはイベント、UTC、数値のウィンドウ・要素 ID、role、真偽だけ。名前、入力文字列、URL は含まない。I/O を伴うので、診断なしでの挙動と比較し、所要時間の測定には使わない。
 
