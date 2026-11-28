@@ -77,6 +77,77 @@ func TestCollectionFilterWithIncompleteResponseReturnsNoPartialResults(t *testin
 	}
 }
 
+func TestCollectionFilterDetectsCanonicalOverlapOnlyInCreatorVideos(t *testing.T) {
+	type fixtureVideo struct {
+		id, title string
+		masked    bool
+	}
+	first := fixtureVideo{id: "sm1", title: "target"}
+	last := fixtureVideo{id: "sm3", title: "target"}
+	overlap := [2][]fixtureVideo{
+		{first, {id: "sm2", title: "outside the filter"}},
+		{{id: "SM2", title: "outside the filter"}, last},
+	}
+	masked := fixtureVideo{id: "sm4", title: "target", masked: true}
+	alias := fixtureVideo{id: "123456", title: "outside the filter"}
+	for _, tt := range []struct {
+		name, target string
+		pages        [2][]fixtureVideo
+		incomplete   bool
+	}{
+		{name: "creator overlap despite matching raw total", target: home + "user/123/video", pages: overlap, incomplete: true},
+		{name: "creator placeholders", target: home + "user/123/video", pages: [2][]fixtureVideo{
+			{first, {}, masked, alias}, {{}, masked, alias, last},
+		}},
+		{name: "public mylist", target: home + "mylist/123", pages: overlap},
+		{name: "own mylist", target: mylists + "#/123", pages: overlap},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := routeFor(tt.target)
+			r.collectionQuery = "target"
+			var requested []string
+			client := catalog{
+				http: &http.Client{Transport: requestFunc(func(req *http.Request) (*http.Response, error) {
+					page := req.URL.Query().Get("page")
+					requested = append(requested, page)
+					index := len(requested) - 1
+					if index >= len(tt.pages) {
+						t.Fatal("scan read beyond the fixture's last page")
+					}
+					rows := make([]map[string]any, 0, len(tt.pages[index]))
+					for _, row := range tt.pages[index] {
+						v := map[string]any{"id": row.id, "title": row.title, "requireSensitiveMasking": row.masked}
+						rows = append(rows, map[string]any{"essential": v, "video": v})
+					}
+					total := len(tt.pages[0]) + len(tt.pages[1])
+					data := map[string]any{"items": rows, "hasNext": index == 0}
+					if r.kind == screenUser {
+						data["totalCount"] = total
+					} else {
+						data["totalItemCount"] = total
+						data = map[string]any{"mylist": data}
+					}
+					return collectionResponse(data), nil
+				})},
+				session: func(string) (*http.Cookie, error) {
+					return &http.Cookie{Name: "user_session", Value: "fixture", Secure: true}, nil
+				},
+			}
+			p, err := client.load(t.Context(), r)
+			if !slices.Equal(requested, []string{"1", "2"}) {
+				t.Fatalf("requested pages %v, want both pages in order", requested)
+			}
+			if tt.incomplete {
+				if !errors.Is(err, errIncompleteCollection) || len(p.items) != 0 {
+					t.Fatalf("overlapping creator pages appeared complete: %d results, error %v", len(p.items), err)
+				}
+			} else if err != nil || len(p.items) != 2 || p.items[0].link != home+"watch/sm1" || p.items[1].link != home+"watch/sm3" {
+				t.Fatalf("expected the two visible matches in original order: %+v (%v)", p.items, err)
+			}
+		})
+	}
+}
+
 func TestCollectionFilterClassifiesFailuresWithoutExposingRequestData(t *testing.T) {
 	const privateDetail = "fixture-private-detail"
 	for _, tt := range []struct {

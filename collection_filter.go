@@ -32,6 +32,10 @@ func (c catalog) scanCollection(ctx context.Context, r screenRoute, budget, retr
 	var result catalogPage
 	var matches []card
 	var total *int
+	var creatorVideoIDs map[string]struct{}
+	if r.kind == screenUser {
+		creatorVideoIDs = make(map[string]struct{})
+	}
 	loaded := 0
 	retryUsed := false
 	for page := range maxPages {
@@ -90,7 +94,22 @@ func (c catalog) scanCollection(ctx context.Context, r screenRoute, budget, retr
 			return catalogPage{}, errIncompleteCollection
 		}
 		for _, item := range p.items {
-			if !item.masked && item.link != "" && strings.Contains(strings.ToLower(item.title), query) {
+			if item.masked || item.link == "" {
+				continue
+			}
+			if creatorVideoIDs != nil {
+				// Offset pages can repeat an upload while their raw counts still
+				// add up. The catalog builds lowercase watch links; bare numeric
+				// watch aliases do not establish a canonical video identity.
+				id := strings.TrimPrefix(item.link, home+"watch/")
+				if videoID.MatchString(id) {
+					if _, seen := creatorVideoIDs[id]; seen {
+						return catalogPage{}, errIncompleteCollection
+					}
+					creatorVideoIDs[id] = struct{}{}
+				}
+			}
+			if strings.Contains(strings.ToLower(item.title), query) {
 				matches = append(matches, item)
 			}
 		}
