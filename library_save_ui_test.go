@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -434,5 +435,78 @@ func TestLibraryCloseFlushesHistoryAfterPendingUndo(t *testing.T) {
 	if err != nil || len(result.History) != 1 || result.History[0].PositionSeconds != 43 ||
 		!result.History[0].PositionKnown || !b.libraryCloseReady || p.historySuppressed[r.link] {
 		t.Fatalf("undo and close did not save the final position: %+v (%v)", result, err)
+	}
+}
+
+func TestWebViewNavigationRetainsOutgoingProgressWithAFullQueue(t *testing.T) {
+	for _, reserveUsed := range []bool{false, true} {
+		name := "normal queue full"
+		if reserveUsed {
+			name = "final progress slot occupied"
+		}
+		t.Run(name, func(t *testing.T) {
+			b, receive := newLibrarySaveTestBrowser(t, library{})
+			b.playMode = webPlayback
+			old := routeFor(b.current())
+			next := routeFor(home + "watch/sm10")
+			p := &playerWindow{target: old.target, webVideo: old.link, mode: webPlayback}
+			b.player = p
+			b.recordVideo(p, old.link, "outgoing")
+			receive()
+			p.recordWebSnapshot([]any{old.target, old.key, 30.0, true, 123.0, false}, old)
+			unlock := holdLibraryTestLock(t, b.libraryPath)
+			for range librarySaveQueueCapacity {
+				if !b.mutateLibrary(func(*library) bool { return false }, nil) {
+					t.Fatal("could not fill the normal queue")
+				}
+			}
+			want := 30.0
+			if reserveUsed {
+				if !b.queueWebNavigationProgress(p) {
+					t.Fatal("could not occupy the final progress slot")
+				}
+				want = 45
+				p.recordWebSnapshot([]any{old.target, old.key, want, true, 123.0, false}, old)
+			}
+			event := &mygo.NavigateEvent{URL: next.target, UserInitiated: true}
+			b.handlePlayerWebNavigation(p, event)
+			if event.DefaultPrevented() != reserveUsed || b.librarySaves.pending != librarySaveQueueCapacity+1 {
+				t.Fatal("WebView navigation did not honor final sample acceptance")
+			}
+			if reserveUsed && (p.playedWatch.link != old.link || p.playedPosition.seconds != want || p.progressSaveNotice == "") {
+				t.Fatal("a blocked navigation lost the verified position or retry notice")
+			}
+			if !reserveUsed {
+				p.document.begin()
+				redirect := &mygo.NavigateEvent{URL: next.target}
+				b.handlePlayerWebNavigation(p, redirect)
+				if redirect.DefaultPrevented() || b.librarySaves.pending != librarySaveQueueCapacity+1 {
+					t.Fatal("redirect used a second final progress slot")
+				}
+				p.document.commit(next.target)
+				p.finishWebLoad(next.target)
+				p.visitWebVideo(next.link)
+			}
+			unlock()
+			for range librarySaveQueueCapacity + 1 {
+				receive()
+			}
+			if reserveUsed {
+				event = &mygo.NavigateEvent{URL: next.target, UserInitiated: true}
+				b.handlePlayerWebNavigation(p, event)
+				if event.DefaultPrevented() || p.progressSaveNotice != "" {
+					t.Fatal("navigation could not resume once the queue drained")
+				}
+				p.document.commit(next.target)
+				p.finishWebLoad(next.target)
+				p.visitWebVideo(next.link)
+				receive()
+			}
+			got, err := loadLibrary(b.libraryPath)
+			if err != nil || len(got.History) != 1 || got.History[0].URL != old.link ||
+				!got.History[0].PositionKnown || got.History[0].PositionSeconds != want {
+				t.Fatalf("WebView navigation lost the outgoing playback position: %+v (%v)", got.History, err)
+			}
+		})
 	}
 }
