@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"net/http"
 	"slices"
 	"testing"
 
@@ -64,6 +65,85 @@ func TestTagTransitionKeepsNativeResultKeyboardAccessible(t *testing.T) {
 	view.Key(0, ui.KeyEnter)
 	if b.navigation[b.index].kind != screenVideo || b.navigation[b.index].key != "sm9" {
 		t.Fatal("focused result did not activate the video")
+	}
+}
+
+func TestTagLookupCompletionPreservesNativeFocus(t *testing.T) {
+	const tag = "音楽"
+	const tagButton = "タグ検索 " + tag
+	const heading = "タグ検索結果 " + tag
+	const search = "キーワード、タグ、動画IDまたはURL"
+
+	for _, focus := range []string{heading, search} {
+		t.Run(focus, func(t *testing.T) {
+			tagBackSynctest(t, func(t *testing.T) {
+				release := make(chan struct{})
+				started := false
+				b, v, pump := newTagBackFixture(t, func(req *http.Request) (*http.Response, error) {
+					started = true
+					select {
+					case <-release:
+						return testResponse(200, `{"meta":{"status":200},"data":[{"contentId":"sm1","tags":"補完タグ"}]}`), nil
+					case <-req.Context().Done():
+						return nil, req.Context().Err()
+					}
+				})
+				defer func() {
+					if b.activeSearchTagLookup != nil {
+						b.cancelSearchTagLookup(errors.New("test finished"))
+					}
+				}()
+				b.navigation[0] = routeFor(home + "watch/sm9")
+				b.result = catalogPage{title: "動画詳細", tags: []string{tag}}
+				v.Frame()
+				v.UseScreenReader()
+
+				for range 80 {
+					if v.Focused(tagButton) {
+						break
+					}
+					v.Key(0, ui.KeyTab)
+				}
+				if !v.Focused(tagButton) {
+					t.Fatal("the detail tag was not keyboard reachable")
+				}
+				// First drive activation without a native window, then run the
+				// route's real loader with the fixture's dispatch and transport.
+				win := b.win
+				b.win, b.closed = nil, true
+				v.Key(0, ui.KeyEnter)
+				if !v.Focused(heading) {
+					t.Fatal("the detail tag did not move focus to the result heading")
+				}
+				b.win, b.closed = win, false
+				b.refreshNative()
+				pump()
+				if route := b.navigation[b.index]; route.kind != screenSearch || route.key != tag {
+					t.Fatalf("the tag opened the wrong route: %+v", route)
+				}
+				if !started || b.busy || !v.Focused(heading) || b.result.hasSnapshotTags {
+					t.Fatal("the base results did not retain the heading with tag lookup pending")
+				}
+				if focus == search {
+					v.Key(ui.Ctrl, ui.KeyL)
+				}
+				if !v.Focused(focus) {
+					t.Fatalf("could not establish focus on %q before tag lookup completed", focus)
+				}
+
+				close(release)
+				pump()
+				if !b.result.hasSnapshotTags || !slices.Equal(b.result.items[0].tags, []string{"補完タグ"}) {
+					t.Fatal("the completed lookup did not publish its tags")
+				}
+				if _, ok := v.Access("タグ検索 補完タグ"); !ok {
+					t.Fatal("the supplement did not appear in the rendered results")
+				}
+				if access, ok := v.Access(focus); !v.Focused(focus) || !ok || !access.Focused {
+					t.Fatalf("the supplement displaced focus from %q: %+v", focus, access)
+				}
+			})
+		})
 	}
 }
 
@@ -210,29 +290,45 @@ func TestDetailReturnQueuesOneAppLoadedAnnouncement(t *testing.T) {
 }
 
 func TestNativeControlsReturnAfterOfficialModeIsDismissed(t *testing.T) {
-	start := routeFor(home + "watch/sm9")
-	b := &browser{navigation: []screenRoute{start}, closed: true, official: true, result: catalogPage{title: "戻る動画"}}
-	view := ui.NewTester(b.draw, 1000, 700)
-	if _, ok := view.Access("再生"); ok {
-		t.Fatal("native result was exposed behind official mode")
-	}
-	if err := view.Click("独自UIに戻る"); err != nil {
-		t.Fatal(err)
-	}
-	if b.official {
-		t.Fatal("official mode remained active")
-	}
-	for range 80 {
-		if view.Focused("再生") {
-			info, ok := view.Access("再生")
-			if !ok || !info.Focused || info.Role != ui.RoleButton {
-				t.Fatal("focused Play control missing from native tree")
+	const returnLabel = "独自UIに戻る"
+	for _, input := range []string{"pointer", "keyboard"} {
+		t.Run(input, func(t *testing.T) {
+			start := routeFor(home + "watch/sm9")
+			b := &browser{navigation: []screenRoute{start}, closed: true, official: true, result: catalogPage{title: "戻る動画"}}
+			view := ui.NewTester(b.draw, 1000, 700)
+			if _, ok := view.Access("再生"); ok {
+				t.Fatal("native result was exposed behind official mode")
 			}
-			return
-		}
-		view.Key(0, ui.KeyTab)
+			if input == "keyboard" {
+				for range 80 {
+					if view.Focused(returnLabel) {
+						break
+					}
+					view.Key(0, ui.KeyTab)
+				}
+				if !view.Focused(returnLabel) {
+					t.Fatal("the return button was not keyboard reachable")
+				}
+				view.Key(0, ui.KeyEnter)
+			} else if err := view.Click(returnLabel); err != nil {
+				t.Fatal(err)
+			}
+			if b.official {
+				t.Fatal("official mode remained active")
+			}
+			for range 80 {
+				if view.Focused("再生") {
+					info, ok := view.Access("再生")
+					if !ok || !info.Focused || info.Role != ui.RoleButton {
+						t.Fatal("focused Play control missing from native tree")
+					}
+					return
+				}
+				view.Key(0, ui.KeyTab)
+			}
+			t.Fatal("native play control was not keyboard reachable after return")
+		})
 	}
-	t.Fatal("native play control was not keyboard reachable after return")
 }
 
 func TestPlaybackWindowFocusReturnKeepsTabAndF6InNativeRegions(t *testing.T) {
