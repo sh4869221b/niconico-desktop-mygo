@@ -67,6 +67,7 @@ func (b *browser) openNative(r screenRoute, add bool) {
 		b.closeOfficial()
 	}
 	if add && (b.index == -1 || b.navigation[b.index] != r) {
+		b.cancelSearchTagLookup(errSearchTagDeparture)
 		if b.index >= 0 {
 			b.nativeVisit()
 		}
@@ -87,6 +88,7 @@ func (b *browser) openNative(r screenRoute, add bool) {
 func (b *browser) moveNative(delta int) {
 	next := b.index + delta
 	if next >= 0 && next < len(b.navigation) {
+		b.cancelSearchTagLookup(errSearchTagDeparture)
 		b.libraryExpanded = false
 		b.index = next
 		b.showSearchRoute(b.navigation[next])
@@ -98,6 +100,7 @@ func (b *browser) moveNative(delta int) {
 			if b.win != nil {
 				b.win.Invalidate()
 			}
+			b.resumeSearchTagLookup(visit)
 			return
 		}
 		b.refreshNative()
@@ -115,6 +118,7 @@ func (b *browser) pageNative(delta int) {
 }
 
 func (b *browser) cancelLoad() {
+	b.cancelSearchTagLookup(context.Canceled)
 	if b.cancel != nil {
 		b.cancel()
 		b.cancel = nil
@@ -145,7 +149,7 @@ func (b *browser) refreshNative() {
 		if r.kind == screenVideo {
 			p.details = p.details.withFallback(fallback)
 		}
-		mygo.RunOnMain(func() {
+		b.onCatalogMain(func() {
 			if b.closed || b.official || b.epoch != epoch {
 				return
 			}
@@ -155,9 +159,30 @@ func (b *browser) refreshNative() {
 				b.updatePinTitle(r.target, b.currentTitle())
 			}
 			b.win.Invalidate()
+			if err == nil && r.kind == screenSearch && p.searchMode == publicSearchMode &&
+				slices.ContainsFunc(p.items, func(item card) bool { return missingSearchTagID(item) != "" }) {
+				b.startSearchTagLookup(b.nativeVisit(), false)
+			}
 		})
 	}()
 	b.win.Invalidate()
+}
+
+func (b *browser) onCatalogMain(fn func()) {
+	if b.dispatchCatalog != nil {
+		b.dispatchCatalog(fn)
+		return
+	}
+	mygo.RunOnMain(fn)
+}
+
+func (b *browser) applySearchTagUpdate(epoch uint64, page catalogPage) bool {
+	if b.closed || b.official || b.epoch != epoch {
+		return false
+	}
+	b.result = page
+	b.nativeVisit().page = page
+	return true
 }
 
 // The main WebView handles browsing and login. The playback window owns watch pages.
@@ -287,7 +312,13 @@ func (b *browser) drawNative(c *ui.Context) {
 		if r.kind == screenVideo {
 			ui.Text(scope, videoDetailText(r, p)).Wrap().TextColor(t.TextMuted)
 		}
-		ui.Row(scope).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
+		actions := ui.Row(scope).Gap(8).Wrap().AlignItems(ui.Center)
+		notice := listSearchNotice(r.kind)
+		var filter *collectionFilterControls
+		if notice != "" {
+			filter = ui.Local(actions, "collection filter", func() collectionFilterControls { return collectionFilterControls{} })
+		}
+		actions.Children(func() {
 			switch r.kind {
 			case screenSearch:
 				b.drawSearchSort(scope, r)
@@ -329,11 +360,24 @@ func (b *browser) drawNative(c *ui.Context) {
 			if r.kind != screenVideo && ui.Button(scope, officialLabel).Clicked() {
 				b.openOfficial(r.target)
 			}
+			if filter != nil && r.collectionQuery == "" && !filter.open {
+				button := ui.Button(scope, "一覧全体を絞り込む")
+				if filter.focusButton {
+					filter.focusButton = false
+					button.Focus()
+				}
+				if button.Clicked() {
+					filter.open, filter.focusInput = true, true
+				}
+			}
 		})
-		if notice := listSearchNotice(r.kind); notice != "" {
+		if filter != nil {
 			ui.Text(scope, notice).TextColor(t.TextMuted).Wrap()
+			if filter.open || r.collectionQuery != "" {
+				b.drawCollectionFilter(scope, r, p, filter)
+			}
 		}
-		if r.page > 0 || p.more || r.kind == screenSearch {
+		if r.collectionQuery == "" && (r.page > 0 || p.more || r.kind == screenSearch) {
 			ui.Row(scope).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
 				if ui.Button(scope, "最初のページ").Disabled(r.page == 0).Clicked() {
 					b.openNative(r.withPage(0), true)
@@ -364,6 +408,9 @@ func (b *browser) drawNative(c *ui.Context) {
 		if r.kind == screenSearch && !b.busy && b.resultErr == nil {
 			ui.Text(scope, p.searchRange(r)).TextColor(t.TextMuted).Wrap()
 			ui.Text(scope, searchSourceNotice(p.searchMode)).TextColor(t.TextMuted).Wrap()
+			if p.hasSnapshotTags {
+				ui.Text(scope, "一部のタグはスナップショットの索引から取得しました。最新のタグは動画詳細で確認できます。").TextColor(t.TextMuted).Wrap()
+			}
 		}
 		if b.busy {
 			ui.Text(scope, "読み込み中…").TextColor(t.TextMuted)
@@ -494,7 +541,11 @@ func (b *browser) drawSearchSort(scope *ui.Context, r screenRoute) {
 func (b *browser) drawCatalogIntro(scope *ui.Context, p catalogPage) {
 	if b.navigation[b.index].kind == screenVideo {
 		ui.Text(scope, "タグ").Bold()
-		b.drawVideoTags(scope, p.tags, "タグはありません。")
+		notice := "タグ情報を取得できませんでした。"
+		if p.tagsKnown {
+			notice = "タグはありません。"
+		}
+		b.drawVideoTags(scope, p.tags, notice)
 	}
 	if p.author != "" {
 		ui.Text(scope, p.author).TextColor(scope.Theme().TextMuted).Wrap()
@@ -562,7 +613,11 @@ func (b *browser) drawCatalogItem(scope *ui.Context, kind screenKind, item card,
 				if metric := item.searchMetric(b.navigation[b.index]); metric != "" {
 					ui.Text(scope, metric).TextColor(t.TextMuted).FontSize(12).Wrap()
 				}
-				b.drawVideoTags(scope, item.tags, "タグ情報なし")
+				if item.tagsKnown {
+					b.drawVideoTags(scope, item.tags, "タグはありません。")
+				} else {
+					ui.Text(scope, "タグ未取得（動画タイトルから詳細を確認）").TextColor(t.TextMuted).Wrap()
+				}
 			}
 		})
 		if item.owner != "" && kind != screenSearch && kind != screenUser && ui.Button(scope, "投稿者").Clicked() {
@@ -637,11 +692,11 @@ func (b *browser) drawThumbnail(scope *ui.Context, item card) {
 func listSearchNotice(kind screenKind) string {
 	switch kind {
 	case screenUser:
-		return "投稿日時の新しい順で、一覧全体をページごとに取得しています。名前の絞り込みや別の並び順は「公式ページで絞り込み・並べ替え」から選んでください。"
+		return "投稿日時の新しい順で表示しています。別の並び順は公式ページで選べます。"
 	case screenList:
-		return "作成者が設定した既定の順序で表示しています。名前の絞り込みや別の並び順は「公式ページで絞り込み・並べ替え」から選んでください。"
+		return "作成者が設定した既定の順序で表示しています。別の並び順は公式ページで選べます。"
 	case screenOwnList:
-		return "一覧の既定の順序で表示しています。名前の絞り込みや別の並び順は「公式ページで絞り込み・並べ替え」から選んでください。"
+		return "一覧の既定の順序で表示しています。別の並び順は公式ページで選べます。"
 	}
 	return ""
 }
