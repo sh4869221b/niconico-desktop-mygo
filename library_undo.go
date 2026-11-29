@@ -13,6 +13,8 @@ type libraryRemoval struct {
 	previous   string
 	player     *playerWindow
 	suppressed bool
+	viewVisit  uint64
+	viewAt     time.Time
 }
 
 func libraryDeleteLabel(e entry, history bool) string {
@@ -34,6 +36,10 @@ func (b *browser) remove(e entry) {
 	var visit *time.Time
 	if player != nil {
 		visit = player.queuedHistoryVisit
+		if history && player.previousViewKey == e.URL {
+			// Capture before the library update clears the visible label.
+			undo.viewVisit, undo.viewAt = player.previousViewVisit, player.previousViewAt
+		}
 	}
 	capture := true
 	b.mutateLibrary(func(data *library) bool {
@@ -114,7 +120,7 @@ func (b *browser) undoLibraryRemoval() {
 		}
 		*items = slices.Insert(*items, i, u.item)
 		return true
-	}, func(_, saved bool) {
+	}, func(changed, saved bool) {
 		b.undoPending = nil
 		if full {
 			if saved {
@@ -122,8 +128,17 @@ func (b *browser) undoLibraryRemoval() {
 			}
 			return
 		}
-		if u.history && b.player == u.player && u.player != nil && !u.suppressed {
-			delete(u.player.historySuppressed, u.item.URL)
+		if p := b.player; u.history && p != nil && p == u.player {
+			if !u.suppressed {
+				delete(p.historySuppressed, u.item.URL)
+			}
+			if changed && p.previousViewKey == u.item.URL && p.previousViewVisit == u.viewVisit &&
+				p.previousViewAt.IsZero() && !u.viewAt.IsZero() {
+				p.previousViewAt = u.viewAt
+				if p.win != nil {
+					p.win.Invalidate()
+				}
+			}
 		}
 		if b.undoRemoval == u {
 			b.undoRemoval = nil

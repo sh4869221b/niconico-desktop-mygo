@@ -31,6 +31,7 @@ type playerWindow struct {
 	historyVisitAt         time.Time
 	queuedHistoryVisit     *time.Time // Once submitted, the storage worker owns the time.
 	historyTarget          string     // saved watch URL before applying a generated resume position
+	previousViewVisit      uint64
 	previousViewKey        string
 	previousViewAt         time.Time
 	shareNotice            string
