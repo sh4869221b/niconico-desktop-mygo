@@ -4,6 +4,7 @@ from collections import Counter
 from decimal import Decimal
 import json
 from pathlib import Path
+import re
 
 TARGET_TOLERANCE_NS = 2_000_000_000
 
@@ -254,7 +255,67 @@ def pointer_observations(events, seeks, samples, requests):
     )
 
 
-def wake_observations(mode, events, requests):
+def segment_http_timeline(gets, responses, segments, target_ns, release, limit, poll, transfer, compare_cut_ms):
+    target_index = next((i for i, (end, _) in enumerate(segments) if target_ns is not None and target_ns < end), None)
+    indexes = {path: i for i, (_, path) in enumerate(segments)}
+
+    def request_record(request):
+        index = indexes.get(request["path"])
+        offset = index - target_index if index is not None and target_index is not None else None
+        relation = "unmapped" if offset is None else "target" if offset == 0 else "earlier" if offset < 0 else "later"
+        value = request["range"]
+        match = re.fullmatch(r"bytes=(\d*)-(\d*)", value)
+        if not value:
+            range_kind = "full"
+        elif not match or not any(match.groups()):
+            range_kind = "other"
+        elif not match[1]:
+            range_kind = "suffix"
+        elif int(match[1]) == 0:
+            range_kind = "zero_start"
+        else:
+            range_kind = "nonzero_start"
+        response = responses.get(request["seq"])
+        if response is None:
+            outcome = "response-not-recorded"
+        elif response["utc_ns"] > limit:
+            outcome = "response-after-window"
+        else:
+            outcome = response["outcome"]
+        return dict(
+            started_ms=ms(request["utc_ns"] - release), relative_segment=offset, relation=relation, range_kind=range_kind,
+            status=response["status"] if response and response["utc_ns"] <= limit else None,
+            outcome=outcome, finished_ms=ms(response["utc_ns"] - release) if response else None,
+            bytes=response["bytes"] if response and response["utc_ns"] <= limit else None,
+        )
+
+    requests = sorted(gets, key=lambda r: (r["utc_ns"], r["seq"]))
+    rows = [request_record(request) for request in requests]
+
+    def counts(group):
+        return dict(gets=len(group), by_segment=Counter(r["relation"] for r in group),
+                    by_range=Counter(r["range_kind"] for r in group), by_outcome=Counter(r["outcome"] for r in group),
+                    by_status=Counter(r["status"] for r in group if r["status"] is not None),
+                    bytes_from_recorded_responses=sum(r["bytes"] or 0 for r in group))
+
+    def split(boundary):
+        if boundary is None:
+            return None
+        return dict(
+            boundary_ms=ms(boundary - release),
+            before=counts([row for request, row in zip(requests, rows) if request["utc_ns"] < boundary]),
+            at_or_after=counts([row for request, row in zip(requests, rows) if request["utc_ns"] >= boundary]),
+        )
+
+    return dict(
+        first_retry=split(poll["utc_ns"] if poll else None),
+        target_transfer=split(transfer["utc_ns"] if transfer else None),
+        matched_clock=split(release + compare_cut_ms * 1_000_000 if compare_cut_ms is not None else None),
+        requests=rows,
+    )
+
+
+def wake_observations(mode, events, requests, responses, segments, compare_cut_ms):
     if not mode or mode == "resume":
         return None
     release = next((r["utc_ns"] for r in events if r["event"] == "pointer" and r["kind"] == "up"), None)
@@ -268,6 +329,8 @@ def wake_observations(mode, events, requests):
     ready = [r for r in frames if r["tick_hresult"] == 0
              and abs(r["pts_100ns"] * 100 - seek["target_ns"]) <= TARGET_TOLERANCE_NS]
     transferred = next((r for r in ready if r["transferred"]), None)
+    retries = [r for r in after if seek and r["event"] in ("wake-retry-request", "mf-paused-seek-poll")
+               and r["engine_id"] == seek["engine_id"] and r["issued_seek"] == seek["issued_seek"]]
     control = next((r for r in after if r["event"] in ("wake-f9-before-view", "wake-neutral-request")), None)
     end_f9 = next((r for r in after if r["event"] == "wake-f9-after-view"), None)
 
@@ -290,6 +353,8 @@ def wake_observations(mode, events, requests):
         notices=[dict(at_ms=since_release(r), notice=r["notice"], has_wake=r["has_wake"])
                  for r in after if r["event"] == "mf-notice"],
         segment_gets_after_release_24s=len(gets), duplicate_url_range_after_release_24s=len(gets)-len({(r["path"], r["range"]) for r in gets}),
+        segment_http_timeline=segment_http_timeline(gets, responses, segments, seek["target_ns"] if seek else None,
+                                                     release, limit, next(iter(retries), None), transferred, compare_cut_ms),
     )
 
 
@@ -336,7 +401,7 @@ def segment_ends(lines):
     return segments
 
 
-def summarize(player, http, segments=()):
+def summarize(player, http, segments=(), compare_cut_ms=None):
     wake_mode = next((r.get("wake") for r in player if r["event"] == "config"), None)
     starts = {row["trial"]: row for row in player if row["event"] == "trial-start"}
     ends = {row["trial"]: row for row in player if row["event"] in ("trial-end", "trial-interrupted")}
@@ -372,7 +437,7 @@ def summarize(player, http, segments=()):
             "issued_seek_observations": issued_seek_observations(events, requests),
             "fixed_followup_order": fixed_followup_order(events),
             "pointer_observations": pointer_observations(events, seeks, samples, requests),
-            "wake_observations": wake_observations(wake_mode, events, segment_gets),
+            "wake_observations": wake_observations(wake_mode, events, segment_gets, responses, segments, compare_cut_ms),
             "resume_observations": resume_observations(events, samples) if wake_mode == "resume" else None,
             "accepted_frame_step_calls": sum(r["event"] == "mf-frame" and r.get("step_hresult") == 0 for r in events),
             "frame_step_completion_events": sum(r["event"] == "mf-step-completed" for r in events),
@@ -410,7 +475,10 @@ if __name__ == "__main__":
     parser.add_argument("player", type=Path)
     parser.add_argument("http", type=Path)
     parser.add_argument("--playlist", type=Path, help="local media playlist for the final seek target's segment")
+    parser.add_argument("--compare-cut-ms", type=int, help="also split segment GETs at this time after release in all arms")
     args = parser.parse_args()
+    if args.compare_cut_ms is not None and not 0 <= args.compare_cut_ms <= 24_000:
+        parser.error("--compare-cut-ms must be in 0..24000")
     http = read_rows(args.http)
     player = read_rows(args.player)
     segments = segment_ends(args.playlist.read_text(encoding="utf-8-sig").splitlines()) if args.playlist else ()
@@ -418,4 +486,4 @@ if __name__ == "__main__":
                       "player_config": next((r for r in player if r["event"] == "config"), None),
                       "startup": next((r for r in player if r["event"] == "startup-result"), None),
                       "native_failure": next((r for r in player if r["event"] == "native-stream-failure"), None),
-                      "trials": summarize(player, http, segments)}, ensure_ascii=False, indent=2))
+                      "trials": summarize(player, http, segments, args.compare_cut_ms)}, ensure_ascii=False, indent=2))

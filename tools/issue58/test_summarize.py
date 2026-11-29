@@ -4,6 +4,55 @@ from summarize import resume_observations, segment_ends, summarize
 
 
 class TrialSummary(unittest.TestCase):
+    def test_wake_timeline_separates_retry_and_transfer_from_segment_fetches(self):
+        second = 1_000_000_000
+        release = second
+        target = 3 * second
+        config = dict(event="config", wake="retry", utc_ns=-1)
+        start = dict(event="trial-start", trial=1, ready=True, paused=True, utc_ns=0)
+        up = dict(event="pointer", kind="up", utc_ns=release)
+        seek = dict(event="mf-seek", target_ns=target, engine_id=7, issued_seek=2, trace_sequence=1,
+                    utc_ns=release+1, hresult=0)
+        poll = dict(event="mf-paused-seek-poll", engine_id=7, issued_seek=2, utc_ns=release+second)
+        transfer = dict(event="mf-frame", engine_id=7, issued_seek=2, utc_ns=release+2*second,
+                        tick_hresult=0, pts_100ns=target//100, transferred=True)
+        end = dict(event="trial-end", trial=1, utc_ns=release+26*second)
+        paths = {name: f"/local-fixture-{name}.ts" for name in ("earlier", "target", "later", "outside")}
+        segments = [(2*second, paths["earlier"]), (4*second, paths["target"]), (6*second, paths["later"])]
+
+        def request(seq, elapsed, name, range_header):
+            return dict(event="request", method="GET", path=paths[name], range=range_header, seq=seq, utc_ns=release+elapsed)
+
+        http = [request(1, second//2, "target", "bytes=0-"), request(2, second, "earlier", ""),
+                request(3, 2*second, "later", "bytes=128-"), request(4, 2*second+20_000_000, "outside", "bytes=-5"),
+                request(5, 25*second, "later", "bytes=0-")]
+        http.extend([
+            dict(event="response", request_id=1, utc_ns=release+second+1, status=206, outcome="complete", bytes=1024),
+            dict(event="response", request_id=2, utc_ns=release+2*second+1, status=200, outcome="client-disconnected", bytes=512),
+            dict(event="response", request_id=3, utc_ns=release+25*second, status=206, outcome="complete", bytes=128),
+        ])
+        trial, = summarize([config, start, up, seek, poll, transfer, end], http, segments, 2010)
+        wake = trial["wake_observations"]
+        timeline = wake["segment_http_timeline"]
+        self.assertEqual(wake["segment_gets_after_release_24s"], 4)
+        self.assertEqual(timeline["first_retry"]["before"]["by_segment"], {"target": 1})
+        self.assertEqual(timeline["target_transfer"]["before"]["by_segment"], {"earlier": 1, "target": 1})
+        self.assertEqual(timeline["target_transfer"]["before"]["by_status"], {200: 1, 206: 1})
+        self.assertEqual(timeline["target_transfer"]["before"]["bytes_from_recorded_responses"], 1536)
+        self.assertEqual(timeline["target_transfer"]["at_or_after"]["by_range"], {"nonzero_start": 1, "suffix": 1})
+        self.assertEqual(timeline["matched_clock"]["before"]["gets"], 3)
+        self.assertEqual(timeline["target_transfer"]["at_or_after"]["by_outcome"],
+                         {"response-after-window": 1, "response-not-recorded": 1})
+        self.assertEqual([r["relative_segment"] for r in timeline["requests"]], [0, -1, 1, None])
+        self.assertEqual(timeline["requests"][0]["status"], 206)
+        self.assertNotIn("local-fixture", str(timeline))
+
+        idle, = summarize([dict(config, wake="idle"), start, up, seek, end], http[:2], segments, 2010)
+        timeline = idle["wake_observations"]["segment_http_timeline"]
+        self.assertIsNone(timeline["first_retry"])
+        self.assertIsNone(timeline["target_transfer"])
+        self.assertEqual(timeline["matched_clock"]["before"]["gets"], 2)
+
     def test_resume_requires_clock_and_changing_frames_beyond_play_return(self):
         unit = 1_000_000
         pause = dict(event="mf-playback-command", command="pause", hresult=0, engine_id=1, utc_ns=unit, returned_utc_ns=2*unit)
