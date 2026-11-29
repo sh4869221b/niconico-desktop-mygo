@@ -289,6 +289,31 @@ func TestDetailReturnQueuesOneAppLoadedAnnouncement(t *testing.T) {
 	}
 }
 
+func TestTagSearchAnnouncesEachRepeatedCompletionAndOfficialReturn(t *testing.T) {
+	tagBackSynctest(t, func(t *testing.T) {
+		b, v, pump := newTagBackFixture(t, func(_ *http.Request) (*http.Response, error) {
+			return testResponse(200, `{"meta":{"status":200},"data":[]}`), nil
+		})
+		v.UseScreenReader()
+		const done = "このページに32件の結果を読み込みました。"
+		for i, action := range []string{"タグ検索", "タグ検索", "独自UIに戻る"} {
+			if i == 2 {
+				// Represent an open official page without starting WebView2.
+				b.official = true
+				v.Frame()
+			}
+			clickTagBackFixture(t, v, action, pump)
+			v.Frame()
+			if b.official || b.busy || len(b.result.items) != 32 {
+				t.Fatalf("action %d did not complete the native tag search", i+1)
+			}
+			if got := v.Announcements(); !slices.Equal(got, []string{"読み込み中…", done}) {
+				t.Fatalf("action %d announced %q, want one loading and one completion", i+1, got)
+			}
+		}
+	})
+}
+
 func TestNativeControlsReturnAfterOfficialModeIsDismissed(t *testing.T) {
 	const returnLabel = "独自UIに戻る"
 	for _, input := range []string{"pointer", "keyboard"} {

@@ -81,7 +81,29 @@ python -m unittest discover -s tools/issue57
 
 MyGo の子要素は 64 bit のノード ID を下位・上位の符号付き 32 bit に分け、UIA の RuntimeId の末尾に渡します。総合判定はスナップショット取得区間内の `GetFocus` と同一要素への `HasKeyboardFocus` が一致する場合に限ります。クライアントが別要素のプロパティだけを問い合わせた場合、総合判定は `inconclusive` ですが、`get_focus_suffix_relation` で `GetFocus` との末尾比較を残し、`client_node_property_queries` でクライアントが示した要素への問い合わせを数えます。これらを使い、プロバイダーから応答がなかった場合と、応答した要素がクライアント表示と異なる場合を分けます。共有するのは比較結果の JSON と試験条件だけにします。[Windows の RuntimeId 仕様](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcore/nf-uiautomationcore-irawelementproviderfragment-getruntimeid)
 
-診断ファイルは新規作成時だけ書き込む。最大 12,000 行で、記録するのはイベント、UTC、数値のウィンドウ・要素 ID、role、真偽だけ。名前、入力文字列、URL は含まない。I/O を伴うので、診断なしでの挙動と比較し、所要時間の測定には使わない。
+診断ファイルは新規作成時だけ書き込む。フォーカス診断は最大 12,000 行で、記録するのはイベント、UTC、数値のウィンドウ・要素 ID、role、真偽だけ。名前、入力文字列、URL は含まない。I/O を伴うので、診断なしでの挙動と比較し、所要時間の測定には使わない。
+
+## Narrator の読み上げ履歴と UIA イベント数
+
+Windows では、アプリが `Announce` に渡すテキストを専用の polite live region の Name に保持します。更新済みの Name は UIA から取得でき、通知には `LiveRegionChanged` を使います。この専用要素については、同じ更新で Name のプロパティ変更通知も送る経路をなくしました。通常要素の Name 変更、UIA と WinEvent のフォーカス通知、検索完了の通知条件は従来どおりです。
+
+1. 隔離プロファイルで Narrator と NVDA を別々に使います。動画詳細→タグ、独自プレーヤー別窓→タグ、公式メイン→独自UI を各 3 回、連続して同じタグを検索する操作も実施します。見出しと次の Tab、別窓を Alt+F4 で閉じた後のフォーカスも記録します。0 件やエラーを試せる場合は、案内と再試行ボタンを確認します。
+2. 各試行の開始・終了 UTC と、完了・0 件・エラー通知の履歴出現回数を記録します。履歴だけを見た場合は音声未聴取と記載します。音を聴取できる場合は、履歴件数と実際に聞こえた回数を別に数えます。
+3. 同じ手順を `MYGO_UIA57_TRACE` を指定した新規プロセスで繰り返し、アプリを終了した後に下の例で試行の UTC 範囲とメイン窓に絞ります。読み込み開始も 1 件のイベントなので、完了通知の件数と取り違えないよう、操作と記録の順序を照合します。
+
+```powershell
+# 各値はその試行で記録した UTC と、対象トレースのメイン窓 HWND に置き換える
+$from = [datetimeoffset]::Parse('<start UTC>')
+$until = [datetimeoffset]::Parse('<end UTC>')
+$main = [uint64]'<main window hwnd>'
+Get-Content -LiteralPath $tracePath | ForEach-Object { ConvertFrom-Json -InputObject $_ } |
+  Where-Object {
+    $_.event -eq 'uia_polite_live_region' -and $_.parent_hwnd -eq $main -and
+    [datetimeoffset]$_.utc -ge $from -and [datetimeoffset]$_.utc -le $until
+  } | Select-Object utc, state
+```
+
+`state` が true の行は `UiaRaiseAutomationEvent` が失敗を返さなかった試行です。クライアントへの配信や発話を示す値ではありません。このイベントはフォーカス診断の上限とは別に最大 512 行まで記録されます。共有するのはイベント数・順序・履歴件数と試験条件です。読み上げテキストやトレース本体はローカルに残します。
 
 | SHA / 読み上げ/版 | 遷移/操作 | 復帰直後の窓と画面枠 | UIA focused の名前/role | 最初の発話 / 重複 | 最初の Tab 後 | 判定 |
 |---|---|---|---|---|---|---|

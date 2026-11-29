@@ -511,6 +511,16 @@ var notifyWindowFocus = func(hwnd uintptr) {
 	procNotifyWinEvent.Call(eventObjectFocus, hwnd, uintptr(objidClient&0xffffffff), 0)
 }
 
+var raiseUIAEvent = func(e *uiaElement, event uintptr) bool {
+	hr, _, _ := procUiaRaiseAutomationEvent.Call(e.ptr(ifaceSimple), event)
+	return int32(hr) >= 0
+}
+
+var raiseUIAPropertyChange = func(e *uiaElement, property int, before, after variant) {
+	procUiaRaiseAutomationPropertyChangedEvent.Call(e.ptr(ifaceSimple), uintptr(property),
+		uintptr(unsafe.Pointer(&before)), uintptr(unsafe.Pointer(&after)))
+}
+
 func (t *uiaTree) update(tree *platform.AccessTree) {
 	// Announcements go into a polite live region at the end of the tree,
 	// whose LiveRegionChanged screen readers read, as Flutter's alerts:
@@ -631,7 +641,7 @@ func (t *uiaTree) update(tree *platform.AccessTree) {
 		t.s.traceFocus("focus_committed", 0, t.focus, t.nodes[t.focus], notify)
 		if e := t.nodes[t.focus]; e != nil && !t.quiet {
 			if notify {
-				procUiaRaiseAutomationEvent.Call(e.ptr(ifaceSimple), uiaFocusChangedEvent)
+				raiseUIAEvent(e, uiaFocusChangedEvent)
 			}
 			// Native controls share an HWND. A client that queries focus
 			// without subscribing to UIA events still needs the WinEvent
@@ -640,7 +650,8 @@ func (t *uiaTree) update(tree *platform.AccessTree) {
 		}
 	}
 	if e := t.nodes[announcerID]; e != nil && notify && len(tree.Announcements) > 0 {
-		procUiaRaiseAutomationEvent.Call(e.ptr(ifaceSimple), uiaLiveRegionChangedEvent)
+		ok := raiseUIAEvent(e, uiaLiveRegionChangedEvent)
+		t.s.tracePoliteAnnouncement(e, ok)
 	}
 	if e := t.nodes[alerterID]; e != nil && notify && len(tree.Alerts) > 0 {
 		procUiaRaiseAutomationEvent.Call(e.ptr(ifaceSimple), uiaLiveRegionChangedEvent)
@@ -656,8 +667,7 @@ func (t *uiaTree) update(tree *platform.AccessTree) {
 func (e *uiaElement) notifyChanges(prev platform.AccessNode) {
 	n := e.n
 	changed := func(property int, before, after variant) {
-		procUiaRaiseAutomationPropertyChangedEvent.Call(e.ptr(ifaceSimple), uintptr(property),
-			uintptr(unsafe.Pointer(&before)), uintptr(unsafe.Pointer(&after)))
+		raiseUIAPropertyChange(e, property, before, after)
 	}
 	str := func(property int, before, after string) {
 		b, a := variant{VT: vtBSTR, Val: uint64(bstr(before))}, variant{VT: vtBSTR, Val: uint64(bstr(after))}
@@ -665,7 +675,9 @@ func (e *uiaElement) notifyChanges(prev platform.AccessNode) {
 		procVariantClear.Call(uintptr(unsafe.Pointer(&b)))
 		procVariantClear.Call(uintptr(unsafe.Pointer(&a)))
 	}
-	if prev.Label != n.Label {
+	// The synthetic polite region delivers each announcement through
+	// LiveRegionChanged. Its current Name remains readable on request.
+	if n.ID != announcerID && prev.Label != n.Label {
 		str(uiaNameProperty, prev.Label, n.Label)
 	}
 	if prev.States&platform.AccessDisabled != n.States&platform.AccessDisabled {

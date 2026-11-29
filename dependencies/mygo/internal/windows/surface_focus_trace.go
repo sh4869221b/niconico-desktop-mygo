@@ -31,6 +31,7 @@ var (
 	procGetGUIThreadInfo = user32.NewProc("GetGUIThreadInfo")
 	focusTraceMu         sync.Mutex
 	focusTraceCount      int
+	politeTraceCount     int
 )
 
 type focusTraceRecord struct {
@@ -76,6 +77,29 @@ func (s *surface) traceFocus(event string, other uintptr, treeFocus uint64, node
 	record.Foreground, _, _ = procGetForegroundWindow.Call()
 	if ok, _, _ := procGetGUIThreadInfo.Call(0, uintptr(unsafe.Pointer(&info))); ok != 0 {
 		record.Focus = &info.focus
+	}
+	_ = enc.Encode(record)
+}
+
+// Keep these events measurable even when a UIA client has exhausted the
+// focus-query budget. Do not record the announcement text.
+func (s *surface) tracePoliteAnnouncement(e *uiaElement, ok bool) {
+	enc := focusTrace()
+	if enc == nil {
+		return
+	}
+	focusTraceMu.Lock()
+	defer focusTraceMu.Unlock()
+	if politeTraceCount >= 512 {
+		return
+	}
+	politeTraceCount++
+	record := focusTraceRecord{
+		UTC: time.Now().UTC(), Event: "uia_polite_live_region", Surface: s.hwnd,
+		Node: e.n.ID, Role: e.n.Role, State: ok,
+	}
+	if s.w != nil {
+		record.Parent = s.w.hwnd
 	}
 	_ = enc.Encode(record)
 }
