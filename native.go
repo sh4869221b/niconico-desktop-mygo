@@ -313,7 +313,7 @@ func (b *browser) drawNative(c *ui.Context) {
 			heading.Role(ui.RoleHeading).Level(1).Label("タグ検索結果 " + r.key)
 			if b.tagResultFocusEpoch != 0 && b.tagResultFocusEpoch == epoch {
 				b.tagResultFocusEpoch = 0
-				heading.Focus()
+				heading.Focus(ui.FocusOptions{ShowRing: true})
 			}
 		}
 		if r.kind == screenVideo {

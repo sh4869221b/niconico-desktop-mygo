@@ -1899,6 +1899,9 @@ func (e *node) Focus(options ...FocusOptions) *node {
 		o = options[0]
 	}
 	e.focus(!o.PreventScroll)
+	if o.ShowRing && e.hasState() {
+		e.c.rt.focusVisible = true
+	}
 	return e
 }
 
@@ -1909,6 +1912,9 @@ type FocusOptions struct {
 	// are when the focus moves to it, as the web's preventScroll does,
 	// rather than scrolling them as little as shows it.
 	PreventScroll bool
+	// ShowRing marks focus as keyboard-visible, including when a keyboard
+	// action in another window moves focus into this one.
+	ShowRing bool
 }
 
 // focus gives the element the keyboard focus, as Focus does, and scrolls
