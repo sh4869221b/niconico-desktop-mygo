@@ -382,7 +382,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 		}
 		body.FillWidth().Grow(1).MinHeight(0).Gap(8).Padding(0, 8).AlignItems(ui.Stretch).Children(func() {
 			ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
-				b.drawNativeVideoInfo(c, n, h)
+				b.drawNativeVideoInfo(c, n, h, p.previousViewAt)
 				drawNativeVideo(c, n, current)
 			})
 			if n.hideCommentPanel {
@@ -575,7 +575,7 @@ func drawNativeVideo(c *ui.Context, n *nativePlayer, current time.Duration) {
 	})
 }
 
-func (b *browser) drawNativeVideoInfo(c *ui.Context, n *nativePlayer, height float32) {
+func (b *browser) drawNativeVideoInfo(c *ui.Context, n *nativePlayer, height float32, previousView time.Time) {
 	// Cap each band against the window height even when controls wrap at large
 	// text sizes. The video gets the remaining space.
 	infoHeight, overviewHeight := height*0.17, height*0.18
@@ -607,6 +607,9 @@ func (b *browser) drawNativeVideoInfo(c *ui.Context, n *nativePlayer, height flo
 						b.browseInMain(target)
 					}
 				}
+				if !n.showOverview {
+					drawPreviousView(c, previousView)
+				}
 				s := n.stream
 				if status := nativeWaitStatus(s.Ready(), s.Preparing(), s.Buffering()); status != "" {
 					ui.Text(c, status).Role(ui.RoleStatus).Wrap()
@@ -623,6 +626,7 @@ func (b *browser) drawNativeVideoInfo(c *ui.Context, n *nativePlayer, height flo
 	if n.showOverview {
 		ui.Scroll(c.Key("overview")).FillWidth().MaxHeight(min(160, overviewHeight)).Shrink(0).Focusable().Label("概要欄").Children(func() {
 			ui.Column(c).FillWidth().Padding(6, 8).Background(c.Theme().Background).Children(func() {
+				drawPreviousView(c, previousView)
 				if len(n.description) == 0 {
 					ui.Text(c, "概要はありません。").Wrap()
 				} else {

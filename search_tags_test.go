@@ -15,6 +15,7 @@ func TestSearchTagAvailabilityThroughBrowseUI(t *testing.T) {
 	const title = "新・豪血寺一族 -煩悩解放 - レッツゴー！陰陽師"
 	const unknown = "タグ未取得（動画タイトルから詳細を確認）"
 	const empty = "タグはありません。"
+	const posted = "投稿日時：2026/11/28 21:34 +09:00"
 	for _, endpoint := range []string{"通常検索", "スナップショット"} {
 		for _, mode := range []string{"search", "tag"} {
 			t.Run(endpoint+"/"+mode, func(t *testing.T) {
@@ -38,7 +39,7 @@ func TestSearchTagAvailabilityThroughBrowseUI(t *testing.T) {
 						}
 						return testResponse(200, `{"meta":{"status":200},"data":{"items":[
 							{"id":"sm9","title":"`+title+`"},
-							{"id":"sm10","title":"タグ付き","tag":{"items":[{"name":"音楽"}]}},
+							{"id":"sm10","title":"タグ付き","registeredAt":"2026-11-28T21:34:56+09:00","tag":{"items":[{"name":"音楽"}]}},
 							{"id":"sm11","title":"タグ未設定","tags":[]}]}}`), nil
 					case "snapshot.search.nicovideo.jp":
 						searchCalls++
@@ -53,7 +54,7 @@ func TestSearchTagAvailabilityThroughBrowseUI(t *testing.T) {
 						}
 						return testResponse(200, `{"meta":{"status":200},"data":[
 							{"contentId":"sm9","title":"`+title+`","tags":null},
-							{"contentId":"sm10","title":"タグ付き","tags":"音楽 ゲーム"},
+							{"contentId":"sm10","title":"タグ付き","startTime":"2026-11-28T21:34:56+09:00","tags":"音楽 ゲーム"},
 							{"contentId":"sm11","title":"タグ未設定","tags":""}]}`), nil
 					case "ext.nicovideo.jp":
 						detailCalls++
@@ -96,7 +97,7 @@ func TestSearchTagAvailabilityThroughBrowseUI(t *testing.T) {
 				if p.searchMode != wantMode || !view.HasText(wantNotice) {
 					t.Fatalf("unexpected search source %q: %v", p.searchMode, view.Texts())
 				}
-				if !view.HasText(unknown) || !view.HasText(empty) {
+				if !view.HasText(unknown) || !view.HasText(empty) || !view.HasText(posted) {
 					t.Fatal(view.Texts())
 				}
 				if _, ok := view.Access("タグ検索 音楽"); !ok {
@@ -129,6 +130,27 @@ func TestSearchTagAvailabilityThroughBrowseUI(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestSearchPostedDateNotDuplicatedWhenSortedByPostedDate(t *testing.T) {
+	const posted = "投稿日時：2026/11/28 21:34 +09:00"
+	r := routeFor(home + "search/test?sort=f")
+	dated := card{link: home + "watch/sm9", title: "日時あり", sortMetrics: searchMetrics("2026-11-28T21:34:56+09:00", "", nil, nil)}
+	undated := card{link: home + "watch/sm10", title: "日時なし", sortMetrics: searchMetrics("invalid", "", nil, nil)}
+	b := &browser{navigation: []screenRoute{r}, result: catalogPage{items: []card{dated, undated}}, closed: true}
+	view := ui.NewTester(b.draw, 1260, 850)
+	count := 0
+	for _, label := range view.Texts() {
+		if strings.HasPrefix(label, "投稿日時：") {
+			if label != posted {
+				t.Fatalf("unexpected date %q", label)
+			}
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("got %d posting dates, want 1: %v", count, view.Texts())
 	}
 }
 

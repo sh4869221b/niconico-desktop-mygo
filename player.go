@@ -31,6 +31,8 @@ type playerWindow struct {
 	historyVisitAt         time.Time
 	queuedHistoryVisit     *time.Time // Once submitted, the storage worker owns the time.
 	historyTarget          string     // saved watch URL before applying a generated resume position
+	previousViewKey        string
+	previousViewAt         time.Time
 	shareNotice            string
 	progressSaveNotice     string
 	webHistoryPending      bool
@@ -50,6 +52,7 @@ func (p *playerWindow) resumeHistory(video string) {
 	p.historyVisitAt, p.lastHistoryWrite = time.Time{}, time.Time{}
 	p.queuedHistoryVisit = nil
 	p.webHistoryPending = false
+	p.previousViewKey, p.previousViewAt = "", time.Time{}
 }
 
 func (p *playerWindow) visitWebVideo(video string) {
@@ -252,10 +255,15 @@ func (b *browser) reportPlaybackProgressAcceptance(p *playerWindow, accepted boo
 
 func (b *browser) showPlayer(raw string, route screenRoute, mode playbackMode, historyTarget string) {
 	var restore *webPlaybackRestore
+	var previousView time.Time
+	preservePreviousView := false
 	if p := b.player; p != nil && p.mode == nativePlayback && mode == webPlayback {
 		restore = p.nativeWebRestore(route, time.Now())
 	}
 	if p := b.player; p != nil && p.mode != mode {
+		if p.previousViewKey == route.link {
+			previousView, preservePreviousView = p.previousViewAt, true
+		}
 		if historyTarget == "" && raw == p.target {
 			historyTarget = p.historyTarget
 		}
@@ -266,12 +274,14 @@ func (b *browser) showPlayer(raw string, route screenRoute, mode playbackMode, h
 		p.resumeHistory(route.link)
 		p.historyTarget = historyTarget
 		if p.mode == nativePlayback {
+			b.rememberPlayerPreviousView(p, route.link)
 			b.loadNativePlayer(p, route)
 			p.win.Show()
 			p.win.Focus()
 			return
 		}
 		p.visitWebVideo(route.link)
+		b.rememberPlayerPreviousView(p, route.link)
 		p.restoring = nil
 		p.target = route.target
 		b.startWebPlayer(p)
@@ -280,6 +290,11 @@ func (b *browser) showPlayer(raw string, route screenRoute, mode playbackMode, h
 		return
 	}
 	p := &playerWindow{mode: mode, target: route.target, historyTarget: historyTarget, webVideo: route.link, status: "再生を準備しています…"}
+	if preservePreviousView {
+		p.previousViewKey, p.previousViewAt = route.link, previousView
+	} else {
+		b.rememberPlayerPreviousView(p, route.link)
+	}
 	if restore != nil {
 		p.restoring, p.restoreToken, p.target = restore, restore.token, restore.target
 	}
@@ -364,6 +379,7 @@ func (b *browser) recoverPlayer(p *playerWindow, mode playbackMode) {
 		}
 		p.target = route.target
 		p.visitWebVideo(route.link)
+		b.rememberPlayerPreviousView(p, route.link)
 		if mode == nativePlayback {
 			p.failedWebTarget = ""
 			p.discardWebView()
@@ -605,7 +621,9 @@ func (b *browser) observePlayerPage(p *playerWindow, page *mygo.Page, active fun
 	if d.observe(raw, route) {
 		if d.video != "" {
 			p.visitWebVideo(d.video)
+			b.rememberPlayerPreviousView(p, d.video)
 			p.webHistoryPending = true
+			p.win.Invalidate()
 		}
 		p.setWebTitle()
 	}
@@ -730,6 +748,9 @@ func (p *playerWindow) draw(c *ui.Context, recover func(playbackMode)) {
 			page = p.view.Page()
 		}
 		p.drawSharing(c, page)
+		if !p.previousViewAt.IsZero() {
+			ui.Row(c).FillWidth().Padding(4, 12).Children(func() { drawPreviousView(c, p.previousViewAt) })
+		}
 		if p.commentLanguageWarning {
 			ui.Text(c, commentLanguageWarning).TextColor(c.Theme().TextMuted).Padding(5, 12).Wrap()
 		}
