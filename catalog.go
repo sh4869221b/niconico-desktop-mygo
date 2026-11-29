@@ -235,6 +235,7 @@ func (r screenRoute) explicitStartTime() (time.Duration, bool) {
 type card struct {
 	link, title, summary, owner, ownerName, thumbnail string
 	tags                                              []string
+	tagsKnown                                         bool
 	details                                           videoDetails
 	external                                          bool
 	sortMetrics                                       map[string]string
@@ -247,6 +248,7 @@ type catalogPage struct {
 	items, links           []card
 	description            []descriptionPart
 	tags                   []string
+	tagsKnown              bool
 	publisher              videoPublisher
 	details                videoDetails
 	emptyNotice            string
@@ -422,7 +424,7 @@ func (c catalog) publicSearch(ctx context.Context, r screenRoute) (catalogPage, 
 			v.details.posted = videoPostedDate(item.StartTime)
 			v.thumbnail = normalizeThumbnailURL(item.ThumbnailURL)
 			v.sortMetrics = searchMetrics(item.StartTime, item.LastCommentTime, item.LikeCounter, item.MylistCounter)
-			v.tags = searchVideoTags(item.Tags)
+			v.tags, v.tagsKnown = searchVideoTags(item.Tags)
 			v.owner = (publisherMetadata{ID: item.ChannelID}).publisher("channel").videos
 			if v.owner == "" {
 				v.owner = (publisherMetadata{ID: item.UserID}).publisher("user").videos
@@ -467,9 +469,12 @@ func (v apiVideo) card() (card, bool) {
 	x.sortMetrics = searchMetrics(v.RegisteredAt, v.LastCommentTime, v.Count.Like, v.Count.Mylist)
 	x.masked = v.RequireSensitiveMasking
 	p := v.Owner.publisher(v.Owner.OwnerType)
-	x.owner, x.ownerName, x.tags = p.videos, p.name, searchVideoTags(v.Tags)
+	x.owner, x.ownerName = p.videos, p.name
+	x.tags, x.tagsKnown = searchVideoTags(v.Tags)
 	if len(x.tags) == 0 {
-		x.tags = searchVideoTags(v.Tag)
+		if tags, known := searchVideoTags(v.Tag); known {
+			x.tags, x.tagsKnown = tags, true
+		}
 	}
 	return x, ok
 }
@@ -676,11 +681,13 @@ func (c catalog) video(ctx context.Context, r screenRoute) (catalogPage, error) 
 	p.details = videoDetails{duration: videoLength(result.Thumb.Length), posted: videoPostedDate(result.Thumb.FirstRetrieve), views: videoCount(result.Thumb.ViewCounter), comments: videoCount(result.Thumb.CommentNum)}
 	for _, group := range result.Thumb.Tags {
 		if group.Domain == "jp" || group.Domain == "" {
+			p.tagsKnown = p.tagsKnown || len(group.Items) == 0
 			for _, name := range group.Items {
 				p.tags = addVideoTag(p.tags, name)
 			}
 		}
 	}
+	p.tagsKnown = p.tagsKnown || len(p.tags) != 0
 	p.summary, p.links, p.description = plainDescription(result.Thumb.Description)
 	if numeric(result.Thumb.UserID, 9) {
 		p.publisher = publisherFor("user", result.Thumb.UserID, result.Thumb.UserNickname)

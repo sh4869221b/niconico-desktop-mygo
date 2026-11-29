@@ -494,7 +494,11 @@ func (b *browser) drawSearchSort(scope *ui.Context, r screenRoute) {
 func (b *browser) drawCatalogIntro(scope *ui.Context, p catalogPage) {
 	if b.navigation[b.index].kind == screenVideo {
 		ui.Text(scope, "タグ").Bold()
-		b.drawVideoTags(scope, p.tags, "タグはありません。")
+		notice := "タグ情報を取得できませんでした。"
+		if p.tagsKnown {
+			notice = "タグはありません。"
+		}
+		b.drawVideoTags(scope, p.tags, notice)
 	}
 	if p.author != "" {
 		ui.Text(scope, p.author).TextColor(scope.Theme().TextMuted).Wrap()
@@ -562,7 +566,11 @@ func (b *browser) drawCatalogItem(scope *ui.Context, kind screenKind, item card,
 				if metric := item.searchMetric(b.navigation[b.index]); metric != "" {
 					ui.Text(scope, metric).TextColor(t.TextMuted).FontSize(12).Wrap()
 				}
-				b.drawVideoTags(scope, item.tags, "タグ情報なし")
+				if item.tagsKnown {
+					b.drawVideoTags(scope, item.tags, "タグはありません。")
+				} else {
+					ui.Text(scope, "タグ未取得（動画タイトルから詳細を確認）").TextColor(t.TextMuted).Wrap()
+				}
 			}
 		})
 		if item.owner != "" && kind != screenSearch && kind != screenUser && ui.Button(scope, "投稿者").Clicked() {
