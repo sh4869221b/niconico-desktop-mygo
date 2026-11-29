@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
+
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 )
 
 func TestAccountSearchAndGuestFallback(t *testing.T) {
@@ -26,7 +28,7 @@ func TestAccountSearchAndGuestFallback(t *testing.T) {
 			if tc.key == "tag" {
 				mode = "tag"
 			}
-			route := routeFor(searchURL(mode, "a/b") + "?sort=v&order=a")
+			route := routeFor(nicourl.Search("a/b", mode == "tag") + "?sort=v&order=a")
 			route.page = 2
 			reads, requests := 0, 0
 			c := newCatalog(func(raw string) (*http.Cookie, error) {

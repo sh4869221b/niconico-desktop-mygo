@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/commenttext"
 )
 
 const watchHost = "www.nicovideo.jp"
@@ -208,7 +210,7 @@ func nativeComments(ctx context.Context, w watchData) ([]timedComment, error) {
 			if c.VposMs < 0 || c.VposMs > 86_400_000 || strings.TrimSpace(c.Body) == "" || len(out) >= 15000 {
 				continue
 			}
-			c.Body = cleanCommentListText(c.Body)
+			c.Body = commenttext.List(c.Body)
 			if c.Body == "" {
 				continue
 			}

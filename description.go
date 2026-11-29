@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 	"golang.org/x/net/html"
 	"golang.org/x/net/idna"
 )
@@ -29,12 +30,12 @@ func descriptionLink(raw string) (card, string) {
 		raw = "https:" + raw
 	case strings.HasPrefix(raw, "/"):
 		raw = strings.TrimSuffix(home, "/") + raw
-	case videoID.MatchString(raw):
-		raw = home + "watch/" + lower
-	case shortPath.MatchString(raw):
-		raw = home + lower
-	case allowedURL(raw) == nil && !strings.Contains(raw, ":"):
-		raw = "https://" + raw
+	default:
+		if link := nicourl.ExpandShortPath(raw); link != "" {
+			raw = link
+		} else if !strings.Contains(raw, ":") {
+			raw = "https://" + raw
+		}
 	}
 	link, kind := canonical(raw)
 	r := routeFor(raw)

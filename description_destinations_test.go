@@ -6,11 +6,12 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 )
 
 func TestDescriptionTagAndSearchDestinations(t *testing.T) {
 	for _, mode := range []string{"tag", "search"} {
-		target := searchURL(mode, "初音ミク+A/B")
+		target := nicourl.Search("初音ミク+A/B", mode == "tag")
 		_, links, _ := plainDescription(`<a href="` + target + `">作品を探す</a>`)
 		if len(links) != 1 || links[0].link != target {
 			t.Fatal("official search destination lost", mode, links)

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 )
 
 func TestVideoDetailsShowPublicIdentification(t *testing.T) {
@@ -27,7 +28,7 @@ func TestVideoDetailsShowPublicIdentification(t *testing.T) {
 }
 
 func TestVideoDetailsOmitMissingListValuesButKeepReportedZero(t *testing.T) {
-	search := routeFor(searchURL("search", "検索する語句"))
+	search := routeFor(nicourl.Search("検索する語句", false))
 	watch := routeFor(home + "watch/sm9")
 	for _, source := range []string{"snapshot", "account"} {
 		t.Run(source, func(t *testing.T) {

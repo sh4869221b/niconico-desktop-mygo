@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 )
 
 func TestSearchSortPreferenceFallback(t *testing.T) {
@@ -49,7 +51,7 @@ func TestOfficialSearchOrdering(t *testing.T) {
 				if order != "" {
 					q.Set("order", order)
 				}
-				r := routeFor(searchURL(mode, "a/b") + "?" + q.Encode())
+				r := routeFor(nicourl.Search("a/b", mode == "tag") + "?" + q.Encode())
 				if r.kind != screenSearch || r.page != 1 || r.key != "a/b" {
 					t.Fatalf("invalid search route: %+v", r)
 				}

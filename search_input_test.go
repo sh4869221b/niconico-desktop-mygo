@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 )
 
 func TestSearchInputFollowsTagsAndHistory(t *testing.T) {
@@ -80,7 +81,7 @@ func TestSearchInputPreservesAnUnsubmittedDraft(t *testing.T) {
 
 func TestSearchInputTracksOfficialSearchRoute(t *testing.T) {
 	b := &browser{}
-	r := routeFor(exactSearchURL("tag", "公式 / タグ") + "?unsupported=1")
+	r := routeFor(nicourl.Search("公式 / タグ", true) + "?unsupported=1")
 	b.showSearchRoute(r)
 	if !r.officialBrowse || !b.searchInput.byTag || b.searchInput.field != "公式 / タグ" {
 		t.Fatalf("unsupported filters did not preserve the displayed search: %+v", b.searchInput)

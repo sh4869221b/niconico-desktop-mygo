@@ -1,6 +1,10 @@
 package main
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
+)
 
 type searchInput struct {
 	field, term, draft string
@@ -32,15 +36,13 @@ func (b *browser) showSearchRoute(r screenRoute) {
 func (b *browser) search(byTag bool) {
 	input := &b.searchInput
 	displayed := input.active && input.field == input.term
-	target := resolve(input.field, byTag)
+	var target string
 	if displayed {
-		mode := "search"
-		if byTag {
-			mode = "tag"
-		}
 		// Search terms from result pages can resemble navigation input or
 		// contain significant spaces. Reuse them as exact terms.
-		target = exactSearchURL(mode, input.term)
+		target = nicourl.Search(input.term, byTag)
+	} else {
+		target = nicourl.Resolve(input.field, byTag)
 	}
 	if target == "" {
 		b.reportStatus("検索語・タグ・動画ID、またはニコニコ公式のHTTPS URLを入力してください。")

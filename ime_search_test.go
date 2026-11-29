@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 )
 
 // Tester models the platform's IME filter. This protects the app's toolbar
@@ -42,7 +43,7 @@ func TestSearchWaitsForIMECommitAndNextEnter(t *testing.T) {
 				t.Fatalf("commit navigated or lost text: %q, %d routes", input.Value, len(b.navigation))
 			}
 			view.Key(0, ui.KeyEnter)
-			want := b.searchDefault.apply(routeFor(resolve("初音ミク", false)))
+			want := b.searchDefault.apply(routeFor(nicourl.Resolve("初音ミク", false)))
 			if b.index != 1 || len(b.navigation) != 2 || b.navigation[1] != want || b.epoch != 1 {
 				t.Fatalf("second Enter did not navigate once to the keyword search: %+v", b.navigation)
 			}
@@ -55,7 +56,7 @@ func TestSearchWaitsForIMECommitAndNextEnter(t *testing.T) {
 			if err := view.Click("タグ検索"); err != nil {
 				t.Fatal(err)
 			}
-			want = b.searchDefault.apply(routeFor(resolve("初音ミク", true)))
+			want = b.searchDefault.apply(routeFor(nicourl.Resolve("初音ミク", true)))
 			if b.navigation[b.index] != want || b.epoch != 2 {
 				t.Fatal("tag button lost the committed text or sort preference")
 			}

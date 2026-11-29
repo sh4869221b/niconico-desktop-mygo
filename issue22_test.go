@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 )
 
 func TestFillPinTitle(t *testing.T) {
@@ -37,7 +38,7 @@ func TestFillPinTitle(t *testing.T) {
 }
 
 func TestTruncatedPinPlaceholderIsVisibleAndCanBeReplaced(t *testing.T) {
-	r := routeFor(searchURL("tag", strings.Repeat("日本語", 20)))
+	r := routeFor(nicourl.Search(strings.Repeat("日本語", 20), true))
 	b := browser{navigation: []screenRoute{r}, closed: true, closeHelpAcknowledged: true, libraryPath: filepath.Join(t.TempDir(), "library.json")}
 	b.pinCurrent()
 	if len(b.data.Pins) != 1 || b.data.Pins[0].Title == b.data.Pins[0].URL || !b.data.Pins[0].hasPlaceholderTitle() {
@@ -110,7 +111,7 @@ func TestOfficialPinTitleCanBeRepairedAfterThePageFinishes(t *testing.T) {
 }
 
 func TestPinTitleRepairKeepsTheSavedSearchPage(t *testing.T) {
-	first := routeFor(searchURL("tag", "作品"))
+	first := routeFor(nicourl.Search("作品", true))
 	second := first.withPage(1)
 	pin, _ := makeEntry(second.target, "")
 	b := &browser{libraryPath: filepath.Join(t.TempDir(), "library.json"), data: library{Pins: []entry{pin}}}

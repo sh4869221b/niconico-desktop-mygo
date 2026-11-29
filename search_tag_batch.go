@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 )
 
 const publicSearchMode = "公開検索"
@@ -79,7 +81,7 @@ func missingSearchTagID(item card) string {
 		return ""
 	}
 	id, ok := strings.CutPrefix(item.link, home+"watch/")
-	if !ok || !videoID.MatchString(id) || !watchSegment.MatchString(id) {
+	if !ok || !nicourl.IsVideoID(id) || !watchSegment.MatchString(id) {
 		return ""
 	}
 	return id

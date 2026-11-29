@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 )
 
 type requestFunc func(*http.Request) (*http.Response, error)
@@ -53,7 +54,7 @@ func TestRouteTargetsAndSavedIdentity(t *testing.T) {
 	watch := home + "watch/sm9"
 	for _, input := range []string{watch, "https://sp.nicovideo.jp/watch/SM9", "https://nico.ms/sm9"} {
 		target := watch + "?from=60&ref=test#player"
-		r := routeFor(resolve(input+"?from=60&ref=test#player", false))
+		r := routeFor(nicourl.Resolve(input+"?from=60&ref=test#player", false))
 		if r.kind != screenVideo || r.link != watch || r.target != target || r.startTime() != time.Minute {
 			t.Errorf("watch route for %q = %+v (start %s)", input, r, r.startTime())
 		}
@@ -70,7 +71,7 @@ func TestRouteTargetsAndSavedIdentity(t *testing.T) {
 	for _, path := range []string{"search/kitty", "tag/kitty"} {
 		base := home + path
 		input := base + "?sort=v&order=a&page=3#results"
-		r := routeFor(resolve(input, false))
+		r := routeFor(nicourl.Resolve(input, false))
 		if r.kind != screenSearch || r.page != 2 || r.target != input || r.link != base+"?order=a&sort=v" {
 			t.Errorf("search route = %+v", r)
 		}
@@ -105,7 +106,7 @@ func TestFilteredSearchRemainsOfficial(t *testing.T) {
 	for _, path := range []string{"search/kitty", "tag/kitty"} {
 		for _, query := range []string{"page=3&l_range=1", "f_range=0", "sort=unknown", "order=other", "page=0", "page=-1", "page=x", "page=4168", "page=1&page=3", "sort=f&order=%zz"} {
 			input := home + path + "?" + query
-			r := routeFor(resolve(input, false))
+			r := routeFor(nicourl.Resolve(input, false))
 			if r.kind != screenOfficial || r.target != input {
 				t.Fatalf("search routed away from %q: %+v", input, r)
 			}

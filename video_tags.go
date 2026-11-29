@@ -7,10 +7,11 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 )
 
 func addVideoTag(tags []string, name string) []string {
-	if len(tags) < 24 && exactSearchURL("tag", name) != "" && !slices.Contains(tags, name) {
+	if len(tags) < 24 && nicourl.Search(name, true) != "" && !slices.Contains(tags, name) {
 		return append(tags, name)
 	}
 	return tags
@@ -85,7 +86,7 @@ func (b *browser) drawVideoTags(c *ui.Context, tags []string, notice string) {
 	ui.Row(c).FillWidth().Wrap().Gap(5).Children(func() {
 		for _, tag := range tags {
 			if metadataButton(c.Key(tag), tag, "タグ検索 "+tag, 240).Clicked() {
-				b.browseInMain(exactSearchURL("tag", tag))
+				b.browseInMain(nicourl.Search(tag, true))
 			}
 		}
 	})

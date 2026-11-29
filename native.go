@@ -13,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 )
 
 func readSessionCookie(list func(mygo.CookieFilter) ([]mygo.Cookie, error), target string, now time.Time) (*http.Cookie, error) {
@@ -39,7 +40,7 @@ func readSessionCookie(list func(mygo.CookieFilter) ([]mygo.Cookie, error), targ
 }
 
 func (b *browser) navigate(link string) {
-	if allowedURL(link) == nil {
+	if nicourl.ParseNavigation(link) == nil {
 		return
 	}
 	b.libraryExpanded = false
@@ -202,7 +203,7 @@ func (b *browser) playOfficialLink(view *mygo.WebView, raw string, alreadyNaviga
 			// A within-document or history navigation can bypass OnWillNavigate.
 			// Destroy the view before starting playback so the main window cannot keep playing.
 			target := b.source
-			if allowedURL(target) == nil {
+			if nicourl.ParseNavigation(target) == nil {
 				target = b.officialTarget
 			}
 			b.web = nil
@@ -217,7 +218,7 @@ func (b *browser) playOfficialLink(view *mygo.WebView, raw string, alreadyNaviga
 func (b *browser) openOfficial(target string) {
 	b.libraryExpanded = false
 	b.loginHelp = false
-	if allowedURL(target) == nil || b.closed {
+	if nicourl.ParseNavigation(target) == nil || b.closed {
 		return
 	}
 	if routeFor(target).kind == screenVideo {

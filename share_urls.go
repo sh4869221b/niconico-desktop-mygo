@@ -12,9 +12,7 @@ func ordinaryShareURL(raw string) (string, string) {
 	case "動画":
 		return canonicalURL, "動画URLをコピー"
 	case "キーワード検索", "タグ検索":
-		if allowedURL(raw) != nil {
-			return raw, "現在の検索条件をコピー"
-		}
+		return raw, "現在の検索条件をコピー"
 	}
 	if route := routeFor(raw); route.kind == screenList || route.kind == screenUser || route.kind == screenUserSeries || route.kind == screenSeries {
 		return canonicalURL, "ページURLをコピー"

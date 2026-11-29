@@ -5,11 +5,13 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/commenttext"
 )
 
 func TestCommentListPreservesLongTextSeparatelyFromOverlay(t *testing.T) {
 	for _, body := range []string{strings.Repeat("文", 240) + "終端", strings.Repeat("行\n", 13) + "終端"} {
-		list := cleanCommentListText(body)
+		list := commenttext.List(body)
 		if !strings.HasSuffix(list, "終端") {
 			t.Fatalf("list lost tail: %q", list)
 		}
@@ -17,12 +19,6 @@ func TestCommentListPreservesLongTextSeparatelyFromOverlay(t *testing.T) {
 		if len(cues) != 1 || strings.Contains(cues[0].body, "終端") {
 			t.Fatal("overlay no longer uses its bounded text")
 		}
-	}
-	if got := cleanCommentListText(strings.Repeat("字", 5000)); len([]rune(got)) != 4097 || !strings.HasSuffix(got, "…") {
-		t.Fatal("list truncation was silent or unbounded")
-	}
-	if got := cleanCommentListText("a\r\nb\x00\t終端"); got != "a\nb　終端" {
-		t.Fatalf("unsafe or broken list text: %q", got)
 	}
 }
 
