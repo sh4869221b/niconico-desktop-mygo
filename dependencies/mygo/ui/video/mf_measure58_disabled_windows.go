@@ -12,6 +12,10 @@ func (*mfEngine) traceMeasure58Seek(time.Duration, measure58Stamp, uintptr) {}
 
 func skipMeasure58PausedStep() bool { return false }
 
+func skipMeasure58PausedSeekWake() bool { return false }
+
+func (*mfEngine) traceMeasure58PausedSeekPoll() {}
+
 func traceMeasure58Playback(uint64, string, measure58Stamp, uintptr) {}
 
 type measure58Stamp struct{}

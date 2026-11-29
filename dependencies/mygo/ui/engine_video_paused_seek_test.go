@@ -63,3 +63,48 @@ func TestPausedVideoPollsLatePictureOnKeyboardOrNeutralRedraw(t *testing.T) {
 		stream.Close()
 	}
 }
+
+type scheduledSeekPicture struct {
+	silentSeekPicture
+	next bool
+}
+
+func (e *scheduledSeekPicture) SeekPaused(at time.Duration) {
+	e.Seek(at)
+	e.next = true
+}
+
+func (e *scheduledSeekPicture) PausedSeekFrameDelay(time.Time) time.Duration {
+	if e.next {
+		return time.Second
+	}
+	return 0
+}
+
+func (e *scheduledSeekPicture) Frame(now time.Time) (media.Picture, bool, bool) {
+	picture, changed, ok := e.silentSeekPicture.Frame(now)
+	if changed {
+		e.next = false
+	}
+	return picture, changed, ok
+}
+
+func TestPausedVideoRequestsAcceptedSeekPictureWithoutInput(t *testing.T) {
+	e := &scheduledSeekPicture{silentSeekPicture: silentSeekPicture{ready: true}}
+	stream := NewEngineVideoPlayer(e)
+	defer stream.Close()
+	stream.Pause()
+	window := NewTester(func(c *Context) { Video(c, stream).Fill() }, 100, 100)
+	stream.Seek(566 * time.Second)
+	window.Frame() // Seek's initial redraw did not have a new picture.
+	e.ready = true // Backend becomes ready silently and has no land event.
+	window.Advance(time.Second)
+	if e.transfers != 2 || e.seeks != 1 || e.plays != 0 || !stream.Paused() {
+		t.Fatalf("failed to present the current paused seek: %+v", e)
+	}
+	polls := e.polls
+	window.Advance(30 * time.Second)
+	if e.polls != polls {
+		t.Fatal("continued building views after target transfer")
+	}
+}

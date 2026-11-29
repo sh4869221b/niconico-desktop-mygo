@@ -253,12 +253,13 @@ type mfEngine struct {
 
 	// ring are the shared textures the engine converts pictures into:
 	// shown the one Frame last returned, -1 for none.
-	ring      [ringSize]sharedFrame
-	shown     int
-	w, h      int
-	start     *mfStart
-	userMuted bool
-	measure58 measure58SeekState
+	ring       [ringSize]sharedFrame
+	shown      int
+	w, h       int
+	start      *mfStart
+	userMuted  bool
+	measure58  measure58SeekState
+	pausedSeek pausedSeekFrame // UI thread only
 
 	mu         sync.Mutex
 	wake       func()
@@ -445,6 +446,7 @@ func (e *mfEngine) event(event uint32, param1 uintptr, param2 uint32) {
 		e.recordMeasure58StepCompleted()
 	case eventLoadedMetadata, eventLoadedData, eventDurationChange, eventFirstFrameReady:
 	default:
+		e.recordMeasure58WakeEvent(event, false)
 		e.mu.Unlock()
 		return
 	}
@@ -476,9 +478,12 @@ const (
 	stepSuppressed
 )
 
-func (e *mfEngine) Frame(time.Time) (media.Picture, bool, bool) {
+func (e *mfEngine) Frame(now time.Time) (media.Picture, bool, bool) {
 	if e.start != nil {
 		return e.startFrame()
+	}
+	if e.pausedSeek.polled(now) {
+		e.traceMeasure58PausedSeekPoll()
 	}
 	changed := false
 	var pts int64
@@ -521,6 +526,9 @@ func (e *mfEngine) Frame(time.Time) (media.Picture, bool, bool) {
 	}
 	if fresh {
 		changed = e.captureFrame()
+		if changed {
+			e.pausedSeek.transferred(pts)
+		}
 	}
 	e.traceMeasure58Frame(tick, pts, changed, decision, stepStamp, step)
 	return e.picture(changed)
@@ -719,6 +727,7 @@ func (e *mfEngine) ConfirmedPosition() (time.Duration, bool) {
 }
 
 func (e *mfEngine) Play() {
+	e.pausedSeek.cancel()
 	e.mu.Lock()
 	if e.state == media.Ended {
 		e.state = media.Ready
@@ -734,6 +743,19 @@ func (e *mfEngine) Pause() {
 }
 
 func (e *mfEngine) Seek(d time.Duration) {
+	e.seek(d, false)
+}
+
+func (e *mfEngine) SeekPaused(d time.Duration) {
+	e.seek(d, !skipMeasure58PausedSeekWake())
+}
+
+func (e *mfEngine) PausedSeekFrameDelay(now time.Time) time.Duration {
+	return e.pausedSeek.delay(now)
+}
+
+func (e *mfEngine) seek(d time.Duration, paused bool) {
+	e.pausedSeek.cancel()
 	e.mu.Lock()
 	if e.state == media.Ended {
 		e.state = media.Ready
@@ -741,7 +763,11 @@ func (e *mfEngine) Seek(d time.Duration) {
 	e.seekTo, e.seekSince, e.landed = d, time.Now(), false
 	e.mu.Unlock()
 	started := e.beginMeasure58Seek()
-	e.traceMeasure58Seek(d, started, callSetDouble(e.engine, engineSetCurrentTime, d.Seconds()))
+	result := callSetDouble(e.engine, engineSetCurrentTime, d.Seconds())
+	if paused && result == 0 { // S_OK acknowledges the request, not the picture.
+		e.pausedSeek.accepted(d, time.Now())
+	}
+	e.traceMeasure58Seek(d, started, result)
 }
 
 func (e *mfEngine) SetLoop(loop bool) {
@@ -779,6 +805,7 @@ func (e *mfEngine) Close() error {
 		return nil
 	}
 	e.closed = true
+	e.pausedSeek.cancel()
 	e.wake = nil
 	e.mu.Unlock()
 	if e.engine != 0 {

@@ -18,11 +18,18 @@ func (e *mfEngine) traceMeasure58Seek(target time.Duration, started measure58Sta
 		returned := stampMeasure58Event()
 		measure58Trace(map[string]any{"event": "mf-seek", "target_ns": target.Nanoseconds(), "hresult": uint32(result),
 			"engine_id": e.id, "issued_seek": e.measure58.issued, "trace_sequence": started.sequence, "utc_ns": started.utcNS,
+			"paused_wake_armed":       !e.pausedSeek.until.IsZero(),
 			"returned_trace_sequence": returned.sequence, "returned_utc_ns": returned.utcNS})
 	}
 }
 
 func (e *mfEngine) recordMeasure58StepCompleted() { enqueueMeasure58Completion(e.id) }
+
+func (e *mfEngine) traceMeasure58PausedSeekPoll() {
+	if measure58Trace != nil {
+		measure58Trace(map[string]any{"event": "mf-paused-seek-poll", "engine_id": e.id, "issued_seek": e.measure58.issued})
+	}
+}
 
 func (e *mfEngine) recordMeasure58WakeEvent(event uint32, hasWake bool) {
 	var notice string
@@ -35,6 +42,14 @@ func (e *mfEngine) recordMeasure58WakeEvent(event uint32, hasWake bool) {
 		notice = "loaded-data"
 	case eventFirstFrameReady:
 		notice = "first-frame-ready"
+	case 1006: // MF_MEDIA_ENGINE_EVENT_BUFFERINGENDED
+		notice = "buffering-ended"
+	case 15: // MF_MEDIA_ENGINE_EVENT_CANPLAYTHROUGH
+		notice = "can-play-through"
+	case eventPlaying:
+		notice = "playing"
+	case eventWaiting:
+		notice = "waiting"
 	default:
 		return
 	}

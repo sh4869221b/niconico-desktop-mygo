@@ -73,8 +73,12 @@ func TestMeasure58(t *testing.T) {
 		if pointerMode != "drag" || periodicPoll || os.Getenv("MYGO_HLS_SUPPRESS_PAUSED_STEP") == "1" {
 			t.Fatal("a wake trial needs pointer drag, periodic polling disabled, and ordinary FrameStep")
 		}
+	case "resume":
+		if pointerMode != "" || followup != "" || periodicPoll {
+			t.Fatal("a resume trial needs pointer and follow-up unset and periodic polling disabled")
+		}
 	default:
-		t.Fatal("MYGO_HLS_WAKE must be unset, f9, redraw, idle, or retry")
+		t.Fatal("MYGO_HLS_WAKE must be unset, f9, redraw, idle, retry, or resume")
 	}
 	f, err := os.OpenFile(os.Getenv("MYGO_HLS_TRACE"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
@@ -90,6 +94,7 @@ func TestMeasure58(t *testing.T) {
 	var openErr error
 	mygo.App.WhenReady(func() {
 		video.SetMeasure58SuppressPausedStep(suppressPausedStep)
+		video.SetMeasure58DisablePausedSeekWake(wakeMode == "f9" || wakeMode == "redraw" || wakeMode == "idle")
 		s, err := video.OpenURL(u.String())
 		if err != nil {
 			openErr = err
@@ -110,18 +115,13 @@ func TestMeasure58(t *testing.T) {
 		var pendingFollowup string
 		const firstTarget, nextTarget = 566 * time.Second, 530 * time.Second
 		const windowTitle = "Issue 58 / local HLS"
-		markWake := func(event string, request *pausedSeekWake58) {
-			fields := map[string]any{
+		mark := func(event string) {
+			_ = seek58Log.Encode(map[string]any{
 				"event": event, "utc_ns": time.Now().UnixNano(), "trial": trial,
 				"paused": s.Paused(), "ready": s.Ready() && !s.Preparing(),
-			}
-			if request != nil {
-				fields["engine_id"], fields["issued_seek"] = request.engine, request.issued
-			}
-			_ = seek58Log.Encode(fields)
+			})
 		}
-		mark := func(event string) { markWake(event, nil) }
-		wake := wakeMeasurement58{mode: wakeMode, stream: s, mark: markWake}
+		wake := wakeMeasurement58{mode: wakeMode, stream: s, mark: mark}
 		onPointer := func(event *seekPointerEvent58, at time.Time, reason string) {
 			fields := map[string]any{"utc_ns": at.UnixNano(), "trial": trial, "paused": s.Paused()}
 			if event == nil {
@@ -151,7 +151,6 @@ func TestMeasure58(t *testing.T) {
 						event["utc_ns"] = time.Now().UnixNano()
 					}
 					_ = seek58Log.Encode(event)
-					wake.observe(event)
 					if scripted && pendingFollowup != "" && event["event"] == "mf-frame" && event["step_hresult"] == uint32(0) {
 						stepAccepted = true
 					}
@@ -159,8 +158,9 @@ func TestMeasure58(t *testing.T) {
 				p.win.SetTitle(fmt.Sprintf("%s / trial %d recording / F9 end", windowTitle, trial))
 			}
 			f9 := c.Shortcut(0, ui.KeyF9) && !c.ShortcutRepeated() && inTrial && !pointerActive
-			ending := f9 && (wakeMode == "" || wakeMode == "f9")
+			ending := f9 && (wakeMode == "" || wakeMode == "f9" || wakeMode == "resume")
 			startInput := c.Shortcut(0, ui.KeyF7) && !c.ShortcutRepeated() && inTrial && !ending && !scripted &&
+				wakeMode != "resume" &&
 				(s.Paused() || pointerMode == "drag" || pointerMode == "click" && followup == "") &&
 				(wakeMode == "" || s.Paused()) &&
 				s.Ready() && !s.Preparing() && s.Duration() > firstTarget

@@ -19,6 +19,13 @@ var measure58SuppressPausedStep bool
 
 func skipMeasure58PausedStep() bool { return measure58SuppressPausedStep }
 
+// SetMeasure58DisablePausedSeekWake keeps control runs on ordinary redraws.
+func SetMeasure58DisablePausedSeekWake(disable bool) { measure58DisablePausedSeekWake = disable }
+
+var measure58DisablePausedSeekWake bool
+
+func skipMeasure58PausedSeekWake() bool { return measure58DisablePausedSeekWake }
+
 var measure58Steps struct {
 	sync.Mutex
 	active   bool

@@ -255,7 +255,7 @@ def pointer_observations(events, seeks, samples, requests):
 
 
 def wake_observations(mode, events, requests):
-    if not mode:
+    if not mode or mode == "resume":
         return None
     release = next((r["utc_ns"] for r in events if r["event"] == "pointer" and r["kind"] == "up"), None)
     if release is None:
@@ -277,6 +277,7 @@ def wake_observations(mode, events, requests):
     gets = [r for r in requests if release <= r["utc_ns"] <= limit]
     return dict(
         mode=mode, state="seek_observed" if seek else "no_native_seek_after_release",
+        paused_wake_armed=seek.get("paused_wake_armed") if seek else None,
         view_begins_ms=[since_release(r) for r in after if r["event"] == "wake-view-start"],
         target_polls=len(frames), last_poll_before_control_ms=since_release(next((r for r in reversed(frames)
             if control and r["utc_ns"] < control["utc_ns"]), None)),
@@ -285,10 +286,39 @@ def wake_observations(mode, events, requests):
         transfer_during_f9_view=bool(end_f9 and control and transferred and control["utc_ns"] <= transferred["utc_ns"] <= end_f9["utc_ns"]),
         unexpected_f9=mode != "f9" and end_f9 is not None,
         retry_requests=[dict(at_ms=since_release(r), engine_id=r["engine_id"], issued_seek=r["issued_seek"])
-                        for r in after if r["event"] == "wake-retry-request"],
+                        for r in after if r["event"] in ("wake-retry-request", "mf-paused-seek-poll")],
         notices=[dict(at_ms=since_release(r), notice=r["notice"], has_wake=r["has_wake"])
                  for r in after if r["event"] == "mf-notice"],
         segment_gets_after_release_24s=len(gets), duplicate_url_range_after_release_24s=len(gets)-len({(r["path"], r["range"]) for r in gets}),
+    )
+
+
+def resume_observations(events, samples):
+    pause = next((r for r in events if r["event"] == "mf-playback-command" and r["command"] == "pause"), None)
+    if pause is None:
+        return dict(state="no_native_pause")
+    play = next((r for r in events if r["event"] == "mf-playback-command" and r["command"] == "play"
+                 and r["engine_id"] == pause["engine_id"] and r["utc_ns"] >= pause["returned_utc_ns"]), None)
+    if play is None:
+        return dict(state="no_native_play", pause_hresult=pause["hresult"])
+    returned = play["returned_utc_ns"]
+    before = next((r.get("confirmed_position_ns") for r in reversed(samples)
+                   if pause["returned_utc_ns"] <= r["utc_ns"] < play["utc_ns"] and r.get("paused")), None)
+    clocks = [r for r in samples if r["utc_ns"] >= returned and r.get("confirmed_position_ns") is not None
+              and r.get("playing") and not r.get("buffering")]
+    frames = [r for r in events if r["event"] == "mf-frame" and r["engine_id"] == play["engine_id"]
+              and r["utc_ns"] >= returned and r.get("transferred")]
+    first_clock = before if before is not None else clocks[0]["confirmed_position_ns"] if clocks else None
+    first_pts = frames[0]["pts_100ns"] if frames else None
+    clock = next((r for r in clocks if r["confirmed_position_ns"] - first_clock >= 250_000_000), None)
+    video = next((r for r in frames if r["pts_100ns"] - first_pts >= 2_500_000), None)
+    return dict(
+        state="play_returned", pause_hresult=pause["hresult"], play_hresult=play["hresult"],
+        paused_position_ns=before, last_confirmed_position_ns=clocks[-1]["confirmed_position_ns"] if clocks else None,
+        transferred_frames=len(frames), last_transferred_pts_100ns=frames[-1]["pts_100ns"] if frames else None,
+        play_to_250ms_clock_progress_ms=ms(clock["utc_ns"] - returned) if clock else None,
+        play_to_250ms_video_progress_ms=ms(video["utc_ns"] - returned) if video else None,
+        notices=[r["notice"] for r in events if r["event"] == "mf-notice" and r["utc_ns"] >= play["utc_ns"]],
     )
 
 
@@ -343,6 +373,7 @@ def summarize(player, http, segments=()):
             "fixed_followup_order": fixed_followup_order(events),
             "pointer_observations": pointer_observations(events, seeks, samples, requests),
             "wake_observations": wake_observations(wake_mode, events, segment_gets),
+            "resume_observations": resume_observations(events, samples) if wake_mode == "resume" else None,
             "accepted_frame_step_calls": sum(r["event"] == "mf-frame" and r.get("step_hresult") == 0 for r in events),
             "frame_step_completion_events": sum(r["event"] == "mf-step-completed" for r in events),
             "failures": sorted({row["failure"] for row in samples if row.get("failure")}),

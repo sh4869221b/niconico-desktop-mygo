@@ -1,9 +1,26 @@
 import unittest
 
-from summarize import segment_ends, summarize
+from summarize import resume_observations, segment_ends, summarize
 
 
 class TrialSummary(unittest.TestCase):
+    def test_resume_requires_clock_and_changing_frames_beyond_play_return(self):
+        unit = 1_000_000
+        pause = dict(event="mf-playback-command", command="pause", hresult=0, engine_id=1, utc_ns=unit, returned_utc_ns=2*unit)
+        play = dict(pause, command="play", utc_ns=4*unit, returned_utc_ns=5*unit)
+        frozen = dict(event="sample", utc_ns=3*unit, confirmed_position_ns=100*unit, paused=True)
+        no_progress = dict(frozen, utc_ns=7*unit, paused=False, playing=True)
+        old_frame = dict(event="mf-frame", engine_id=1, transferred=True, pts_100ns=unit, utc_ns=6*unit)
+        result = resume_observations([pause, play, old_frame], [frozen, no_progress])
+        self.assertEqual(result["play_hresult"], 0)
+        self.assertIsNone(result["play_to_250ms_clock_progress_ms"])
+        self.assertIsNone(result["play_to_250ms_video_progress_ms"])
+        advanced = dict(no_progress, confirmed_position_ns=400*unit, utc_ns=350*unit)
+        new_frame = dict(old_frame, pts_100ns=4*unit, utc_ns=360*unit)
+        result = resume_observations([pause, play, old_frame, new_frame], [frozen, no_progress, advanced])
+        self.assertEqual(result["play_to_250ms_clock_progress_ms"], 345)
+        self.assertEqual(result["play_to_250ms_video_progress_ms"], 355)
+
     def test_wake_control_separates_f9_frame_neutral_request_and_no_poll(self):
         second = 1_000_000_000
         target = 566 * second

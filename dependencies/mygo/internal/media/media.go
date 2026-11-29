@@ -53,6 +53,14 @@ type Engine interface {
 	Close() error
 }
 
+// PausedSeeker asks the view to check for the picture of an accepted paused
+// seek when the backend may not notify it again. The delay is zero when done.
+// Ordinary backend notifications still wake the view independently.
+type PausedSeeker interface {
+	SeekPaused(time.Duration)
+	PausedSeekFrameDelay(now time.Time) time.Duration
+}
+
 // StartPreparer is implemented by engines that can prepare an exact initial
 // position without audible playback. Frame returns no picture until that
 // position is ready, then holds it until PresentStart.
