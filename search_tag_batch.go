@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"slices"
 	"strconv"
@@ -12,6 +13,66 @@ import (
 
 const publicSearchMode = "公開検索"
 const snapshotTagTimeout = 2 * time.Second
+
+var errSearchTagDeparture = errors.New("left search page")
+
+type searchTagOutcome uint8
+
+const (
+	searchTagsUnchanged searchTagOutcome = iota
+	searchTagsUpdated
+	searchTagsInterrupted
+)
+
+type searchTagLookup struct {
+	cancel      context.CancelCauseFunc
+	resumed     bool
+	interrupted bool
+}
+
+func (b *browser) cancelSearchTagLookup(cause error) {
+	if job := b.activeSearchTagLookup; job != nil {
+		b.activeSearchTagLookup = nil
+		job.cancel(cause)
+	}
+}
+
+func (b *browser) resumeSearchTagLookup(visit *catalogVisit) {
+	if job := visit.searchTags; !b.closed && job != nil && job.interrupted && !job.resumed {
+		b.startSearchTagLookup(visit, true)
+	}
+}
+
+func (b *browser) startSearchTagLookup(visit *catalogVisit, resumed bool) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	job := &searchTagLookup{cancel: cancel, resumed: resumed}
+	epoch, page := b.epoch, visit.page
+	visit.searchTags, b.activeSearchTagLookup = job, job
+	go func() {
+		defer cancel(nil)
+		result, outcome := b.catalog.enrichPublicSearchTags(ctx, page)
+		b.onCatalogMain(func() {
+			if b.activeSearchTagLookup == job {
+				b.activeSearchTagLookup = nil
+			}
+			if visit.searchTags != job {
+				return
+			}
+			visit.searchTags = nil
+			if outcome == searchTagsUpdated && b.applySearchTagUpdate(epoch, result) {
+				b.win.Invalidate()
+			}
+			if outcome == searchTagsInterrupted && !job.resumed {
+				job.interrupted, visit.searchTags = true, job
+				// Back may have restored the cached rows while cancellation was
+				// still in flight. Wait for the first lookup to exit before retrying.
+				if !b.closed && !b.official && !b.busy && b.index >= 0 && b.nativeVisit() == visit {
+					b.resumeSearchTagLookup(visit)
+				}
+			}
+		})
+	}()
+}
 
 func missingSearchTagID(item card) string {
 	if item.tagsKnown || item.masked {
@@ -27,9 +88,12 @@ func missingSearchTagID(item card) string {
 // enrichPublicSearchTags looks up only the missing tags for a successful guest
 // search. Snapshot's q= and OR filters match the supplied public content IDs;
 // they do not repeat the user's search. Keep the live page's order and metadata.
-func (c catalog) enrichPublicSearchTags(ctx context.Context, page catalogPage) (catalogPage, bool) {
+func (c catalog) enrichPublicSearchTags(ctx context.Context, page catalogPage) (catalogPage, searchTagOutcome) {
 	if page.searchMode != publicSearchMode || ctx.Err() != nil {
-		return page, false
+		if context.Cause(ctx) == errSearchTagDeparture {
+			return page, searchTagsInterrupted
+		}
+		return page, searchTagsUnchanged
 	}
 	params := url.Values{
 		"q": {""}, "fields": {"contentId,tags"}, "_sort": {"-startTime"},
@@ -46,7 +110,7 @@ func (c catalog) enrichPublicSearchTags(ctx context.Context, page catalogPage) (
 		}
 	}
 	if len(requested) == 0 {
-		return page, false
+		return page, searchTagsUnchanged
 	}
 	params.Set("_limit", strconv.Itoa(len(requested)))
 
@@ -54,7 +118,10 @@ func (c catalog) enrichPublicSearchTags(ctx context.Context, page catalogPage) (
 	defer cancel()
 	data, err := c.request(ctx, snapshotHost, snapshotSearchPath, params, false)
 	if err != nil {
-		return page, false
+		if errors.Is(err, context.Canceled) && context.Cause(ctx) == errSearchTagDeparture {
+			return page, searchTagsInterrupted
+		}
+		return page, searchTagsUnchanged
 	}
 	result, err := decodeJSON[struct {
 		Meta struct {
@@ -67,8 +134,8 @@ func (c catalog) enrichPublicSearchTags(ctx context.Context, page catalogPage) (
 		}
 	}](data)
 	if err != nil || result.Meta.Status != 200 || len(result.Data) > len(requested) ||
-		result.Meta.TotalCount != nil && *result.Meta.TotalCount > len(requested) || ctx.Err() != nil {
-		return page, false
+		result.Meta.TotalCount != nil && *result.Meta.TotalCount > len(requested) {
+		return page, searchTagsUnchanged
 	}
 
 	tagsByID := make(map[string][]string)
@@ -95,20 +162,14 @@ func (c catalog) enrichPublicSearchTags(ctx context.Context, page catalogPage) (
 		}
 	}
 	if updatedItems == nil {
-		return page, false
+		return page, searchTagsUnchanged
+	}
+	if ctx.Err() != nil {
+		if context.Cause(ctx) == errSearchTagDeparture {
+			return page, searchTagsInterrupted
+		}
+		return page, searchTagsUnchanged
 	}
 	page.items, page.hasSnapshotTags = updatedItems, true
-	return page, true
-}
-
-// Publish the search page before starting the optional lookup so that a slow
-// Snapshot response does not delay the results or pagination controls.
-func (c catalog) loadNativePage(ctx context.Context, route screenRoute, publish func(catalogPage, error), publishTags func(catalogPage)) {
-	page, err := c.load(ctx, route)
-	publish(page, err)
-	if err == nil && route.kind == screenSearch {
-		if updated, ok := c.enrichPublicSearchTags(ctx, page); ok {
-			publishTags(updated)
-		}
-	}
+	return page, searchTagsUpdated
 }

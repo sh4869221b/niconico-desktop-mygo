@@ -67,6 +67,7 @@ func (b *browser) openNative(r screenRoute, add bool) {
 		b.closeOfficial()
 	}
 	if add && (b.index == -1 || b.navigation[b.index] != r) {
+		b.cancelSearchTagLookup(errSearchTagDeparture)
 		if b.index >= 0 {
 			b.nativeVisit()
 		}
@@ -87,6 +88,7 @@ func (b *browser) openNative(r screenRoute, add bool) {
 func (b *browser) moveNative(delta int) {
 	next := b.index + delta
 	if next >= 0 && next < len(b.navigation) {
+		b.cancelSearchTagLookup(errSearchTagDeparture)
 		b.libraryExpanded = false
 		b.index = next
 		b.showSearchRoute(b.navigation[next])
@@ -98,6 +100,7 @@ func (b *browser) moveNative(delta int) {
 			if b.win != nil {
 				b.win.Invalidate()
 			}
+			b.resumeSearchTagLookup(visit)
 			return
 		}
 		b.refreshNative()
@@ -115,6 +118,7 @@ func (b *browser) pageNative(delta int) {
 }
 
 func (b *browser) cancelLoad() {
+	b.cancelSearchTagLookup(context.Canceled)
 	if b.cancel != nil {
 		b.cancel()
 		b.cancel = nil
@@ -141,30 +145,35 @@ func (b *browser) refreshNative() {
 	b.cancel = cancel
 	go func() {
 		defer cancel()
-		b.catalog.loadNativePage(ctx, r, func(p catalogPage, err error) {
-			if r.kind == screenVideo {
-				p.details = p.details.withFallback(fallback)
+		p, err := b.catalog.load(ctx, r)
+		if r.kind == screenVideo {
+			p.details = p.details.withFallback(fallback)
+		}
+		b.onCatalogMain(func() {
+			if b.closed || b.official || b.epoch != epoch {
+				return
 			}
-			mygo.RunOnMain(func() {
-				if b.closed || b.official || b.epoch != epoch {
-					return
-				}
-				b.applyCatalogContext(r, &p)
-				b.presentNativeResult(p, err)
-				if err == nil {
-					b.updatePinTitle(r.target, b.currentTitle())
-				}
-				b.win.Invalidate()
-			})
-		}, func(p catalogPage) {
-			mygo.RunOnMain(func() {
-				if b.applySearchTagUpdate(epoch, p) {
-					b.win.Invalidate()
-				}
-			})
+			b.applyCatalogContext(r, &p)
+			b.presentNativeResult(p, err)
+			if err == nil {
+				b.updatePinTitle(r.target, b.currentTitle())
+			}
+			b.win.Invalidate()
+			if err == nil && r.kind == screenSearch && p.searchMode == publicSearchMode &&
+				slices.ContainsFunc(p.items, func(item card) bool { return missingSearchTagID(item) != "" }) {
+				b.startSearchTagLookup(b.nativeVisit(), false)
+			}
 		})
 	}()
 	b.win.Invalidate()
+}
+
+func (b *browser) onCatalogMain(fn func()) {
+	if b.dispatchCatalog != nil {
+		b.dispatchCatalog(fn)
+		return
+	}
+	mygo.RunOnMain(fn)
 }
 
 func (b *browser) applySearchTagUpdate(epoch uint64, page catalogPage) bool {

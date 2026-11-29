@@ -22,7 +22,7 @@ func TestPublicSearchFillsMissingTagsWithoutReplacingThePage(t *testing.T) {
 			}
 			route := b.navigation[b.index].withPage(1)
 			c := newCatalog(func(string) (*http.Cookie, error) { return nil, errSignIn })
-			calls, initialUpdates, tagUpdates := 0, 0, 0
+			calls := 0
 			c.http.Transport = requestFunc(func(req *http.Request) (*http.Response, error) {
 				calls++
 				q := req.URL.Query()
@@ -45,7 +45,7 @@ func TestPublicSearchFillsMissingTagsWithoutReplacingThePage(t *testing.T) {
 						{"id":"sm14","title":"索引では空"},
 						{"id":"sm15","title":"最後"}]}}`), nil
 				case snapshotHost:
-					if initialUpdates != 1 || req.URL.Path != snapshotSearchPath || req.Header.Get("Cookie") != "" ||
+					if !b.nativeVisit().hasPage || req.URL.Path != snapshotSearchPath || req.Header.Get("Cookie") != "" ||
 						req.Header.Get("X-Frontend-Id") != "" || !q.Has("q") || q.Get("q") != "" ||
 						q.Has("targets") || q.Get("fields") != "contentId,tags" || q.Get("_limit") != "4" ||
 						q.Get("filters[contentId][0]") != "sm9" || q.Get("filters[contentId][1]") != "sm13" ||
@@ -64,25 +64,20 @@ func TestPublicSearchFillsMissingTagsWithoutReplacingThePage(t *testing.T) {
 				}
 			})
 
-			var original catalogPage
-			epoch := b.epoch
-			c.loadNativePage(t.Context(), route, func(page catalogPage, err error) {
-				if err != nil {
-					t.Fatal(err)
-				}
-				initialUpdates++
-				original = page
-				b.presentNativeResult(page, nil)
-			}, func(page catalogPage) {
-				tagUpdates++
-				b.closed = false
-				defer func() { b.closed = true }()
-				if !b.applySearchTagUpdate(epoch, page) {
-					t.Fatal("tag update was discarded")
-				}
-			})
+			original, err := c.load(t.Context(), route)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b.presentNativeResult(original, nil)
+			page, outcome := c.enrichPublicSearchTags(t.Context(), original)
+			b.closed = false
+			applied := outcome == searchTagsUpdated && b.applySearchTagUpdate(b.epoch, page)
+			b.closed = true
+			if !applied {
+				t.Fatal("tag update was discarded")
+			}
 			r := b.result
-			if calls != 2 || initialUpdates != 1 || tagUpdates != 1 || r.searchMode != publicSearchMode ||
+			if calls != 2 || r.searchMode != publicSearchMode ||
 				!r.more || !r.hasSnapshotTags || r.total != original.total || r.rawCount != original.rawCount {
 				t.Fatalf("page metadata changed or unexpected request count: %+v, %d", r, calls)
 			}
@@ -133,19 +128,19 @@ func TestSearchTagBatchBoundAndFailure(t *testing.T) {
 		}
 		return testResponse(429, ""), nil
 	})
-	if got, changed := c.enrichPublicSearchTags(ctx, page); changed || calls != 1 || !reflect.DeepEqual(got, page) {
+	if got, changed := c.enrichPublicSearchTags(ctx, page); changed != searchTagsUnchanged || calls != 1 || !reflect.DeepEqual(got, page) {
 		t.Fatal("failed batch changed the page or made extra requests")
 	}
 	for _, mode := range []string{"ログイン検索", "スナップショット検索"} {
 		p := page
 		p.searchMode = mode
-		if _, changed := c.enrichPublicSearchTags(ctx, p); changed || calls != 1 {
+		if _, changed := c.enrichPublicSearchTags(ctx, p); changed != searchTagsUnchanged || calls != 1 {
 			t.Fatalf("%s unexpectedly requested tags", mode)
 		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, changed := c.enrichPublicSearchTags(ctx, page); changed || calls != 1 {
+	if _, changed := c.enrichPublicSearchTags(ctx, page); changed != searchTagsUnchanged || calls != 1 {
 		t.Fatal("canceled page made another request")
 	}
 }
@@ -164,7 +159,7 @@ func TestSearchTagBatchCancelsAndIgnoresOldPage(t *testing.T) {
 		<-req.Context().Done()
 		return testResponse(200, `{"meta":{"status":200},"data":[{"contentId":"sm9","tags":"陰陽師"}]}`), nil
 	})
-	if _, changed := c.enrichPublicSearchTags(ctx, page); changed {
+	if _, changed := c.enrichPublicSearchTags(ctx, page); changed != searchTagsUnchanged {
 		t.Fatal("a canceled response applied tags")
 	}
 	b := browser{epoch: 2, result: catalogPage{title: "次の画面"}}
