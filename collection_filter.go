@@ -1,0 +1,176 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
+
+var errIncompleteCollection = errors.New("一覧全体を確認できなかったため、絞り込み結果を表示できません。再試行するか、公式ページを開いてください")
+var errCollectionDeadline = errors.New("一覧全体の取得が制限時間を超えました")
+
+const (
+	collectionScanTimeout = 30 * time.Second
+	collectionRetryDelay  = 250 * time.Millisecond
+)
+
+func (c catalog) filterCollection(ctx context.Context, r screenRoute) (catalogPage, error) {
+	return c.scanCollection(ctx, r, collectionScanTimeout, collectionRetryDelay)
+}
+
+func (c catalog) scanCollection(ctx context.Context, r screenRoute, budget, retryDelay time.Duration) (catalogPage, error) {
+	const maxPages = 100
+	scan, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	deadline, _ := scan.Deadline()
+	query := strings.ToLower(r.collectionQuery)
+	var result catalogPage
+	var matches []card
+	var total *int
+	var creatorVideoIDs map[string]struct{}
+	if r.kind == screenUser {
+		creatorVideoIDs = make(map[string]struct{})
+	}
+	loaded := 0
+	retryUsed := false
+	for page := range maxPages {
+		checkContext := func() error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if scan.Err() != nil {
+				return fmt.Errorf("%w（%d ページ目）。結果は表示できません", errCollectionDeadline, page+1)
+			}
+			return nil
+		}
+		if stopped := checkContext(); stopped != nil {
+			return catalogPage{}, stopped
+		}
+		pageRoute := r.withPage(page)
+		p, err := c.list(scan, pageRoute)
+		if stopped := checkContext(); stopped != nil {
+			return catalogPage{}, stopped
+		}
+		retriedPage := false
+		// Retry a timed-out GET once for the entire scan. HTTP or API
+		// errors, including rate limits, return their original guidance.
+		if errors.Is(err, errCatalogTimeout) && !retryUsed && time.Until(deadline) > retryDelay {
+			retryUsed, retriedPage = true, true
+			timer := time.NewTimer(retryDelay)
+			select {
+			case <-scan.Done():
+				timer.Stop()
+			case <-timer.C:
+			}
+			if stopped := checkContext(); stopped != nil {
+				return catalogPage{}, stopped
+			}
+			p, err = c.list(scan, pageRoute)
+			if stopped := checkContext(); stopped != nil {
+				return catalogPage{}, stopped
+			}
+		}
+		if err != nil {
+			if errors.Is(err, errCatalogListFormat) {
+				attempts := 1
+				if retriedPage {
+					attempts++
+				}
+				err = fmt.Errorf("%w（このページの取得 %d 回）", err, attempts)
+			}
+			if errors.Is(err, catalogHTTPStatus(http.StatusTooManyRequests)) || errors.Is(err, catalogListAPIStatus(http.StatusTooManyRequests)) {
+				return catalogPage{}, fmt.Errorf("一覧の %d ページ目で取得が制限されました。しばらく待ってから再試行してください。%w", page+1, err)
+			}
+			if retriedPage {
+				return catalogPage{}, fmt.Errorf("一覧の %d ページ目を再試行しても取得できませんでした。%w", page+1, err)
+			}
+			return catalogPage{}, fmt.Errorf("一覧の %d ページ目を取得できませんでした。%w", page+1, err)
+		}
+		if page == 0 {
+			result, total = p, p.total
+		} else if (p.total == nil) != (total == nil) || total != nil && *p.total != *total {
+			return catalogPage{}, errIncompleteCollection
+		}
+		loaded += p.rawCount
+		if !p.collectionPaginationKnown || p.more && p.rawCount == 0 || total != nil && loaded > *total {
+			return catalogPage{}, errIncompleteCollection
+		}
+		for _, item := range p.items {
+			if item.masked || item.link == "" {
+				continue
+			}
+			if creatorVideoIDs != nil {
+				// Offset pages can repeat an upload while their raw counts still
+				// add up. The catalog builds lowercase watch links; bare numeric
+				// watch aliases do not establish a canonical video identity.
+				id := strings.TrimPrefix(item.link, home+"watch/")
+				if videoID.MatchString(id) {
+					if _, seen := creatorVideoIDs[id]; seen {
+						return catalogPage{}, errIncompleteCollection
+					}
+					creatorVideoIDs[id] = struct{}{}
+				}
+			}
+			if strings.Contains(strings.ToLower(item.title), query) {
+				matches = append(matches, item)
+			}
+		}
+		if !p.more {
+			if total != nil && loaded != *total {
+				return catalogPage{}, errIncompleteCollection
+			}
+			if stopped := checkContext(); stopped != nil {
+				return catalogPage{}, stopped
+			}
+			result.items, result.more = matches, false
+			result.emptyNotice = "条件に一致する動画はありません。"
+			return result, nil
+		}
+	}
+	return catalogPage{}, errIncompleteCollection
+}
+
+type collectionFilterKey struct {
+	kind       screenKind
+	key, query string
+}
+
+type collectionFilterControls struct {
+	open, focusInput, focusButton bool
+}
+
+func (b *browser) drawCollectionFilter(c *ui.Context, r screenRoute, p catalogPage, state *collectionFilterControls) {
+	controls := ui.Row(c.Key(collectionFilterKey{r.kind, r.key, r.collectionQuery})).Gap(8).Wrap().AlignItems(ui.Center)
+	query := ui.Local(controls, "collection title", func() string { return r.collectionQuery })
+	controls.Children(func() {
+		input := ui.TextInput(c, query).Label("一覧全体の動画タイトル").Placeholder("動画タイトル").Width(230)
+		if state.focusInput {
+			state.focusInput = false
+			input.Focus()
+		}
+		term := strings.TrimSpace(*query)
+		canFilter := term != "" && term != r.collectionQuery
+		if ui.Button(c, "絞り込む").Disabled(!canFilter).Clicked() || input.Submitted() && canFilter {
+			next := r.withPage(0)
+			next.collectionQuery = term
+			b.openNative(next, true)
+		}
+		if r.collectionQuery != "" && ui.Button(c, "絞り込みを解除").Clicked() {
+			next := r.withPage(0)
+			next.collectionQuery = ""
+			state.open, state.focusButton = false, true
+			b.openNative(next, true)
+		}
+		if r.collectionQuery == "" && ui.Button(c, "閉じる").Label("絞り込み欄を閉じる").Clicked() {
+			state.open, state.focusButton = false, true
+		}
+	})
+	if r.collectionQuery != "" && !b.busy && b.resultErr == nil {
+		ui.Text(c, fmt.Sprintf("一覧全体から %d 件", len(p.items))).Role(ui.RoleStatus)
+	}
+}

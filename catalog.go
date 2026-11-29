@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -21,9 +22,14 @@ const userVideoPageSize = 100
 const publicMylistPageSize = 100
 const maxCatalogPage = 4166 // zero based, preserves the accepted range of existing browse links
 const responseLimit = 4 << 20
+const catalogRequestTimeout = 12 * time.Second
 
 var errSessionUnavailable = errors.New("ログイン情報を確認できません。ログイン状態を再確認してください")
 var errAccessDenied = errors.New("この一覧を閲覧する権限がありません。アカウントと公開設定を確認してください")
+var errCatalogNetwork = errors.New("通信に失敗しました")
+var errCatalogTimeout = errors.New("通信がタイムアウトしました")
+var errCatalogBody = errors.New("応答を読み取れませんでした")
+var errCatalogListFormat = errors.New("一覧の応答形式を確認できませんでした")
 
 var errSignIn = errors.New("ニコニコへのログインが必要です")
 var watchSegment = regexp.MustCompile(`^(?:(?:sm|nm|so)?[0-9]{1,20})$`)
@@ -45,12 +51,13 @@ const (
 )
 
 type screenRoute struct {
-	kind           screenKind
-	link           string // canonical link used for identity and API parameters
-	target         string // URL opened by the player or the official page button
-	key            string
-	page           int  // zero based
-	officialBrowse bool // recognized browse page whose conditions require the official UI
+	kind            screenKind
+	link            string // canonical link used for identity and API parameters
+	target          string // URL opened by the player or the official page button
+	key             string
+	collectionQuery string // local title filter, never part of the official target
+	page            int    // zero based
+	officialBrowse  bool   // recognized browse page whose conditions require the official UI
 }
 
 func routeFor(raw string) screenRoute {
@@ -243,18 +250,19 @@ type card struct {
 }
 
 type catalogPage struct {
-	title, summary, author string
-	searchMode             string
-	items, links           []card
-	description            []descriptionPart
-	tags                   []string
-	tagsKnown              bool
-	publisher              videoPublisher
-	details                videoDetails
-	emptyNotice            string
-	more                   bool
-	total                  *int
-	rawCount               int
+	title, summary, author    string
+	searchMode                string
+	items, links              []card
+	description               []descriptionPart
+	tags                      []string
+	tagsKnown                 bool
+	publisher                 videoPublisher
+	details                   videoDetails
+	emptyNotice               string
+	more                      bool
+	total                     *int
+	rawCount                  int
+	collectionPaginationKnown bool
 }
 
 type catalog struct {
@@ -265,7 +273,7 @@ type catalog struct {
 
 func newCatalog(session func(string) (*http.Cookie, error)) catalog {
 	return catalog{session: session, http: &http.Client{
-		Timeout: 12 * time.Second,
+		Timeout: catalogRequestTimeout,
 		// Do not forward credentials, even on a redirect to another Niconico host.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
@@ -292,6 +300,9 @@ func sessionEndpoint(u *url.URL) bool {
 }
 
 func (c catalog) request(ctx context.Context, host, path string, q url.Values, private bool) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	switch host {
 	case apiHost, "snapshot.search.nicovideo.jp", "ext.nicovideo.jp":
 	default:
@@ -313,6 +324,9 @@ func (c catalog) request(ctx context.Context, host, path string, q url.Values, p
 			return nil, errSignIn
 		}
 		cookie, err := c.session(target.String())
+		if canceled := ctx.Err(); canceled != nil {
+			return nil, canceled
+		}
 		if err != nil && !errors.Is(err, errSignIn) {
 			return nil, errSessionUnavailable
 		}
@@ -324,7 +338,7 @@ func (c catalog) request(ctx context.Context, host, path string, q url.Values, p
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
-		return nil, errors.New("通信に失敗しました")
+		return nil, safeCatalogRequestError(ctx, err, errCatalogNetwork, catalogHeaderTimeout)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
@@ -338,16 +352,68 @@ func (c catalog) request(ctx context.Context, host, path string, q url.Values, p
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, responseLimit+1))
 	if err != nil || len(data) > responseLimit {
-		return nil, errors.New("応答を読み取れませんでした")
+		return nil, safeCatalogRequestError(ctx, err, errCatalogBody, catalogBodyTimeout)
 	}
 	return data, nil
 }
+
+func safeCatalogRequestError(ctx context.Context, err, fallback error, timeout catalogTimeoutStage) error {
+	// Transport errors can include request URLs. Keep only the classification.
+	if cause := ctx.Err(); cause != nil {
+		err = cause
+	}
+	var networkError net.Error
+	switch {
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &networkError) && networkError.Timeout():
+		return timeout
+	default:
+		return fallback
+	}
+}
+
+type catalogTimeoutStage string
+
+const (
+	catalogHeaderTimeout catalogTimeoutStage = "接続または応答ヘッダー待ち"
+	catalogBodyTimeout   catalogTimeoutStage = "応答本文の読み込み中"
+)
+
+func (stage catalogTimeoutStage) Error() string {
+	return errCatalogTimeout.Error() + "（" + string(stage) + "）"
+}
+
+func (catalogTimeoutStage) Unwrap() error { return errCatalogTimeout }
 
 type catalogHTTPStatus int
 
 func (s catalogHTTPStatus) Error() string {
 	return fmt.Sprintf("ニコニコから取得できませんでした（HTTP %d）", s)
 }
+
+type catalogListAPIStatus int
+
+func (s catalogListAPIStatus) Error() string {
+	return fmt.Sprintf("一覧 API がエラーを返しました（API ステータス %d）", s)
+}
+
+type catalogListFormatStage string
+
+const (
+	listEnvelopeSyntax  catalogListFormatStage = "外側の JSON 構文"
+	listEnvelopeShape   catalogListFormatStage = "外側の JSON 項目の型"
+	listEnvelopeStatus  catalogListFormatStage = "API ステータスの欠落または範囲外"
+	listDataMissing     catalogListFormatStage = "一覧データの欠落"
+	listDataShape       catalogListFormatStage = "一覧データまたは行の項目の型"
+	listContentsMissing catalogListFormatStage = "マイリスト項目の欠落"
+)
+
+func (s catalogListFormatStage) Error() string {
+	return errCatalogListFormat.Error() + "（" + string(s) + "）"
+}
+
+func (catalogListFormatStage) Unwrap() error { return errCatalogListFormat }
 
 func decodeJSON[T any](b []byte) (T, error) {
 	var result T
@@ -542,44 +608,65 @@ func (c catalog) list(ctx context.Context, r screenRoute) (catalogPage, error) {
 		WatchID          string
 		Essential, Video apiVideo
 	}
-	result, err := decodeJSON[struct {
+	var response struct {
 		Meta struct{ Status int }
-		Data struct {
-			TotalCount int
-			HasNext    *bool
-			Items      []row
-			Mylists    []struct {
-				ID          int64
-				Name        string
-				IsPublic    bool
-				ItemsCount  int
-				SampleItems []row
-			}
-			Mylist *struct {
-				Name, Description string
-				TotalItemCount    int
-				HasNext           *bool
-				Items             []row
-			}
+		Data json.RawMessage
+	}
+	if err := json.Unmarshal(data, &response); err != nil {
+		var syntax *json.SyntaxError
+		if errors.As(err, &syntax) {
+			return p, listEnvelopeSyntax
 		}
-	}](data)
-	if err == nil && private {
-		if result.Meta.Status == 401 {
+		return p, listEnvelopeShape
+	}
+	status := response.Meta.Status
+	if status < 100 || status > 599 {
+		return p, listEnvelopeStatus
+	}
+	if private {
+		if status == http.StatusUnauthorized {
 			return p, errSignIn
 		}
-		if result.Meta.Status == 403 {
+		if status == http.StatusForbidden {
 			return p, errAccessDenied
 		}
 	}
-	if err != nil || result.Meta.Status != 200 {
-		return p, errors.New("一覧を取得できませんでした")
+	if status != http.StatusOK {
+		return p, catalogListAPIStatus(status)
+	}
+	if len(response.Data) == 0 {
+		return p, listDataMissing
+	}
+	result, err := decodeJSON[*struct {
+		TotalCount *int
+		HasNext    *bool
+		Items      []row
+		Mylists    []struct {
+			ID          int64
+			Name        string
+			IsPublic    bool
+			ItemsCount  int
+			SampleItems []row
+		}
+		Mylist *struct {
+			Name, Description string
+			TotalItemCount    *int
+			HasNext           *bool
+			Items             []row
+		}
+	}](response.Data)
+	if err != nil {
+		return p, listDataShape
+	}
+	if result == nil {
+		return p, listDataMissing
 	}
 	if directory {
-		if result.Data.Mylists == nil {
-			return p, errors.New("マイリスト一覧の応答形式が変わっています")
+		if result.Mylists == nil {
+			return p, listContentsMissing
 		}
-		p.more = hasMore(result.Data.HasNext, r.page, result.Data.TotalCount, limit)
-		for _, list := range result.Data.Mylists {
+		p.more = hasMoreTotal(result.HasNext, r.page, result.TotalCount, limit)
+		for _, list := range result.Mylists {
 			id := strconv.FormatInt(list.ID, 10)
 			if !numeric(id, 12) || !private && !list.IsPublic {
 				continue
@@ -605,18 +692,22 @@ func (c catalog) list(ctx context.Context, r screenRoute) (catalogPage, error) {
 		}
 		return p, nil
 	}
-	rows := result.Data.Items
+	rows := result.Items
+	hasNext := result.HasNext
 	if r.kind == screenUser {
-		p.more = hasMore(result.Data.HasNext, r.page, result.Data.TotalCount, limit)
-	} else if m := result.Data.Mylist; m != nil {
+		p.total = result.TotalCount
+	} else if m := result.Mylist; m != nil {
 		if m.Name != "" {
 			p.title = m.Name
 		}
 		p.summary, p.links, p.description = plainDescription(m.Description)
-		p.more, rows = hasMore(m.HasNext, r.page, m.TotalItemCount, limit), m.Items
+		p.total, hasNext, rows = m.TotalItemCount, m.HasNext, m.Items
 	} else {
-		return p, errors.New("マイリストの応答形式が変わっています")
+		return p, listContentsMissing
 	}
+	p.collectionPaginationKnown = hasNext != nil || p.total != nil
+	p.more = hasMoreTotal(hasNext, r.page, p.total, limit)
+	p.rawCount = len(rows)
 	for _, item := range rows {
 		v := item.Video
 		if r.kind == screenUser {
@@ -636,6 +727,14 @@ func (c catalog) list(ctx context.Context, r screenRoute) (catalogPage, error) {
 		}
 	}
 	return p, nil
+}
+
+func hasMoreTotal(flag *bool, page int, total *int, pageSize int) bool {
+	count := 0
+	if total != nil {
+		count = *total
+	}
+	return hasMore(flag, page, count, pageSize)
 }
 
 func hasMore(flag *bool, page, total, pageSize int) bool {
@@ -707,7 +806,12 @@ func (c catalog) load(ctx context.Context, r screenRoute) (catalogPage, error) {
 	switch r.kind {
 	case screenSearch:
 		return c.search(ctx, r)
-	case screenUser, screenUserLists, screenList, screenOwnLists, screenOwnList:
+	case screenUser, screenList, screenOwnList:
+		if r.collectionQuery != "" {
+			return c.filterCollection(ctx, r)
+		}
+		fallthrough
+	case screenUserLists, screenOwnLists:
 		return c.list(ctx, r)
 	case screenVideo:
 		return c.video(ctx, r)

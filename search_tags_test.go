@@ -2,6 +2,8 @@ package main
 
 import (
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -27,7 +29,8 @@ func TestSearchTagAvailabilityThroughBrowseUI(t *testing.T) {
 						if mode == "tag" {
 							key = "tag"
 						}
-						if req.URL.Path != accountSearchPath || q.Get(key) != keyword {
+						if req.URL.Path != accountSearchPath || q.Get(key) != keyword ||
+							q.Get("sortKey") != "viewCount" || q.Get("sortOrder") != "desc" {
 							t.Fatalf("unexpected search request: %v", req.URL)
 						}
 						if endpoint == "スナップショット" {
@@ -43,7 +46,9 @@ func TestSearchTagAvailabilityThroughBrowseUI(t *testing.T) {
 						if mode == "tag" {
 							targets = "tagsExact"
 						}
-						if endpoint != "スナップショット" || q.Get("q") != keyword || q.Get("targets") != targets {
+						fields := strings.Split(q.Get("fields"), ",")
+						if endpoint != "スナップショット" || q.Get("q") != keyword || q.Get("targets") != targets ||
+							q.Get("_sort") != "-viewCounter" || !slices.Contains(fields, "tags") || slices.Contains(fields, "tagsExact") {
 							t.Fatalf("unexpected snapshot request: %v", req.URL)
 						}
 						return testResponse(200, `{"meta":{"status":200},"data":[
@@ -66,9 +71,9 @@ func TestSearchTagAvailabilityThroughBrowseUI(t *testing.T) {
 				// The tester owns dispatch, so no event loop or external network is needed.
 				b := &browser{navigation: []screenRoute{routeFor(home)}, closed: true}
 				b.searchInput.field = keyword
-				if endpoint == "スナップショット" {
-					b.searchDefault.Sort = "v"
-				}
+				// Use the same Snapshot-compatible sort for successful and failed
+				// ordinary searches. The sort alone must not select Snapshot.
+				b.searchDefault.Sort = "v"
 				view := ui.NewTester(b.draw, 1260, 850)
 				button := "検索"
 				if mode == "tag" {
@@ -84,6 +89,13 @@ func TestSearchTagAvailabilityThroughBrowseUI(t *testing.T) {
 				}
 				b.result = p
 				view.Frame()
+				wantMode, wantNotice := "公開検索", "公開検索の結果です。"
+				if endpoint == "スナップショット" {
+					wantMode, wantNotice = "スナップショット検索", "スナップショット検索に切り替えました。"
+				}
+				if p.searchMode != wantMode || !view.HasText(wantNotice) {
+					t.Fatalf("unexpected search source %q: %v", p.searchMode, view.Texts())
+				}
 				if !view.HasText(unknown) || !view.HasText(empty) {
 					t.Fatal(view.Texts())
 				}
