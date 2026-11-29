@@ -1,4 +1,4 @@
-//go:build mygo_measure58
+//go:build mygo_measure58 && windows
 
 package main
 
@@ -50,9 +50,6 @@ func traceNativeFailure58(message string) {
 // This opt-in interactive test opens the production native player view. It
 // records observations; closing the window does not assert that #58 is fixed.
 func TestMeasure58(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("Media Foundation measurement needs Windows")
-	}
 	u, err := url.Parse(os.Getenv("MYGO_HLS_URL"))
 	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.User != nil {
 		t.Fatal("set MYGO_HLS_URL to the loopback fixture")
@@ -60,6 +57,13 @@ func TestMeasure58(t *testing.T) {
 	followup := os.Getenv("MYGO_HLS_FOLLOWUP")
 	if followup != "" && followup != "play" && followup != "seek" {
 		t.Fatal("MYGO_HLS_FOLLOWUP must be unset, play, or seek")
+	}
+	pointerMode := os.Getenv("MYGO_HLS_POINTER")
+	if pointerMode != "" && pointerMode != "drag" && pointerMode != "click" {
+		t.Fatal("MYGO_HLS_POINTER must be unset, drag, or click")
+	}
+	if pointerMode == "drag" && followup != "" {
+		t.Fatal("run pointer drag without MYGO_HLS_FOLLOWUP")
 	}
 	periodicPoll := os.Getenv("MYGO_HLS_PERIODIC_POLL") != "0"
 	f, err := os.OpenFile(os.Getenv("MYGO_HLS_TRACE"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
@@ -71,7 +75,7 @@ func TestMeasure58(t *testing.T) {
 	defer func() { seek58Log = nil }()
 	suppressPausedStep := os.Getenv("MYGO_HLS_SUPPRESS_PAUSED_STEP") == "1"
 	_ = seek58Log.Encode(map[string]any{"event": "config", "utc_ns": time.Now().UnixNano(), "go_version": runtime.Version(),
-		"suppress_paused_step": suppressPausedStep, "periodic_poll": periodicPoll, "followup": followup})
+		"suppress_paused_step": suppressPausedStep, "periodic_poll": periodicPoll, "followup": followup, "pointer": pointerMode})
 	mygo.App.SetName("MyGo Issue 58 measurement")
 	var openErr error
 	mygo.App.WhenReady(func() {
@@ -84,7 +88,7 @@ func TestMeasure58(t *testing.T) {
 		}
 		s.SetVolume(0)
 		s.PrepareStart(0)
-		_, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(context.Background())
 		n := &nativePlayer{stream: s, cancel: cancel, recorded: true}
 		p := &playerWindow{native: n}
 		b := &browser{player: p}
@@ -92,7 +96,7 @@ func TestMeasure58(t *testing.T) {
 		var startupReported bool
 		var trial int
 		var inTrial bool
-		var scripted, stepAccepted bool
+		var scripted, stepAccepted, pointerActive bool
 		var pendingFollowup string
 		const firstTarget, nextTarget = 566 * time.Second, 530 * time.Second
 		const windowTitle = "Issue 58 / local HLS"
@@ -102,7 +106,22 @@ func TestMeasure58(t *testing.T) {
 				"paused": s.Paused(), "ready": s.Ready() && !s.Preparing(),
 			})
 		}
-		p.win = mygo.NewWindow(mygo.WindowOptions{Title: windowTitle + " / F8 start, F7 fixed seek, F9 end", Width: 1000, Height: 700, Content: ui.View(func(c *ui.Context) {
+		onPointer := func(event *seekPointerEvent58, at time.Time, reason string) {
+			fields := map[string]any{"utc_ns": at.UnixNano(), "trial": trial, "paused": s.Paused()}
+			if event == nil {
+				fields["event"], fields["reason"] = "pointer-abort", reason
+				stepAccepted, pointerActive, pendingFollowup = false, false, ""
+			} else {
+				fields["event"], fields["kind"] = "pointer", event.kind
+				fields["planned_ns"], fields["target_ns"] = event.after.Nanoseconds(), event.position.Nanoseconds()
+				if event.kind == "up" {
+					pointerActive = false
+					p.win.SetTitle(windowTitle + " / pointer released / F9 end")
+				}
+			}
+			_ = seek58Log.Encode(fields)
+		}
+		p.win = mygo.NewWindow(mygo.WindowOptions{Title: windowTitle + " / F8 start, F7 input, F9 end", Width: 1000, Height: 700, Content: ui.View(func(c *ui.Context) {
 			if c.Shortcut(0, ui.KeyF8) && !c.ShortcutRepeated() && !inTrial {
 				trial++
 				inTrial = true
@@ -120,16 +139,29 @@ func TestMeasure58(t *testing.T) {
 				})
 				p.win.SetTitle(fmt.Sprintf("%s / trial %d recording / F9 end", windowTitle, trial))
 			}
-			ending := c.Shortcut(0, ui.KeyF9) && !c.ShortcutRepeated() && inTrial
-			if c.Shortcut(0, ui.KeyF7) && !c.ShortcutRepeated() && inTrial && !ending && !scripted &&
-				s.Paused() && s.Ready() && !s.Preparing() && s.Duration() > firstTarget {
+			ending := c.Shortcut(0, ui.KeyF9) && !c.ShortcutRepeated() && inTrial && !pointerActive
+			startInput := c.Shortcut(0, ui.KeyF7) && !c.ShortcutRepeated() && inTrial && !ending && !scripted &&
+				(s.Paused() || pointerMode == "drag" || pointerMode == "click" && followup == "") &&
+				s.Ready() && !s.Preparing() && s.Duration() > firstTarget
+			if startInput && pointerMode == "" {
 				scripted = true
 				mark("fixed-seek-start")
 				traceSeek58(firstTarget)
 				s.Seek(firstTarget)
 			}
+			measure58Track = seekTrack58{}
 			b.drawPlayer(p, c)
-			if stepAccepted {
+			if startInput && pointerMode != "" {
+				start, confirmed := s.ConfirmedPosition()
+				if confirmed && start < firstTarget {
+					scripted, pointerActive = true, true
+					if pointerMode == "click" {
+						mark("fixed-seek-start")
+					}
+					replaySeekPointer58(ctx, p.win, pointerMode, start, firstTarget, s.Duration(), onPointer)
+				}
+			}
+			if stepAccepted && !pointerActive {
 				// Issue the follow-up after the view has returned from FrameStep.
 				// The callback can already have arrived; the trace checks this.
 				stepAccepted = false

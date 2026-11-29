@@ -1,9 +1,15 @@
-//go:build !mygo_measure58
+//go:build !mygo_measure58 || !windows
 
 package main
 
-import "time"
+import (
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
 
 func traceSeek58(time.Duration) {}
 
 func traceNativeFailure58(string) {}
+
+func traceSeekSlider58(*ui.Context, ui.Element) {}

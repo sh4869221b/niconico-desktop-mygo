@@ -190,6 +190,64 @@ def fixed_followup_order(events):
     return "followup_started_after_completion"
 
 
+def pointer_observations(events, seeks, samples, requests):
+    abort = next((r for r in events if r["event"] == "pointer-abort"), None)
+    pointer = [r for r in events if r["event"] == "pointer"]
+    if abort:
+        return dict(state="aborted", reason=abort["reason"], events=len(pointer))
+    if not pointer:
+        return None
+    down, up = pointer[0], pointer[-1]
+    if down["kind"] != "down" or up["kind"] != "up":
+        return dict(state="incomplete", events=len(pointer))
+
+    release = up["utc_ns"]
+    during = [r for r in seeks if down["utc_ns"] <= r["utc_ns"] < release]
+    after = [r for r in seeks if release <= r["utc_ns"]]
+    last = (during + after)[-1] if during or after else None
+    final = next((r for r in reversed(events) if r["event"] == "mf-seek" and "issued_seek" in r and last
+                  and r["utc_ns"] >= last["utc_ns"] and r["target_ns"] == last["target_ns"]), None)
+    transfers = [r for r in events if final and r["utc_ns"] >= final["utc_ns"] and r["event"] == "mf-frame"
+                 and r.get("issued_seek") == final["issued_seek"] and r["engine_id"] == final["engine_id"]
+                 and r["transferred"] and r["pts_100ns"] >= 0]
+    first = next((r for r in transfers if abs(r["pts_100ns"] * 100 - final["target_ns"]) <= TARGET_TOLERANCE_NS), None)
+    clock_progress = None
+    if last:
+        clock_start = max(release, last["utc_ns"])
+        _, progress = playback_timing([dict(last, utc_ns=clock_start)], samples, down["paused"])
+        if progress is not None:
+            clock_progress = round(progress + ms(clock_start - release), 2)
+    video_progress = None
+    if first and not down["paused"]:
+        previous = first["pts_100ns"]
+        origin = None
+        for frame in transfers:
+            if frame["utc_ns"] < max(first["utc_ns"], release):
+                continue
+            pts = frame["pts_100ns"]
+            if origin is None or pts < previous:
+                origin = pts if abs(pts * 100 - final["target_ns"]) <= TARGET_TOLERANCE_NS else None
+            if origin is not None and pts - origin >= 2_500_000:  # 250 ms in 100 ns units
+                video_progress = ms(frame["utc_ns"] - release)
+                break
+            previous = pts
+    after_gets = [r for r in requests if release <= r["utc_ns"] < release + 10_000_000_000]
+    keys = {(r["path"], r["range"]) for r in after_gets}
+    return dict(
+        state="complete", held_ms=ms(release - down["utc_ns"]), planned_ms=ms(up["planned_ns"]), moves=len(pointer) - 2,
+        logical_seeks_while_held=len(during), logical_seeks_after_release=len(after), intended_target_ns=up["target_ns"],
+        final_target_ns=last["target_ns"] if last else None, native_final_seek_hresult=final["hresult"] if final else None,
+        target_matches_released_position=last is not None and abs(last["target_ns"] - up["target_ns"]) <= TARGET_TOLERANCE_NS,
+        first_final_target_pts_100ns=first["pts_100ns"] if first else None,
+        release_to_first_target_transfer_ms=ms(first["utc_ns"] - release) if first else None,
+        last_transferred_pts_100ns=transfers[-1]["pts_100ns"] if transfers else None,
+        release_to_250ms_clock_progress_ms=clock_progress, release_to_250ms_video_progress_ms=video_progress,
+        paused_throughout=down["paused"] and up["paused"] and
+        all(r.get("paused") for r in samples if down["utc_ns"] <= r["utc_ns"]),
+        segment_gets_after_release_10s=len(after_gets), duplicate_url_range_after_release_10s=len(after_gets) - len(keys),
+    )
+
+
 def segment_ends(lines):
     end = 0
     duration = None
@@ -238,6 +296,9 @@ def summarize(player, http, segments=()):
             "frame_observations": frame_observations(seeks, events),
             "issued_seek_observations": issued_seek_observations(events, requests),
             "fixed_followup_order": fixed_followup_order(events),
+            "pointer_observations": pointer_observations(events, seeks, samples, requests),
+            "accepted_frame_step_calls": sum(r["event"] == "mf-frame" and r.get("step_hresult") == 0 for r in events),
+            "frame_step_completion_events": sum(r["event"] == "mf-step-completed" for r in events),
             "failures": sorted({row["failure"] for row in samples if row.get("failure")}),
         }
         marker = next((r for r in events if r["event"] == "fixed-followup-play"), None)

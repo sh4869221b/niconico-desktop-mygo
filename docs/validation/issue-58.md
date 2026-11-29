@@ -116,6 +116,29 @@ python tools/issue58/summarize.py fixed-seek-player.jsonl fixed-seek-http.jsonl 
 
 `issued_seek_observations` の `issued_seek` は照会時点でアプリが発行済みの最新要求です。デコーダーのフレームに世代 ID はないため、代わりに離れた目標の PTS を照合します。530 秒を要求した後に 566 秒付近が転送された場合は `prior_target_transfers_100ns` に出ます。画面のタイムコードでも確認します。新フレームが来た時点と転送時点、照会数と HTTP 件数を比べます。GET の時間窓は発行時刻で区切り、重なった要求の因果関係までは判定しません。Play の成否には時計の進行と映像の継続、次の Seek の成否には最新目標への転送・画面表示・一時停止維持が必要です。
 
+## シークバーの約 2 秒ドラッグを再生する
+
+NucBox で固定シーク版 `e60abc32ec1b1126824cecdc774c74c4448113f2` を 15 回起動しました。開始できた 12 回は全て `no_sentinel` で、FrameStep や後続呼び出しは発生しませんでした。12 回とも停止を維持して画面は 566.000 秒（PTS 566.021 秒）に更新し、転送まで 1.874–2.769 秒でした。最初の 10 秒は 5–6 GET で URL＋Range の重複は 0 件でした。残りは早い停止操作 1 回、初回映像なし 2 回です。長いドラッグはこの固定シーク版では測定できませんでした。
+
+次の版では、F7 が計測ウィンドウの `MyGoSurface` に `WM_LBUTTONDOWN`、100 ms ごとの `WM_MOUSEMOVE` 19 回、約 2 秒時点に `WM_LBUTTONUP` を送ります。シークバーのヒットテスト、押下中の値変更と製品の `Seek` は手動入力と共通です。再生位置から約 566 秒へ移動します。システムカーソルは移動せず、OS の物理デバイス、マウス加速、メッセージキューの合流は測りません。実際に送った時刻を記録し、前面・キャプチャ・予定間隔を維持できなかった試行は `pointer-abort` として分けます。
+
+1. タイムコード入り 600 秒フィクスチャを使います。新規のプレーヤーとサーバーを試行ごとに使い、`drag-http.jsonl` と `drag-player.jsonl` は未使用の名前に変えます。無加算の基準条件と、セグメント 30 以降が 500 ms ＋ 128 KiB/s/要求の条件を用意します。後者は `python tools/issue58/hls_server.py fixture58-long --latency-ms 500 --kib-s 128 --delay-from-segment 30 --log drag-http.jsonl` で開始します。
+2. 別の PowerShell で、同じ checkout と照合済みの計測 EXE を使います。
+
+```powershell
+Remove-Item Env:MYGO_HLS_SUPPRESS_PAUSED_STEP,Env:MYGO_HLS_FOLLOWUP -ErrorAction SilentlyContinue
+$env:MYGO_HLS_POINTER = 'drag'
+$env:MYGO_HLS_PERIODIC_POLL = '0'
+$env:MYGO_HLS_URL = 'http://127.0.0.1:8765/index.m3u8'
+$env:MYGO_HLS_TRACE = "$PWD/drag-player.jsonl"
+.\measure58.test.exe -test.run '^TestMeasure58$' -test.v -test.timeout=0
+```
+
+3. 最初の映像を目視確認し、前面のプレーヤーで約 5.5 秒に **F8 → F7** と押します。一時停止のアームは F8 の前に停止を確認します。カーソルを窓内に置き、解放までは他の操作を行いません。タイトルの `pointer released` から 20 秒後に F9 を押します。開始できない試行も記録します。`pointer_observations.state=complete`、約 2000 ms、19 移動、`target_matches_released_position=true` を確認し、実際の最終目標と入力回数を併記します。
+4. `python tools/issue58/summarize.py drag-player.jsonl drag-http.jsonl --playlist fixture58-long/index.m3u8` で解析します。`pointer_observations` は押下中と解放後の論理 Seek 数、解放から最新目標 PTS の転送までの時間、停止維持、解放後に時計と転送 PTS がそれぞれ 250 ms 進むまでの時間、解放後 10 秒の GET と URL＋Range 重複を返します。解放前に転送した場合は負の値になります。画面への表示時刻は、必要に応じてローカル録画でタイトル変化と映像の焼き込みタイムコードを比較し、転送時刻と区別して記録します。最後に `target_gets_before_trial=0` と `target_first_get_after_f8=true` で未取得の目標を確認します。
+
+FrameStep の追試は別の新規セッションで、一時停止して `MYGO_HLS_POINTER='click'` にします。同じ入力経路・目標で一度だけ押下し、100 ms 後に離します。これを以前の手動単一クリックと比較します。はじめは追加 50 ms 描画を外し、必要ならその変数を削除して描画ありと比較します。`accepted_frame_step_calls` と `frame_step_completion_events` を集計し、どちらも観測した試行だけを候補とします。競合を測るアームでは `MYGO_HLS_FOLLOWUP='play'` または `'seek'` を設定し、`fixed_followup_order` で本当に完了前だった試行を分けます。FrameStep の条件を強制しません。解析器の合成テストは既知の順序を与えて集計を検証します。
+
 | 条件/試行 | Seek 数 | segment GET 数 / 重複 URL+Range 数 | 最終 Seek →位置が連続進行するまで ms | 目視/音声の再開 ms | エラー |
 |---|---:|---:|---:|---:|---|
 | baseline / playing-drag-1 | 未測定 | 未測定 | 未測定 | 未測定 | 未測定 |
@@ -131,5 +154,5 @@ python tools/issue58/summarize.py fixed-seek-player.jsonl fixed-seek-http.jsonl 
 - [ ] NucBox: 未取得区間の約 2 秒ドラッグ、帯域制限、再生中と停止中の比較
 - [ ] 問題が再現した場合のみ製品修正と同条件での回帰比較
 
-終了時はサーバーを Ctrl+C、測定ウィンドウを閉じ、環境変数を Remove-Item Env:MYGO_HLS_URL,Env:MYGO_HLS_TRACE で削除する。
+終了時はサーバーを Ctrl+C で止め、測定ウィンドウを閉じます。設定した変数は `Remove-Item Env:MYGO_HLS_URL,Env:MYGO_HLS_TRACE,Env:MYGO_HLS_POINTER,Env:MYGO_HLS_FOLLOWUP,Env:MYGO_HLS_PERIODIC_POLL,Env:MYGO_HLS_SUPPRESS_PAUSED_STEP -ErrorAction SilentlyContinue` で削除します。
 システムの回線設定や防御設定は変更しない。

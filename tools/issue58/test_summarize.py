@@ -4,6 +4,52 @@ from summarize import segment_ends, summarize
 
 
 class TrialSummary(unittest.TestCase):
+    def test_pointer_release_times_playback_and_held_seek_counts(self):
+        second = 1_000_000_000
+        target = 566 * second
+        start = dict(event="trial-start", trial=1, utc_ns=0, ready=True, paused=False)
+        down = dict(event="pointer", kind="down", utc_ns=second, paused=False)
+        move = dict(down, kind="move", utc_ns=2 * second)
+        up = dict(down, kind="up", utc_ns=3 * second, planned_ns=2 * second, target_ns=target)
+        earlier = dict(event="seek", utc_ns=2 * second, target_ns=40 * second)
+        last = dict(earlier, utc_ns=2_900_000_000, target_ns=target)
+        native = dict(last, event="mf-seek", issued_seek=2, trace_sequence=2, engine_id=1, hresult=0)
+        frame = dict(event="mf-frame", utc_ns=4 * second, tick_hresult=0, transferred=True,
+                     pts_100ns=target // 100, issued_seek=2, engine_id=1, seeked_events=2)
+        advanced = dict(frame, utc_ns=4_300_000_000, pts_100ns=frame["pts_100ns"] + 3_000_000)
+        stale = dict(frame, utc_ns=3_900_000_000, pts_100ns=40 * second // 100, issued_seek=1)
+        sample = dict(event="sample", utc_ns=4 * second, playing=True, paused=False, confirmed_position_ns=target)
+        progress = dict(sample, utc_ns=4_300_000_000, confirmed_position_ns=target + 300_000_000)
+        end = dict(event="trial-end", trial=1, utc_ns=23 * second, paused=False)
+        request = dict(event="request", method="GET", range="bytes=0-", path="/seg283.ts")
+        http = [dict(request, utc_ns=at * second, seq=i) for i, at in enumerate((2, 4, 5, 14))]
+        rows = [start, down, move, earlier, last, native, up, stale, frame, sample, advanced, progress, end]
+        trial, = summarize(rows, http)
+        pointer = trial["pointer_observations"]
+        self.assertEqual(pointer["state"], "complete")
+        self.assertEqual(pointer["held_ms"], 2000)
+        self.assertEqual(pointer["logical_seeks_while_held"], 2)
+        self.assertEqual(pointer["logical_seeks_after_release"], 0)
+        self.assertTrue(pointer["target_matches_released_position"])
+        self.assertEqual(pointer["first_final_target_pts_100ns"], frame["pts_100ns"])
+        self.assertEqual(pointer["release_to_first_target_transfer_ms"], 1000)
+        self.assertEqual(pointer["release_to_250ms_clock_progress_ms"], 1300)
+        self.assertEqual(pointer["release_to_250ms_video_progress_ms"], 1300)
+        self.assertEqual(pointer["segment_gets_after_release_10s"], 2)
+        self.assertEqual(pointer["duplicate_url_range_after_release_10s"], 1)
+        self.assertFalse(pointer["paused_throughout"])
+
+        down["paused"] = up["paused"] = end["paused"] = sample["paused"] = True
+        early_transfer = dict(frame, utc_ns=2_950_000_000)
+        trial, = summarize([start, down, move, earlier, last, native, early_transfer, up, sample, end], [])
+        pointer = trial["pointer_observations"]
+        self.assertTrue(pointer["paused_throughout"])
+        self.assertEqual(pointer["release_to_first_target_transfer_ms"], -50)
+        self.assertIsNone(pointer["release_to_250ms_video_progress_ms"])
+        self.assertIsNone(pointer["release_to_250ms_clock_progress_ms"])
+        trial, = summarize([start, down, move, dict(event="pointer-abort", reason="focus lost", utc_ns=3 * second), end], [])
+        self.assertEqual(trial["pointer_observations"], dict(state="aborted", reason="focus lost", events=2))
+
     def test_fixed_seek_detects_prior_target_transfer_and_native_order(self):
         first, second = 566_000_000_000, 530_000_000_000
         start = dict(event="trial-start", trial=1, utc_ns=0, ready=True, paused=True)

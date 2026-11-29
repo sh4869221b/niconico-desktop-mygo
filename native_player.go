@@ -400,9 +400,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 				if playerToggleButton(c, ui.Button(c, label).Tooltip("Space: 再生・一時停止")) {
 					toggleNativePlayback(s)
 				}
-				seconds := current.Seconds()
-				if duration > 0 && ui.Slider(c, &seconds, 0, duration.Seconds()).Grow(1).MinWidth(50).Label("再生位置").Value(formatPlaybackTime(current)).Tooltip("矢印: 5秒移動 / Page Up・Down: 30秒移動 / Home・End: 先頭・末尾").Disabled(s.Preparing()).KeyboardStep(5, 30).Changed() {
-					target := time.Duration(seconds * float64(time.Second))
+				if target, changed := drawNativeSeekSlider(c, current, duration, s.Preparing()); changed {
 					traceSeek58(target)
 					s.Seek(target)
 					n.follow.positioned = false
@@ -451,6 +449,17 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 			p.win.SetFullScreen(false)
 		}
 	}
+}
+
+func drawNativeSeekSlider(c *ui.Context, current, duration time.Duration, preparing bool) (time.Duration, bool) {
+	if duration <= 0 {
+		return 0, false
+	}
+	seconds := current.Seconds()
+	slider := ui.Slider(c, &seconds, 0, duration.Seconds()).Grow(1).MinWidth(50).Label("再生位置").Value(formatPlaybackTime(current)).Tooltip("矢印: 5秒移動 / Page Up・Down: 30秒移動 / Home・End: 先頭・末尾").Disabled(preparing).KeyboardStep(5, 30)
+	traceSeekSlider58(c, slider)
+	changed := slider.Changed()
+	return time.Duration(seconds * float64(time.Second)), changed
 }
 
 func playerToggleShortcut(c *ui.Context, key ui.Key) bool {
