@@ -16,20 +16,21 @@ func addVideoTag(tags []string, name string) []string {
 	return tags
 }
 
-func searchVideoTags(raw json.RawMessage) []string {
+// The boolean distinguishes an explicit empty list from missing or unreadable metadata.
+func searchVideoTags(raw json.RawMessage) ([]string, bool) {
 	var tags []string
-	var packed string
-	if json.Unmarshal(raw, &packed) == nil {
-		for _, name := range strings.Split(packed, " ") {
+	var packed *string
+	if json.Unmarshal(raw, &packed) == nil && packed != nil {
+		for _, name := range strings.Split(*packed, " ") {
 			tags = addVideoTag(tags, name)
 		}
-		return tags
+		return tags, len(tags) != 0 || *packed == ""
 	}
 	var items []json.RawMessage
 	if json.Unmarshal(raw, &items) != nil {
 		var container struct{ Items []json.RawMessage }
 		if json.Unmarshal(raw, &container) != nil {
-			return nil
+			return nil, false
 		}
 		items = container.Items
 	}
@@ -43,7 +44,7 @@ func searchVideoTags(raw json.RawMessage) []string {
 		}
 		tags = addVideoTag(tags, name)
 	}
-	return tags
+	return tags, len(tags) != 0 || items != nil && len(items) == 0
 }
 
 func playbackDetails(ctx context.Context, c catalog, route screenRoute, watch watchData) ([]string, videoPublisher, error) {
