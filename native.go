@@ -539,7 +539,8 @@ func (b *browser) drawSearchSort(scope *ui.Context, r screenRoute) {
 }
 
 func (b *browser) drawCatalogIntro(scope *ui.Context, p catalogPage) {
-	if b.navigation[b.index].kind == screenVideo {
+	if r := b.navigation[b.index]; r.kind == screenVideo {
+		drawPreviousView(scope, b.lastViewedAt(r.link))
 		ui.Text(scope, "タグ").Bold()
 		notice := "タグ情報を取得できませんでした。"
 		if p.tagsKnown {
@@ -597,6 +598,7 @@ func (b *browser) drawCatalogItem(scope *ui.Context, kind screenKind, item card,
 					b.thumbnails.retry(item.thumbnail)
 				}
 			}
+			drawPreviousView(scope, b.lastViewedAt(item.link))
 			if kind == screenSearch {
 				p := videoPublisher{item.ownerName, item.owner}
 				if p.videos != "" {

@@ -439,6 +439,7 @@ func persistLibraryEdits(path string, pendingEdits []func(*library) bool, edit f
 }
 
 func (b *browser) changeLibrary(edit func(*library) bool) (changed, saved bool) {
+	defer b.forgetRemovedPlayerPreviousView()
 	if b.storeWarning != "" {
 		return edit(&b.data), false
 	}
@@ -461,6 +462,7 @@ func (b *browser) recordVideo(p *playerWindow, raw, title string) bool {
 	if p == nil || b.player != p || !ok || e.Kind != "動画" {
 		return true
 	}
+	b.rememberPlayerPreviousView(p, e.URL)
 	if p.historyTarget != "" {
 		if saved, ok := makeEntry(p.historyTarget, title); ok && saved.URL == e.URL {
 			e = saved
