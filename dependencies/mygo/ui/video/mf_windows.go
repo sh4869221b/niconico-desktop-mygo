@@ -449,6 +449,7 @@ func (e *mfEngine) event(event uint32, param1 uintptr, param2 uint32) {
 		return
 	}
 	wake := e.wake
+	e.recordMeasure58WakeEvent(event, wake != nil)
 	e.mu.Unlock()
 	if wake != nil {
 		wake()

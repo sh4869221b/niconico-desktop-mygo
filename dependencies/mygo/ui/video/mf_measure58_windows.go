@@ -24,6 +24,23 @@ func (e *mfEngine) traceMeasure58Seek(target time.Duration, started measure58Sta
 
 func (e *mfEngine) recordMeasure58StepCompleted() { enqueueMeasure58Completion(e.id) }
 
+func (e *mfEngine) recordMeasure58WakeEvent(event uint32, hasWake bool) {
+	var notice string
+	switch event {
+	case eventSeeked:
+		notice = "seeked"
+	case eventCanPlay:
+		notice = "can-play"
+	case eventLoadedData:
+		notice = "loaded-data"
+	case eventFirstFrameReady:
+		notice = "first-frame-ready"
+	default:
+		return
+	}
+	enqueueMeasure58Notice(e.id, notice, hasWake)
+}
+
 func (e *mfEngine) traceMeasure58Frame(tick uintptr, pts int64, transferred bool, decision mfStepDecision, stamp measure58Stamp, step uintptr) {
 	if measure58Trace == nil {
 		return

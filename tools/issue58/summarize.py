@@ -254,6 +254,44 @@ def pointer_observations(events, seeks, samples, requests):
     )
 
 
+def wake_observations(mode, events, requests):
+    if not mode:
+        return None
+    release = next((r["utc_ns"] for r in events if r["event"] == "pointer" and r["kind"] == "up"), None)
+    if release is None:
+        return dict(mode=mode, state="no_release")
+    limit = release + 24_000_000_000
+    after = [r for r in events if release <= r["utc_ns"] <= limit]
+    seek = next((r for r in after if r["event"] == "mf-seek" and "issued_seek" in r), None)
+    frames = [r for r in after if seek and r["event"] == "mf-frame"
+              and r["engine_id"] == seek["engine_id"] and r.get("issued_seek") == seek["issued_seek"]]
+    ready = [r for r in frames if r["tick_hresult"] == 0
+             and abs(r["pts_100ns"] * 100 - seek["target_ns"]) <= TARGET_TOLERANCE_NS]
+    transferred = next((r for r in ready if r["transferred"]), None)
+    control = next((r for r in after if r["event"] in ("wake-f9-before-view", "wake-neutral-request")), None)
+    end_f9 = next((r for r in after if r["event"] == "wake-f9-after-view"), None)
+
+    def since_release(row):
+        return ms(row["utc_ns"] - release) if row else None
+
+    gets = [r for r in requests if release <= r["utc_ns"] <= limit]
+    return dict(
+        mode=mode, state="seek_observed" if seek else "no_native_seek_after_release",
+        view_begins_ms=[since_release(r) for r in after if r["event"] == "wake-view-start"],
+        target_polls=len(frames), last_poll_before_control_ms=since_release(next((r for r in reversed(frames)
+            if control and r["utc_ns"] < control["utc_ns"]), None)),
+        control_ms=since_release(control), first_ready_poll_ms=since_release(next(iter(ready), None)),
+        first_transfer_ms=since_release(transferred), first_transfer_pts_100ns=transferred["pts_100ns"] if transferred else None,
+        transfer_during_f9_view=bool(end_f9 and control and transferred and control["utc_ns"] <= transferred["utc_ns"] <= end_f9["utc_ns"]),
+        unexpected_f9=mode != "f9" and end_f9 is not None,
+        retry_requests=[dict(at_ms=since_release(r), engine_id=r["engine_id"], issued_seek=r["issued_seek"])
+                        for r in after if r["event"] == "wake-retry-request"],
+        notices=[dict(at_ms=since_release(r), notice=r["notice"], has_wake=r["has_wake"])
+                 for r in after if r["event"] == "mf-notice"],
+        segment_gets_after_release_24s=len(gets), duplicate_url_range_after_release_24s=len(gets)-len({(r["path"], r["range"]) for r in gets}),
+    )
+
+
 def segment_ends(lines):
     end = 0
     duration = None
@@ -269,6 +307,7 @@ def segment_ends(lines):
 
 
 def summarize(player, http, segments=()):
+    wake_mode = next((r.get("wake") for r in player if r["event"] == "config"), None)
     starts = {row["trial"]: row for row in player if row["event"] == "trial-start"}
     ends = {row["trial"]: row for row in player if row["event"] in ("trial-end", "trial-interrupted")}
     responses = {row["request_id"]: row for row in http if row["event"] == "response"}
@@ -303,6 +342,7 @@ def summarize(player, http, segments=()):
             "issued_seek_observations": issued_seek_observations(events, requests),
             "fixed_followup_order": fixed_followup_order(events),
             "pointer_observations": pointer_observations(events, seeks, samples, requests),
+            "wake_observations": wake_observations(wake_mode, events, requests),
             "accepted_frame_step_calls": sum(r["event"] == "mf-frame" and r.get("step_hresult") == 0 for r in events),
             "frame_step_completion_events": sum(r["event"] == "mf-step-completed" for r in events),
             "failures": sorted({row["failure"] for row in samples if row.get("failure")}),

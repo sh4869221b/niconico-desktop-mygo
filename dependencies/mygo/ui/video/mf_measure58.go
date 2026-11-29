@@ -35,6 +35,8 @@ type measure58Stamp struct {
 type measure58Completion struct {
 	measure58Stamp
 	engine uint64
+	kind   string
+	wake   bool
 }
 
 // SetMeasure58Trace registers the optional HLS benchmark sink on the UI
@@ -72,6 +74,10 @@ func nextMeasure58StampLocked() measure58Stamp {
 }
 
 func enqueueMeasure58Completion(engine uint64) {
+	enqueueMeasure58Notice(engine, "", false)
+}
+
+func enqueueMeasure58Notice(engine uint64, kind string, wake bool) {
 	measure58Steps.Lock()
 	defer measure58Steps.Unlock()
 	if !measure58Steps.active {
@@ -82,7 +88,7 @@ func enqueueMeasure58Completion(engine uint64) {
 		measure58Steps.dropped++
 		return
 	}
-	measure58Steps.pending = append(measure58Steps.pending, measure58Completion{nextMeasure58StampLocked(), engine})
+	measure58Steps.pending = append(measure58Steps.pending, measure58Completion{nextMeasure58StampLocked(), engine, kind, wake})
 }
 
 func drainMeasure58Completions() {
@@ -103,10 +109,14 @@ func emitMeasure58Completions(pending []measure58Completion, dropped int) {
 		return
 	}
 	for _, completion := range pending {
-		measure58Trace(map[string]any{
+		row := map[string]any{
 			"event": "mf-step-completed", "engine_id": completion.engine,
 			"trace_sequence": completion.sequence, "utc_ns": completion.utcNS,
-		})
+		}
+		if completion.kind != "" {
+			row["event"], row["notice"], row["has_wake"] = "mf-notice", completion.kind, completion.wake
+		}
+		measure58Trace(row)
 	}
 	if dropped != 0 {
 		measure58Trace(map[string]any{"event": "mf-step-trace-overflow", "dropped": dropped})

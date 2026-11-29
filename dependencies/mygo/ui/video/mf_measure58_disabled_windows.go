@@ -20,4 +20,6 @@ func stampMeasure58Event() measure58Stamp { return measure58Stamp{} }
 
 func (*mfEngine) recordMeasure58StepCompleted() {}
 
+func (*mfEngine) recordMeasure58WakeEvent(uint32, bool) {}
+
 func (*mfEngine) traceMeasure58Frame(uintptr, int64, bool, mfStepDecision, measure58Stamp, uintptr) {}

@@ -149,6 +149,30 @@ FrameStep の追試は別の新規セッションで、一時停止して `MYGO_
 - 修正後の合格条件は `logical_seeks_while_held=0`、`logical_seeks_after_release=1`、`native_seeks_while_held=0`、`native_seeks_after_release=1`、`logical_and_native_targets_match=true` です。最終の論理コマンドは `slider-release`。`seek` はアプリが `VideoPlayer.Seek` を呼ぶ直前の記録、`mf-seek` は Media Foundation の `SetCurrentTime` 実呼び出しで、HRESULT も記録します。違った場合は件数と目標を併記します。
 - 解放後の最終 PTS、目視時間、再生中の進行、停止中の停止維持と目標映像、F8–F9 全体および解放後 10 秒の GET・重複を比較します。シーク回数の改善と、停止中に目標映像が出るかは別に判定します。初回映像が出ない試行は開始前失敗として残します。
 
+## 停止中の目標映像と描画要求を切り分ける
+
+NucBox の `c62f8810a506c2dc3cb6f4a41906f8e24ec5748d` では、同条件の 2 秒ドラッグ各 3 回で、論理 Seek・Media Foundation とも押下中 0／解放後 1、最終目標一致、HRESULT 0 でした。再生中は 4.400–4.403 秒で目標映像を転送し、3/3 が観測終了まで進行、GET／重複は各 11／0（修正前 30–39／7–13）。停止中は FrameStep 0、GET／重複は各 3／0（修正前 32／0）で、3/3 が約 20 秒間、約 5.4 秒の映像を表示していました。目標 PTS 566.069 秒の転送は F9 直前か同じ時刻帯に初めて記録され、2 回は直後に表示も更新しました。通常版で公開 `sm9` のシーク画像が出た後、停止から再開して 6.95 秒の進行を確認できなかった観測は別条件です。
+
+通常の停止中は定期描画を要求しません。Media Foundation の `Seeked` などはウィンドウを起こしますが、`OnVideoStreamTick` は実際に `Video` を描画するフレームで呼ばれます。従来の F9 もビューを組み立て、計測を止める処理はその後です。入力と転送時刻の相関から、最初にフレームを取得可能だった時刻までは分かりません。合成テストでは、通知のない遅延フレームが放置中は照会されず、F9 または再描画で表示されることを確認しています。
+
+前節と同じローカル素材、500 ms ＋ 128 KiB/s/要求、初回映像を確認して約 5.5 秒で一時停止、F8 → F7 で開始します。追加 50 ms 描画を外し、FrameStep 抑止と後続操作の変数を削除します。各条件を新規セッション・別ログで交互に試します。
+
+```powershell
+Remove-Item Env:MYGO_HLS_SUPPRESS_PAUSED_STEP,Env:MYGO_HLS_FOLLOWUP -ErrorAction SilentlyContinue
+$env:MYGO_HLS_POINTER = 'drag'
+$env:MYGO_HLS_PERIODIC_POLL = '0'
+$env:MYGO_HLS_WAKE = 'f9' # redraw / idle / retry も別セッションで実行
+$env:MYGO_HLS_URL = 'http://127.0.0.1:8765/index.m3u8'
+$env:MYGO_HLS_TRACE = "$PWD/wake-f9-player.jsonl"
+.\measure58.test.exe -test.run '^TestMeasure58$' -test.v -test.timeout=0
+```
+
+- `f9` は解放表示から約 20 秒後に F9 を一度押します。F9 を読むビューの開始前と描画処理の後にマーカーを出し、その後に計測を終了します。
+- `redraw` は解放から 20 秒後に一度だけ `Window.Invalidate` を呼びます。キー入力や計測の終了は伴いません。`idle` は解放後の追加描画・入力なしで観測します。どちらも解放から 26 秒以上経ってから窓を閉じ、解析には先頭 24 秒を使います。
+- `retry` は候補の比較です。同じ操作で、現在のシークが停止中に成功し、既存処理が `no_sentinel` で着地フラグを消費した場合だけ、1 秒に 1 回、発行から最大 20 秒の範囲で再描画を要求します。該当目標付近の転送、新しい Seek、Play、失敗、終了で既存の要求をキャンセルします。通常版には組み込んでいません。`idle` と同様、26 秒以上経ってから閉じます。操作競合の確認は別セッションで行い、Play または次の Seek 後に旧世代の `wake-retry-request` が出ないことを見ます。
+
+解析の `wake_observations` は通知、ビュー開始、目標の最初の `S_OK` と実転送、F9 のビュー内かどうか、GET 件数と重複を示します。`redraw` でも最初の新しい描画で転送できれば、F9 固有の入力処理なしでも同じ現象が起きます。`idle` で照会が無ければ、目標フレームの準備時刻は不明です。`retry` は描画だけを要求する候補なので、論理 Seek とネイティブ Seek 各 1・停止維持・追加 GET の有無を別途確認します。画面のタイムコードを併記し、初回映像の失敗は比較から分けて記録します。
+
 | 条件/試行 | Seek 数 | segment GET 数 / 重複 URL+Range 数 | 最終 Seek →位置が連続進行するまで ms | 目視/音声の再開 ms | エラー |
 |---|---:|---:|---:|---:|---|
 | baseline / playing-drag-1 | 未測定 | 未測定 | 未測定 | 未測定 | 未測定 |
@@ -164,5 +188,5 @@ FrameStep の追試は別の新規セッションで、一時停止して `MYGO_
 - [ ] NucBox: 未取得区間の約 2 秒ドラッグ、帯域制限、再生中と停止中の比較
 - [ ] 問題が再現した場合のみ製品修正と同条件での回帰比較
 
-終了時はサーバーを Ctrl+C で止め、測定ウィンドウを閉じます。設定した変数は `Remove-Item Env:MYGO_HLS_URL,Env:MYGO_HLS_TRACE,Env:MYGO_HLS_POINTER,Env:MYGO_HLS_FOLLOWUP,Env:MYGO_HLS_PERIODIC_POLL,Env:MYGO_HLS_SUPPRESS_PAUSED_STEP -ErrorAction SilentlyContinue` で削除します。
+終了時はサーバーを Ctrl+C で止め、測定ウィンドウを閉じます。設定した変数は `Remove-Item Env:MYGO_HLS_URL,Env:MYGO_HLS_TRACE,Env:MYGO_HLS_POINTER,Env:MYGO_HLS_FOLLOWUP,Env:MYGO_HLS_PERIODIC_POLL,Env:MYGO_HLS_SUPPRESS_PAUSED_STEP,Env:MYGO_HLS_WAKE -ErrorAction SilentlyContinue` で削除します。
 システムの回線設定や防御設定は変更しない。

@@ -4,6 +4,42 @@ from summarize import segment_ends, summarize
 
 
 class TrialSummary(unittest.TestCase):
+    def test_wake_control_separates_f9_frame_neutral_request_and_no_poll(self):
+        second = 1_000_000_000
+        target = 566 * second
+        config = dict(event="config", wake="f9", utc_ns=-1)
+        start = dict(event="trial-start", trial=1, ready=True, paused=True, utc_ns=0)
+        up = dict(event="pointer", kind="up", utc_ns=second)
+        seek = dict(event="mf-seek", target_ns=target, engine_id=1, issued_seek=2, trace_sequence=1,
+                    utc_ns=second+1, hresult=0)
+        notice = dict(event="mf-notice", utc_ns=4*second, has_wake=True, notice="seeked")
+        early = dict(event="mf-frame", tick_hresult=1, transferred=False, engine_id=1, issued_seek=2, utc_ns=5*second)
+        mark = dict(event="wake-f9-before-view", utc_ns=21*second)
+        frame = dict(early, tick_hresult=0, pts_100ns=target//100, transferred=True, utc_ns=21*second+1)
+        done = dict(event="wake-f9-after-view", utc_ns=21*second+2)
+        end = dict(event="trial-end", trial=1, utc_ns=26*second)
+        prefix = [config, start, up, seek, notice, early]
+        trial, = summarize(prefix + [mark, frame, done, end], [])
+        wake = trial["wake_observations"]
+        self.assertTrue(wake["transfer_during_f9_view"])
+        self.assertEqual(wake["first_transfer_ms"], 20_000)
+        self.assertEqual(wake["last_poll_before_control_ms"], 4000)
+        self.assertEqual(wake["notices"], [dict(at_ms=3000, notice="seeked", has_wake=True)])
+
+        config["wake"] = "redraw"
+        trial, = summarize(prefix + [dict(mark, event="wake-neutral-request"), frame, end], [])
+        wake = trial["wake_observations"]
+        self.assertEqual(wake["control_ms"], 20_000)
+        self.assertEqual(wake["first_transfer_ms"], 20_000)
+        self.assertFalse(wake["transfer_during_f9_view"])
+
+        config["wake"] = "idle"
+        trial, = summarize(prefix + [dict(frame, utc_ns=26*second), end], [])
+        wake = trial["wake_observations"]
+        self.assertIsNone(wake["first_ready_poll_ms"])
+        self.assertIsNone(wake["first_transfer_ms"])
+        self.assertEqual(wake["target_polls"], 1)
+
     def test_pointer_release_times_playback_and_held_seek_counts(self):
         second = 1_000_000_000
         target = 566 * second
