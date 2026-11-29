@@ -321,18 +321,18 @@ func coreSwitch(c *context, on *bool) *node {
 
 // Slider creates a slider setting *value between lo and hi.
 func coreSlider(c *context, value *float64, lo, hi float64) *node {
-	return slider(c, value, lo, hi, 0)
+	return slider(c, value, lo, hi, 0, nil)
 }
 
 // StepSlider creates a slider setting *value to lo or a multiple of step
 // from it, up to hi, with a tick mark at each, as AppKit's sliders with
 // tick marks: dragging snaps to them, and the arrows step by step.
 func coreStepSlider(c *context, value *float64, lo, hi, step float64) *node {
-	return slider(c, value, lo, hi, step)
+	return slider(c, value, lo, hi, step, nil)
 }
 
 // slider creates a Slider, or with step a StepSlider.
-func slider(c *context, value *float64, lo, hi, step float64) *node {
+func slider(c *context, value *float64, lo, hi, step float64, scrub *SliderScrub) *node {
 	t := c.theme
 	// The knob, a capsule like AppKit's, moves across the content box,
 	// half of it inside the padding on each side, so it stays on the
@@ -344,16 +344,28 @@ func slider(c *context, value *float64, lo, hi, step float64) *node {
 	if ticks > 0 {
 		s.Height(t.Space(7))
 	}
-	frac := fraction(*value, lo, hi)
+	if scrub != nil {
+		valueBinding[sliderValue](s).scrub = scrub
+		st := s.st
+		s.HandleInput(func(ev InputEvent) bool { return scrub.input(st, lo, hi, ev) })
+	}
 	// Right to left, lo is at the right (sliderInput), and the track
 	// fills from there.
 	rtl := s.rtl()
-	if rtl {
-		frac = 1 - frac
-	}
+	at := *value
 	held := s.Animate("held", b2f(s.st.pressedPrimary()), 150*time.Millisecond)
 	fill := c.accent(t)
 	s.Draw(func(p *Painter, r Rect) {
+		displayAt := at
+		if scrub != nil {
+			if preview, ok := scrub.Preview(); ok {
+				displayAt = preview
+			}
+		}
+		frac := fraction(displayAt, lo, hi)
+		if rtl {
+			frac = 1 - frac
+		}
 		// As thick as Progress; above the ticks.
 		h := t.Space(1.5)
 		cy := r.Y + t.Space(2.5)

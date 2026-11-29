@@ -139,6 +139,16 @@ $env:MYGO_HLS_TRACE = "$PWD/drag-player.jsonl"
 
 FrameStep の追試は別の新規セッションで、一時停止して `MYGO_HLS_POINTER='click'` にします。同じ入力経路・目標で一度だけ押下し、100 ms 後に離します。これを以前の手動単一クリックと比較します。はじめは追加 50 ms 描画を外し、必要ならその変数を削除して描画ありと比較します。`accepted_frame_step_calls` と `frame_step_completion_events` を集計し、どちらも観測した試行だけを候補とします。競合を測るアームでは `MYGO_HLS_FOLLOWUP='play'` または `'seek'` を設定し、`fixed_followup_order` で本当に完了前だった試行を分けます。FrameStep の条件を強制しません。解析器の合成テストは既知の順序を与えて集計を検証します。
 
+## 修正前後の比較
+
+修正前 `e5aca3a3e595596e69ed7907bd65ec1f3a74ef90` の NucBox 実機では、低速 HLS での 2 秒ドラッグ 6 回（再生中 3・停止中 3）で、19 回の入力移動に対し押下中の論理 Seek が 300–339 回、解放後は 0 回でした。停止中は 3/3 で解放後の転送がなく、約 35.4 秒の映像のまま停止を維持しました（目標 566.069 秒）。FrameStep 発行／完了は 92/92、83/83、79/79。再生中の目標転送は 2.128–5.297 秒、2/3 で続く転送に約 16 秒の空白がありました。F8–F9 の重複 GET は再生中 7/9/13、停止中 0、解放後 10 秒の重複は全て 0 でした。クリック試行は複数の中間目標が混ざり、対照に使えません。初回映像タイムアウトが 1 起動ありました。
+
+修正後は押下中に時間表示とつまみだけを更新します。解放時に最後の位置を 1 回だけ送ります。途中でキャンセル、フォーカス喪失、動画の切替、別のシークや再生・停止操作があればプレビューを破棄します。FrameStep の条件は維持しています。
+
+- 比較には修正前の [計測 artifact 15290131847](https://github.com/sh4869221b/niconico-desktop-mygo/actions/runs/46211401120/artifacts/15290131847) と、PR 記載の修正後 `MyGo-HLS-measure58-win-x64` を使います。同じ 600 秒フィクスチャ、開始約 5.5 秒、セグメント 30 以降は 500 ms ＋ 128 KiB/s/要求、追加の 50 ms 描画なし、`MYGO_HLS_POINTER='drag'`、各試行で新規ウィンドウと新規ログという条件をそろえます。再生中と停止中をそれぞれ各ビルドで 3 回以上測ります。通常版 CI artifact も別に生成します。固定入力とローカル HLS の比較には計測 artifact を使います。
+- 修正後の合格条件は `logical_seeks_while_held=0`、`logical_seeks_after_release=1`、`native_seeks_while_held=0`、`native_seeks_after_release=1`、`logical_and_native_targets_match=true` です。最終の論理コマンドは `slider-release`。`seek` はアプリが `VideoPlayer.Seek` を呼ぶ直前の記録、`mf-seek` は Media Foundation の `SetCurrentTime` 実呼び出しで、HRESULT も記録します。違った場合は件数と目標を併記します。
+- 解放後の最終 PTS、目視時間、再生中の進行、停止中の停止維持と目標映像、F8–F9 全体および解放後 10 秒の GET・重複を比較します。シーク回数の改善と、停止中に目標映像が出るかは別に判定します。初回映像が出ない試行は開始前失敗として残します。
+
 | 条件/試行 | Seek 数 | segment GET 数 / 重複 URL+Range 数 | 最終 Seek →位置が連続進行するまで ms | 目視/音声の再開 ms | エラー |
 |---|---:|---:|---:|---:|---|
 | baseline / playing-drag-1 | 未測定 | 未測定 | 未測定 | 未測定 | 未測定 |

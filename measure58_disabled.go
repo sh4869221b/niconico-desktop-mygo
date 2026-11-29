@@ -8,7 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func traceSeek58(time.Duration) {}
+func traceSeek58(time.Duration, string) {}
 
 func traceNativeFailure58(string) {}
 

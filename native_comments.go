@@ -184,8 +184,7 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 				ui.Text(c, "▶").Label("現在のコメント")
 			}
 			if ui.Button(c.Key("comment-time"), label).Label(label + "へ移動").Tooltip("このコメントの時刻へ移動（一時停止は保持）").Disabled(n.stream == nil).Clicked() {
-				n.stream.Seek(time.Duration(row.VposMs) * time.Millisecond)
-				n.follow.positioned = false
+				n.seek(time.Duration(row.VposMs)*time.Millisecond, "comment")
 			}
 			ui.Text(c, row.Body).Grow(1).MinWidth(0).Wrap()
 		})

@@ -35,9 +35,9 @@ func TestMain(m *testing.M) {
 
 var seek58Log *json.Encoder
 
-func traceSeek58(target time.Duration) {
+func traceSeek58(target time.Duration, source string) {
 	if seek58Log != nil {
-		_ = seek58Log.Encode(map[string]any{"event": "seek", "utc_ns": time.Now().UnixNano(), "target_ns": target.Nanoseconds()})
+		_ = seek58Log.Encode(map[string]any{"event": "seek", "utc_ns": time.Now().UnixNano(), "target_ns": target.Nanoseconds(), "source": source})
 	}
 }
 
@@ -146,8 +146,7 @@ func TestMeasure58(t *testing.T) {
 			if startInput && pointerMode == "" {
 				scripted = true
 				mark("fixed-seek-start")
-				traceSeek58(firstTarget)
-				s.Seek(firstTarget)
+				n.seek(firstTarget, "fixture")
 			}
 			measure58Track = seekTrack58{}
 			b.drawPlayer(p, c)
@@ -171,11 +170,10 @@ func TestMeasure58(t *testing.T) {
 					switch command {
 					case "play":
 						mark("fixed-followup-play")
-						toggleNativePlayback(s)
+						n.togglePlayback()
 					case "seek":
 						mark("fixed-followup-seek")
-						traceSeek58(nextTarget)
-						s.Seek(nextTarget)
+						n.seek(nextTarget, "fixture")
 					}
 				}
 			}
@@ -206,6 +204,7 @@ func TestMeasure58(t *testing.T) {
 				c.After(50 * time.Millisecond)
 			}
 		})})
+		p.win.OnBlur(p.cancelNativeScrub)
 		p.win.OnClosed(func() {
 			video.SetMeasure58Trace(nil)
 			if inTrial {

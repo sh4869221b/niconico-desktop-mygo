@@ -204,6 +204,9 @@ def pointer_observations(events, seeks, samples, requests):
     release = up["utc_ns"]
     during = [r for r in seeks if down["utc_ns"] <= r["utc_ns"] < release]
     after = [r for r in seeks if release <= r["utc_ns"]]
+    native = [r for r in events if r["event"] == "mf-seek" and r["utc_ns"] >= down["utc_ns"]]
+    native_held = [r for r in native if r["utc_ns"] < release]
+    matches = [r["target_ns"] for r in during + after] == [r["target_ns"] for r in native]
     last = (during + after)[-1] if during or after else None
     final = next((r for r in reversed(events) if r["event"] == "mf-seek" and "issued_seek" in r and last
                   and r["utc_ns"] >= last["utc_ns"] and r["target_ns"] == last["target_ns"]), None)
@@ -236,6 +239,9 @@ def pointer_observations(events, seeks, samples, requests):
     return dict(
         state="complete", held_ms=ms(release - down["utc_ns"]), planned_ms=ms(up["planned_ns"]), moves=len(pointer) - 2,
         logical_seeks_while_held=len(during), logical_seeks_after_release=len(after), intended_target_ns=up["target_ns"],
+        logical_seek_sources=Counter(r.get("source", "unlabeled") for r in during + after),
+        native_seeks_while_held=len(native_held), native_seeks_after_release=len(native) - len(native_held),
+        logical_and_native_targets_match=matches,
         final_target_ns=last["target_ns"] if last else None, native_final_seek_hresult=final["hresult"] if final else None,
         target_matches_released_position=last is not None and abs(last["target_ns"] - up["target_ns"]) <= TARGET_TOLERANCE_NS,
         first_final_target_pts_100ns=first["pts_100ns"] if first else None,
