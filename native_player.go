@@ -25,6 +25,7 @@ type nativePlayer struct {
 	commentViewport       ui.Rect
 	status, commentNotice string
 	startAt               time.Duration
+	scrub                 ui.SliderScrub
 	showComments          bool
 	recorded              bool
 	hideCommentPanel      bool
@@ -72,12 +73,19 @@ type nativeCommentData struct {
 
 func (p *playerWindow) stopNative() {
 	if n := p.native; n != nil {
+		n.scrub.Cancel()
 		n.cancel()
 		if n.stream != nil {
 			n.stream.Close()
 		}
 
 		p.native = nil
+	}
+}
+
+func (p *playerWindow) cancelNativeScrub() {
+	if p.native != nil {
+		p.native.scrub.Cancel()
 	}
 }
 
@@ -166,6 +174,8 @@ func newNativeAttempt(route screenRoute, at time.Duration, paused bool, cancel c
 }
 
 func (n *nativePlayer) failStream(message string) {
+	traceNativeFailure58(message)
+	n.scrub.Cancel()
 	if n.startAt > 0 {
 		n.retryAt = n.startAt
 	}
@@ -350,7 +360,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 		if s.Ready() && !s.Preparing() {
 			n.installComments(b.commentNG.blocked)
 			if n.startAt > 0 && duration > 0 {
-				s.Seek(min(n.startAt, duration))
+				n.seek(min(n.startAt, duration), "startup")
 				n.startAt = 0
 			}
 			if !n.recorded {
@@ -397,14 +407,16 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 					label = "一時停止"
 				}
 				if playerToggleButton(c, ui.Button(c, label).Tooltip("Space: 再生・一時停止")) {
-					toggleNativePlayback(s)
+					n.togglePlayback()
 				}
-				seconds := current.Seconds()
-				if duration > 0 && ui.Slider(c, &seconds, 0, duration.Seconds()).Grow(1).MinWidth(50).Label("再生位置").Value(formatPlaybackTime(current)).Tooltip("矢印: 5秒移動 / Page Up・Down: 30秒移動 / Home・End: 先頭・末尾").Disabled(s.Preparing()).KeyboardStep(5, 30).Changed() {
-					s.Seek(time.Duration(seconds * float64(time.Second)))
-					n.follow.positioned = false
+				if target, changed := drawNativeSeekSlider(c, current, duration, s.Preparing(), &n.scrub); changed {
+					n.seek(target, "slider-adjustment")
 				}
-				ui.Text(c, formatPlaybackTime(current)+" / "+formatPlaybackDuration(duration))
+				displayAt := current
+				if preview, ok := n.scrub.Preview(); ok {
+					displayAt = time.Duration(preview * float64(time.Second))
+				}
+				ui.Text(c, formatPlaybackTime(displayAt)+" / "+formatPlaybackDuration(duration))
 				volume := s.Volume() * 100
 				if ui.Slider(c, &volume, 0, 100).Step(1).Width(94).Label("音量").Changed() {
 					b.nativeVolume = volume
@@ -431,7 +443,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 	if !c.FocusTakesText() && !n.commentList.FocusWithin(c) {
 		if playerToggleShortcut(c, ui.KeySpace) {
 			if n.stream != nil {
-				toggleNativePlayback(n.stream)
+				n.togglePlayback()
 			} else if n.loadingStream {
 				n.pauseRequested = !n.pauseRequested
 			}
@@ -448,6 +460,29 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 			p.win.SetFullScreen(false)
 		}
 	}
+	// Process keyboard, comment and playback actions before a pointer release
+	// can commit, so an action in the same frame can supersede the preview.
+	if !c.WindowActive() || p.native != n || n.stream == nil || n.stream.Preparing() {
+		n.scrub.Cancel()
+	} else if seconds, released := n.scrub.Commit(); released {
+		if duration := n.stream.Duration(); duration > 0 {
+			n.seek(min(time.Duration(seconds*float64(time.Second)), duration), "slider-release")
+		}
+	}
+}
+
+func drawNativeSeekSlider(c *ui.Context, current, duration time.Duration, preparing bool, scrub *ui.SliderScrub) (time.Duration, bool) {
+	if preparing || duration <= 0 || !c.WindowActive() {
+		scrub.Cancel()
+	}
+	if duration <= 0 {
+		return 0, false
+	}
+	seconds := current.Seconds()
+	slider := ui.ScrubSlider(c, &seconds, 0, duration.Seconds(), scrub).Grow(1).MinWidth(50).Label("再生位置").Value(formatPlaybackTime(current)).Tooltip("矢印: 5秒移動 / Page Up・Down: 30秒移動 / Home・End: 先頭・末尾").Disabled(preparing).KeyboardStep(5, 30)
+	traceSeekSlider58(c, slider)
+	changed := slider.Changed()
+	return time.Duration(seconds * float64(time.Second)), changed
 }
 
 func playerToggleShortcut(c *ui.Context, key ui.Key) bool {
@@ -487,6 +522,22 @@ func formatPlaybackDuration(d time.Duration) string {
 	return formatPlaybackTime(d)
 }
 
+func (n *nativePlayer) seek(at time.Duration, source string) {
+	n.scrub.Cancel()
+	if n.stream != nil {
+		traceSeek58(at, source)
+		n.stream.Seek(at)
+		n.follow.positioned = false
+	}
+}
+
+func (n *nativePlayer) togglePlayback() {
+	n.scrub.Cancel()
+	if n.stream != nil {
+		toggleNativePlayback(n.stream)
+	}
+}
+
 func toggleNativePlayback(s *ui.VideoPlayer) {
 	if s.Playing() {
 		s.Pause()
@@ -506,7 +557,7 @@ func drawNativeVideo(c *ui.Context, n *nativePlayer, current time.Duration) {
 				return x >= picture.X && x < picture.X+picture.W && y >= picture.Y && y < picture.Y+picture.H
 			}).Cursor(ui.CursorPointer)
 			if view.Clicked() {
-				toggleNativePlayback(s)
+				n.togglePlayback()
 			}
 		}
 		if n.showComments && s.Ready() && !s.Preparing() && len(n.comments) > 0 {

@@ -179,6 +179,15 @@ func radioInput[T comparable](n *node) {
 type sliderValue struct {
 	value        *float64
 	lo, hi, step float64
+	scrub        *SliderScrub
+}
+
+func horizontalSliderValue(st *state, x float32, lo, hi float64, rtl bool) float64 {
+	f := (x + st.x - st.cx) / st.cw
+	if rtl {
+		f = 1 - f
+	}
+	return lo + float64(max(0, min(1, f)))*(hi-lo)
 }
 
 func sliderInput(n *node) {
@@ -201,20 +210,13 @@ func sliderInput(n *node) {
 		}
 	}
 	st, rt := n.st, n.c.rt
-	if st.pressedPrimary() {
+	if st.pressedPrimary() && b.scrub == nil {
 		x, y := st.local(st.pointer(rt))
-		x += st.x
 		y += st.y
 		if settings.vertical && st.ch > 0 {
 			set(b.lo + float64(max(0, min(1, 1-(y-st.cy)/st.ch)))*(b.hi-b.lo))
 		} else if !settings.vertical && st.cw > 0 {
-			f := (x - st.cx) / st.cw
-			if n.rtl() {
-				// Right to left, lo is at the right, as AppKit's sliders
-				// and browsers' ranges go.
-				f = 1 - f
-			}
-			set(b.lo + float64(max(0, min(1, f)))*(b.hi-b.lo))
+			set(horizontalSliderValue(st, x, b.lo, b.hi, n.rtl()))
 		}
 	}
 	if step <= 0 {
@@ -247,6 +249,11 @@ func sliderInput(n *node) {
 		set(b.lo)
 	case n.Shortcut(0, KeyEnd):
 		set(b.hi)
+	default:
+		return
+	}
+	if b.scrub != nil {
+		b.scrub.Cancel()
 	}
 }
 

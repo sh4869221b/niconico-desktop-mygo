@@ -113,7 +113,12 @@ func (v *videoEngine) seek(d time.Duration) {
 	if v.closed || v.preparing != nil {
 		return
 	}
-	v.e.Seek(max(d, 0))
+	d = max(d, 0)
+	if e, ok := v.e.(media.PausedSeeker); ok && v.paused && v.ready {
+		e.SeekPaused(d)
+	} else {
+		v.e.Seek(d)
+	}
 	if v.state == media.Ended {
 		v.state = media.Ready
 	}
@@ -208,6 +213,12 @@ func (v *videoEngine) advance(c *context, p *VideoPlayer) {
 	// it loads, which AVFoundation would wait for on the main thread.
 	if v.preparing != nil && v.err == nil || v.playing() && !v.held && v.state != media.Loading {
 		v.askNext(c, p)
+	} else if v.paused && v.err == nil {
+		if e, ok := v.e.(media.PausedSeeker); ok {
+			if delay := e.PausedSeekFrameDelay(c.now); delay > 0 {
+				c.After(delay)
+			}
+		}
 	}
 }
 
