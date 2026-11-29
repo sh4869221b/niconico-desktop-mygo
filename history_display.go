@@ -29,6 +29,7 @@ func (b *browser) rememberPlayerPreviousView(p *playerWindow, key string) {
 	if key == "" || p.previousViewKey == key {
 		return
 	}
+	p.previousViewVisit++
 	p.previousViewKey, p.previousViewAt = key, b.lastViewedAt(key)
 }
 

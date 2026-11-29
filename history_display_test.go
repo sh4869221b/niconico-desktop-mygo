@@ -92,3 +92,45 @@ func TestPreviousViewHiddenForFirstPlayback(t *testing.T) {
 		t.Fatal("the next visit should snapshot the first visit")
 	}
 }
+
+func TestUndoHistoryRemovalRestoresOnlySamePlaybackVisit(t *testing.T) {
+	for _, next := range []string{"same visit", "restarted video", "different video"} {
+		t.Run(next, func(t *testing.T) {
+			previous := time.Date(2026, 11, 28, 21, 34, 0, 0, time.Local)
+			e := entry{URL: home + "watch/sm9", Kind: "動画", Title: "動画", LastViewedAt: previous}
+			p := &playerWindow{target: e.URL, mode: webPlayback}
+			b := &browser{player: p, history: true, libraryPath: filepath.Join(t.TempDir(), "library.json"), data: library{History: []entry{e}}}
+			if err := saveLibrary(b.libraryPath, b.data); err != nil {
+				t.Fatal(err)
+			}
+			b.recordVideo(p, p.target, e.Title)
+			current := b.lastViewedAt(e.URL)
+			if current.IsZero() || current.Equal(previous) {
+				t.Fatal("fixture did not record current playback")
+			}
+			b.remove(e)
+			if !p.previousViewAt.IsZero() || !b.lastViewedAt(e.URL).IsZero() {
+				t.Fatal("deletion did not clear the previous-view label or library entry")
+			}
+			switch next {
+			case "restarted video":
+				p.resumeHistory(e.URL)
+				b.rememberPlayerPreviousView(p, e.URL)
+			case "different video":
+				p.resumeHistory(home + "watch/sm10")
+				b.rememberPlayerPreviousView(p, home+"watch/sm10")
+			}
+			b.undoLibraryRemoval()
+			if !b.lastViewedAt(e.URL).Equal(current) {
+				t.Fatal("undo did not restore the last recorded visit to the library")
+			}
+			if next == "same visit" {
+				if !p.previousViewAt.Equal(previous) {
+					t.Fatal("undo did not restore the preceding visit in the open player")
+				}
+			} else if !p.previousViewAt.IsZero() {
+				t.Fatal("undo applied a previous-view label to a different visit")
+			}
+		})
+	}
+}
