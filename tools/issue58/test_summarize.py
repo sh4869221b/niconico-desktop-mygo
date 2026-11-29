@@ -33,6 +33,7 @@ class TrialSummary(unittest.TestCase):
         ])
         trial, = summarize([config, start, up, seek, poll, transfer, end], http, segments, 2010)
         wake = trial["wake_observations"]
+        self.assertTrue(wake["player_trace_covers_24s"])
         timeline = wake["segment_http_timeline"]
         self.assertEqual(wake["segment_gets_after_release_24s"], 4)
         self.assertEqual(timeline["first_retry"]["before"]["by_segment"], {"target": 1})
@@ -47,8 +48,30 @@ class TrialSummary(unittest.TestCase):
         self.assertEqual(timeline["requests"][0]["status"], 206)
         self.assertNotIn("local-fixture", str(timeline))
 
+        near_but_not_matching = dict(transfer, pts_100ns=target//100 + 7_500_000, utc_ns=release+second)
+        due = dict(poll, utc_ns=transfer["utc_ns"])
+        trial, = summarize([config, start, up, seek, poll, near_but_not_matching, due, transfer, end], http, segments, 2010)
+        completion = trial["wake_observations"]["paused_refresh_completion"]
+        self.assertEqual(completion["matching_transfer_ms"], 2000)
+        self.assertEqual(completion["bounded_polls_after_matching_transfer"], 0)
+        self.assertEqual(completion["frame_calls_after_matching_transfer"], 0)
+        self.assertEqual(completion["gets_started_after_last_frame"], 1)
+        self.assertFalse(completion["later_seek_or_play"])
+
+        moved = dict(transfer, utc_ns=release+3*second, transferred=False)
+        play = dict(event="mf-playback-command", command="play", utc_ns=release+4*second, returned_utc_ns=release+4*second+1,
+                    engine_id=7, hresult=0)
+        trial, = summarize([config, start, up, seek, poll, transfer, dict(poll, utc_ns=moved["utc_ns"]), moved, play, end], http)
+        completion = trial["wake_observations"]["paused_refresh_completion"]
+        self.assertEqual(completion["bounded_polls_after_matching_transfer"], 1)
+        self.assertEqual(completion["frame_calls_after_matching_transfer"], 1)
+        self.assertEqual(completion["gets_started_after_last_frame"], 0)
+        self.assertTrue(completion["later_seek_or_play"])
+
         idle, = summarize([dict(config, wake="idle"), start, up, seek, end], http[:2], segments, 2010)
-        timeline = idle["wake_observations"]["segment_http_timeline"]
+        wake = idle["wake_observations"]
+        self.assertIsNone(wake["paused_refresh_completion"])
+        timeline = wake["segment_http_timeline"]
         self.assertIsNone(timeline["first_retry"])
         self.assertIsNone(timeline["target_transfer"])
         self.assertEqual(timeline["matched_clock"]["before"]["gets"], 2)
@@ -90,6 +113,7 @@ class TrialSummary(unittest.TestCase):
         trial, = summarize(prefix + [mark, frame, done, f9_end], [late_get])
         wake = trial["wake_observations"]
         self.assertTrue(wake["transfer_during_f9_view"])
+        self.assertFalse(wake["player_trace_covers_24s"])
         self.assertEqual(wake["first_transfer_ms"], 20_000)
         self.assertEqual(wake["last_poll_before_control_ms"], 4000)
         self.assertEqual(wake["notices"], [dict(at_ms=3000, notice="seeked", has_wake=True)])

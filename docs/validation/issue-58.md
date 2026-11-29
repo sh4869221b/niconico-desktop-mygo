@@ -183,6 +183,8 @@ $env:MYGO_HLS_TRACE = "$PWD/wake-f9-player.jsonl"
 
 NucBox の `9b602d9d9e8c3ed2f54d8e3edeeb14016c04e293` で同じ合成 F7 ドラッグを各 3 回実行すると、`retry` は 3/3 で解放後 2.004–2.006 秒に目標 PTS を転送、`idle` は 0/3 でした。画面は約 26.2 秒後に確認しました。全試行で停止維持、論理／MF Seek とも押下中 0・解放後 1、重複は 0 件でした。解放後 24 秒間のセグメント GET は `retry` 各 12、`idle` 各 2 です。ローカルの停止後再開は Play 成功、時計と転送 PTS の前進を確認しました。通常版 `sm9` はボタンと Space の両方で停止前の連続再生が成立せず、再開は判定不能です。
 
+保存済みログでは、`retry` 各試行の 12 GET は目標フレーム初回転送前に 1、転送後に 11 と分かれました。`idle` は転送がなく各 2。すべて `Range: bytes=0-` のセグメント GET で、manifest・HEAD・同一 URL＋Range の重複はありません。分類は要求開始時刻です。転送後に要求したセグメントの再生利用や、転送バイト数の差はこの集計では未確認です。
+
 同じ実機ログを新しい集計器で読み直せます。プレーヤーや素材の再実行は不要です。
 
 ```powershell
@@ -191,14 +193,21 @@ python tools/issue58/summarize.py retry-01-player.jsonl retry-01-http.jsonl --pl
 
 `wake_observations.segment_http_timeline` は最初の再描画照会、最初の目標 PTS 転送、両アームで共通の解放後 2.010 秒を境に、24 秒窓の GET 開始を分けます。目標、手前、先のセグメントと Range の種別、ステータス、完了／切断、窓内の転送バイト数を照合します。`requests` は解放からの相対時刻と目標からのセグメント番号差のみを持ち、URL やファイル名は含みません。未記録の応答と窓外の完了は区別します。`idle` に目標転送がなければ、転送前後の内訳は空で、固定時刻の内訳を比較に使います。
 
-目標転送前の目標セグメント取得、転送後に始まる後続取得、同じセグメントへの別 Range や途中切断を分けて判断します。後続セグメントの取得が多い場合も、そのデータが表示に使われたかは別の観測が必要です。再描画スケジュールは描画だけを予約し、アプリの追加 Seek は発行しません。同じ `Frame` 内では `OnVideoStreamTick`、既存条件での FrameStep、映像転送が動くため、HTTP の時刻だけで特定の呼び出しが GET を起こしたとは断定できません。
+製品コードでは `Frame` が目標 PTS の 500 ms 以内の転送に成功した時点で、停止シーク用の描画予約を解除します。同じビューでその後に照会する `PausedSeekFrameDelay` は 0 です。ヘッドレスのビュー試験では転送後 30 秒間に追加描画がありません。通常のイベントによるビュー更新は別経路です。
+
+`wake_observations.paused_refresh_completion` は製品と同じ 500 ms の条件を使い、その転送より後に同じシークで発生した `mf-paused-seek-poll`（タイマー対象）、`mf-frame`（理由を問わない照会）、最後の `mf-frame` より後に開始した GET を分けます。同時刻に記録された照会と転送は、プレーヤーの記録順で判定します。`player_trace_covers_24s=true` かつ `later_seek_or_play=false` の試行でタイマー照会が 0、最後のフレーム照会より後にも GET があれば、後続取得には新しい描画照会が不要だったと確認できます。これでも Media Foundation がいつ先読みを計画したかや、取得データの用途は分かりません。タイマー照会が残る場合は世代と PTS を確認します。
+
+`SetPreload` は先読みのヒントで、読み込み済みの HLS を停止位置で帯域制限する契約はありません。`StopBuffering` はバイトストリームの機能です。この再生経路は `SetSource(URL)` で、アプリは Media Foundation 内部の HLS バイトストリームを保持していません。リレーで GET を拒否・切断する方法は再開時に必要なデータやエラー回復にも影響し得るため、この段階で帯域制御は追加しません。[Media Engine の先読みヒント](https://learn.microsoft.com/en-us/windows/win32/api/mfmediaengine/ne-mfmediaengine-mf_media_engine_preload) · [StopBuffering の仕様](https://learn.microsoft.com/en-us/windows/win32/api/mfidl/nf-mfidl-imfbytestreambuffering-stopbuffering)
+
+保存済みログの判定が曖昧な場合は、同じ素材・低速条件の新規 `retry` と `redraw` を比較します。目標転送後 3 秒間に絞って、追加照会なしの試行で開始した GET、目標からのセグメント番号差、実際の送信バイトを比較します。再描画条件の転送が解放後 20 秒付近でも、両アームとも解放後 24 秒の窓に収まります。停止維持、Seek 1 回、通常の Play 後に時計と転送 PTS の両方が進むことは別の試行で確認します。
 
 ### 通常の Pause → Play を別に確認する
 
 通常版 `sm9` では位置と画面が 1.3800027 秒のまま 6.198 秒間進まなかった観測があります。UI の再生ラベルはプレーヤーの操作意図を示し、映像や時計の前進を確認する値ではありません。通常経路は選択された Play を `IMFMediaEngine::Play` へ渡します。`sm9` の観測にはネイティブの HRESULT・通知・転送 PTS が揃っておらず、停止シークと同じ原因か、Play 認識・デコーダー・配信のどこで止まったかは未特定です。
 
-1. 通常版の隔離プロファイルで公開 `sm9` を新しく開き、先に時計と映像の進行を確認します。通常のボタンで停止し 2 秒待ってから再生し、ボタン文言、バッファ表示、時計、映像の変化をその後 8 秒観測します。同じ動画の新しいセッションで Space の経路も比較します。時計と異なる時刻の映像がともに進むことを合格とします。
-2. ローカル経路では条件を分けて `Remove-Item Env:MYGO_HLS_POINTER,Env:MYGO_HLS_FOLLOWUP,Env:MYGO_HLS_SUPPRESS_PAUSED_STEP -ErrorAction SilentlyContinue`、`$env:MYGO_HLS_WAKE='resume'`、`$env:MYGO_HLS_PERIODIC_POLL='0'` とし、同じ計測 EXE を別ログで起動します。進行中に F8 → Pause → 2 秒待機 → Play → 8 秒観測 → F9。F7 は使いません。`summarize.py` の `resume_observations` でネイティブ呼び出し有無・HRESULT・`playing`/`waiting` 通知と、時計と転送 PTS の両方が 250 ms 進んだ時刻を照合します。ここで再現しても、公開経路と同種かは別途比較します。
+1. 通常版の隔離プロファイルで公開 `sm9` を新しく開き、シークや停止の前に初回映像と、続く 8 秒間の時計・映像を確認します。表示された段階（配信準備、最初の映像待ち、再バッファ）と、失敗した場合は UI の要約と HRESULT／HTTP ステータスだけを記録します。公開 `sm1097445` を独自プレーヤーで、`sm9` を公式 WebView でも別ウィンドウで試すと、動画固有、公式配信、独自再生経路を切り分けられます。URL のクエリ、Cookie、配信ログは共有しません。
+2. 独自プレーヤーの連続再生を確認できた試行でだけ、通常のボタンで停止し 2 秒待ってから再生し、ボタン文言、バッファ表示、時計、映像の変化をその後 8 秒観測します。同じ動画の新しいセッションで Space も比較します。時計と異なる時刻の映像がともに進むことを合格とします。
+3. ローカル経路では条件を分けて `Remove-Item Env:MYGO_HLS_POINTER,Env:MYGO_HLS_FOLLOWUP,Env:MYGO_HLS_SUPPRESS_PAUSED_STEP -ErrorAction SilentlyContinue`、`$env:MYGO_HLS_WAKE='resume'`、`$env:MYGO_HLS_PERIODIC_POLL='0'` とし、同じ計測 EXE を別ログで起動します。進行中に F8 → Pause → 2 秒待機 → Play → 8 秒観測 → F9。F7 は使いません。`summarize.py` の `resume_observations` でネイティブ呼び出し有無・HRESULT・`playing`/`waiting` 通知と、時計と転送 PTS の両方が 250 ms 進んだ時刻を照合します。ここで再現しても、公開経路と同種かは別途比較します。
 
 | 条件/試行 | Seek 数 | segment GET 数 / 重複 URL+Range 数 | 最終 Seek →位置が連続進行するまで ms | 目視/音声の再開 ms | エラー |
 |---|---:|---:|---:|---:|---|

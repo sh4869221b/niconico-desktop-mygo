@@ -315,6 +315,32 @@ def segment_http_timeline(gets, responses, segments, target_ns, release, limit, 
     )
 
 
+def paused_refresh_completion(events, seek, frames, retries, gets, release):
+    # Match the production cancellation condition, which is narrower than
+    # the general 2 s reporting tolerance for a seek landing.
+    target = seek["target_ns"] // 100
+    matching = next((r for r in frames if r["transferred"] and r["tick_hresult"] == 0
+                     and r["pts_100ns"] >= 0 and abs(r["pts_100ns"] - target) <= 5_000_000), None)
+    if matching is None:
+        return None
+    # Poll and transfer can have the same UTC clock value. The UI-thread
+    # emission order distinguishes the poll that actually made the transfer.
+    position = next(i for i, r in enumerate(events) if r is matching)
+    seek_position = next(i for i, r in enumerate(events) if r is seek)
+    tail_ids = {id(r) for r in events[position+1:]}
+    last_frame = max(r["utc_ns"] for r in frames)
+    return dict(
+        matching_transfer_ms=ms(matching["utc_ns"] - release),
+        later_seek_or_play=any(r.get("engine_id") == seek["engine_id"]
+                               and (r["event"] == "mf-seek" or r["event"] == "mf-playback-command" and r["command"] == "play")
+                               for r in events[seek_position+1:]),
+        bounded_polls_after_matching_transfer=sum(r["event"] == "mf-paused-seek-poll" and id(r) in tail_ids for r in retries),
+        frame_calls_after_matching_transfer=sum(id(r) in tail_ids for r in frames),
+        last_frame_ms=ms(last_frame - release),
+        gets_started_after_last_frame=sum(r["utc_ns"] > last_frame for r in gets),
+    )
+
+
 def wake_observations(mode, events, requests, responses, segments, compare_cut_ms):
     if not mode or mode == "resume":
         return None
@@ -340,6 +366,7 @@ def wake_observations(mode, events, requests, responses, segments, compare_cut_m
     gets = [r for r in requests if release <= r["utc_ns"] <= limit]
     return dict(
         mode=mode, state="seek_observed" if seek else "no_native_seek_after_release",
+        player_trace_covers_24s=any(r["utc_ns"] >= limit for r in events),
         paused_wake_armed=seek.get("paused_wake_armed") if seek else None,
         view_begins_ms=[since_release(r) for r in after if r["event"] == "wake-view-start"],
         target_polls=len(frames), last_poll_before_control_ms=since_release(next((r for r in reversed(frames)
@@ -355,6 +382,7 @@ def wake_observations(mode, events, requests, responses, segments, compare_cut_m
         segment_gets_after_release_24s=len(gets), duplicate_url_range_after_release_24s=len(gets)-len({(r["path"], r["range"]) for r in gets}),
         segment_http_timeline=segment_http_timeline(gets, responses, segments, seek["target_ns"] if seek else None,
                                                      release, limit, next(iter(retries), None), transferred, compare_cut_ms),
+        paused_refresh_completion=paused_refresh_completion(after, seek, frames, retries, gets, release) if seek else None,
     )
 
 
