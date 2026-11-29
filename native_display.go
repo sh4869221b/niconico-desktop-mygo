@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/settingsfile"
 )
 
 type nativeDisplayPreferences struct {
@@ -48,7 +49,7 @@ func (b *browser) applyNativeDisplay(n *nativePlayer, reduceMotion bool) {
 func (b *browser) saveNativeDisplay() {
 	data, err := json.Marshal(b.nativeDisplay)
 	if err == nil && b.nativeDisplayPath() != "" {
-		err = writeSettings(b.nativeDisplayPath(), data)
+		err = settingsfile.Write(b.nativeDisplayPath(), data)
 	} else {
 		err = errors.New("no settings path")
 	}

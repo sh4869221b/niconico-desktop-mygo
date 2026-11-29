@@ -3,11 +3,10 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
-	"path/filepath"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/settingsfile"
 )
 
 type playbackMode string
@@ -18,22 +17,14 @@ const (
 )
 
 func loadPlayback(path string) (playbackMode, error) {
-	f, err := os.Open(path)
+	var prefs struct {
+		Player playbackMode `json:"player"`
+	}
+	err := settingsfile.ReadJSON(path, &prefs)
 	if errors.Is(err, os.ErrNotExist) {
 		return webPlayback, nil
 	}
 	if err != nil {
-		return webPlayback, err
-	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, 4097))
-	if err != nil || len(b) > 4096 {
-		return webPlayback, errors.New("invalid settings file")
-	}
-	var prefs struct {
-		Player playbackMode `json:"player"`
-	}
-	if err = json.Unmarshal(b, &prefs); err != nil {
 		return webPlayback, err
 	}
 	if prefs.Player != nativePlayback && prefs.Player != webPlayback {
@@ -52,30 +43,7 @@ func savePlayback(path string, m playbackMode) error {
 	if err != nil {
 		return err
 	}
-	return writeSettings(path, data)
-}
-
-func writeSettings(path string, data []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".settings-*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	_, err = f.Write(data)
-	if err == nil {
-		err = f.Sync()
-	}
-	cerr := f.Close()
-	if err != nil {
-		return err
-	}
-	if cerr != nil {
-		return cerr
-	}
-	return os.Rename(f.Name(), path)
+	return settingsfile.Write(path, data)
 }
 
 func (b *browser) changePlayback(m playbackMode) {
@@ -86,7 +54,7 @@ func (b *browser) changePlayback(m playbackMode) {
 	if b.playMode == m {
 		return
 	}
-	if err := withSettingsLock(b.playbackPath, func() error {
+	if err := settingsfile.WithLock(b.playbackPath, func() error {
 		if _, err := loadPlayback(b.playbackPath); err != nil {
 			b.playbackBlocked = true
 			return err
