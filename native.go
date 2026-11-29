@@ -610,7 +610,12 @@ func (b *browser) drawCatalogItem(scope *ui.Context, kind screenKind, item card,
 				} else if p.name != "" {
 					ui.Text(scope, p.name).SingleLine().Ellipsis("…").MaxWidth(240).MinWidth(0).Focusable().Tooltip(p.name)
 				}
-				if metric := item.searchMetric(b.navigation[b.index]); metric != "" {
+				posted := item.sortMetrics["f"]
+				if posted != "" {
+					posted = "投稿日時：" + posted
+					ui.Text(scope, posted).TextColor(t.TextMuted).FontSize(12).Wrap()
+				}
+				if metric := item.searchMetric(b.navigation[b.index]); metric != "" && metric != posted {
 					ui.Text(scope, metric).TextColor(t.TextMuted).FontSize(12).Wrap()
 				}
 				if item.tagsKnown {
