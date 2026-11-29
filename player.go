@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 )
 
 const webSourceInterval = 500 * time.Millisecond
@@ -94,7 +95,7 @@ func (d *playerDocument) commit(raw string) {
 }
 
 func (d *playerDocument) finish(raw string) {
-	d.loading, d.loaded, d.source = false, allowedURL(raw) != nil, ""
+	d.loading, d.loaded, d.source = false, nicourl.ParseNavigation(raw) != nil, ""
 	d.committedURL = ""
 }
 
@@ -433,7 +434,7 @@ func (b *browser) attachPlayerUsing(p *playerWindow, create func(mygo.WebViewOpt
 		b.handlePlayerWebNavigation(p, e)
 	})
 	page.SetWindowOpenHandler(func(req mygo.WindowOpenRequest) *mygo.WindowOptions {
-		u := allowedURL(req.URL)
+		u := nicourl.ParseNavigation(req.URL)
 		if !active() || u == nil || !req.UserInitiated && !strings.EqualFold(u.Hostname(), "account.nicovideo.jp") {
 			return nil
 		}
@@ -509,7 +510,7 @@ func (b *browser) attachPlayerUsing(p *playerWindow, create func(mygo.WebViewOpt
 
 func (b *browser) handlePlayerWebNavigation(p *playerWindow, event *mygo.NavigateEvent) {
 	dest := routeFor(event.URL)
-	if allowedURL(event.URL) == nil || b.handoffWatch(p, dest) ||
+	if nicourl.ParseNavigation(event.URL) == nil || b.handoffWatch(p, dest) ||
 		(event.UserInitiated || dest.isSearchPage()) && b.browseFromPlayer(p, dest, false) {
 		event.PreventDefault()
 		return
@@ -709,7 +710,7 @@ func (p *playerWindow) canNavigateWeb() bool {
 }
 
 func (p *playerWindow) load(target string, restartVisit bool) {
-	if p.view == nil || allowedURL(target) == nil || !p.canNavigateWeb() {
+	if p.view == nil || nicourl.ParseNavigation(target) == nil || !p.canNavigateWeb() {
 		return
 	}
 	if restartVisit {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 )
 
 func TestVideoTagsUseMatchingMetadata(t *testing.T) {
@@ -44,7 +45,7 @@ func TestPlaybackPublisherUsesChannelAndKeepsTagsOnMissingFallback(t *testing.T)
 	}
 	route := routeFor(home + "watch/so38016254")
 	_, publisher, err := playbackDetails(t.Context(), catalog{}, route, watch)
-	if err != nil || publisher != (videoPublisher{"公式チャンネル", "https://ch.nicovideo.jp/ch2647028/video"}) || allowedURL(publisher.videos) == nil {
+	if err != nil || publisher != (videoPublisher{"公式チャンネル", "https://ch.nicovideo.jp/ch2647028/video"}) || nicourl.ParseNavigation(publisher.videos) == nil {
 		t.Fatalf("unexpected channel publisher: %+v, %v", publisher, err)
 	}
 	watch.Channel.Name = ""

@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/settingsfile"
 )
 
@@ -110,7 +111,7 @@ func main() {
 	mygo.App.SetName(appName)
 	b := &browser{index: -1, showLibrary: true}
 	initial := home
-	if len(os.Args) > 1 && allowedURL(os.Args[1]) != nil {
+	if len(os.Args) > 1 && nicourl.ParseNavigation(os.Args[1]) != nil {
 		initial = os.Args[1]
 	}
 	mygo.App.WhenReady(func() { b.start(initial) })
@@ -250,7 +251,7 @@ func (b *browser) attachOfficial() {
 			e.PreventDefault()
 			return
 		}
-		if allowedURL(e.URL) == nil {
+		if nicourl.ParseNavigation(e.URL) == nil {
 			e.PreventDefault()
 			message := "ニコニコ以外への移動をブロックしました。"
 			if b.officialTarget == login {
@@ -269,7 +270,7 @@ func (b *browser) attachOfficial() {
 		if !active() {
 			return nil
 		}
-		u := allowedURL(req.URL)
+		u := nicourl.ParseNavigation(req.URL)
 		if u != nil && (req.UserInitiated || strings.EqualFold(u.Hostname(), "account.nicovideo.jp")) {
 			target := u.String()
 			if b.playOfficialLink(view, target, false) {
@@ -374,7 +375,7 @@ func (b *browser) loading() {
 }
 
 func (b *browser) loadOfficial(target string) {
-	if b.web == nil || allowedURL(target) == nil {
+	if b.web == nil || nicourl.ParseNavigation(target) == nil {
 		return
 	}
 	b.loading()
@@ -567,7 +568,7 @@ func (b *browser) updateOfficialPinTitle() {
 }
 
 func (b *browser) finishOfficialPage(raw string) {
-	b.source, b.loaded = raw, allowedURL(raw) != nil
+	b.source, b.loaded = raw, nicourl.ParseNavigation(raw) != nil
 	b.officialLoading = false
 	b.updateOfficialPinTitle()
 }

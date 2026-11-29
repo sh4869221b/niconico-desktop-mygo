@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 )
 
 var errIncompleteCollection = errors.New("一覧全体を確認できなかったため、絞り込み結果を表示できません。再試行するか、公式ページを開いてください")
@@ -109,7 +110,7 @@ func (c catalog) scanCollection(ctx context.Context, r screenRoute, budget, retr
 				// add up. The catalog builds lowercase watch links; bare numeric
 				// watch aliases do not establish a canonical video identity.
 				id := strings.TrimPrefix(item.link, home+"watch/")
-				if videoID.MatchString(id) {
+				if nicourl.IsVideoID(id) {
 					if _, seen := creatorVideoIDs[id]; seen {
 						return catalogPage{}, errIncompleteCollection
 					}

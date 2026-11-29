@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/settingsfile"
 )
 
@@ -27,7 +28,7 @@ func (a commentAuthor) valid() bool {
 	if a.Video == "" {
 		return numeric(a.ID, 20) && a.ID[0] != '0'
 	}
-	return videoID.MatchString(a.Video) && watchSegment.MatchString(a.Video) &&
+	return nicourl.IsVideoID(a.Video) && watchSegment.MatchString(a.Video) &&
 		anonymousCommentID.MatchString(strings.TrimPrefix(a.ID, "nvc:"))
 }
 

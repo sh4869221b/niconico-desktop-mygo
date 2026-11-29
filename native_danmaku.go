@@ -4,9 +4,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/commenttext"
 )
 
 type commentPosition uint8
@@ -74,37 +74,6 @@ func parseCommentStyle(commands []string) commentStyle {
 	return s
 }
 
-// Keep intentional line breaks, indentation and spacing, but bound the work per comment.
-func cleanDanmakuText(body string) string {
-	if strings.TrimSpace(body) == "" {
-		return ""
-	}
-	body = strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\r", "\n")
-	var b strings.Builder
-	lines, runes := 1, 0
-	for _, r := range body {
-		if runes >= 240 {
-			break
-		}
-		if r == '\n' {
-			if lines >= 12 {
-				break
-			}
-			lines++
-		} else if r == '\t' {
-			r = '　'
-		} else if unicode.IsControl(r) {
-			continue
-		}
-		b.WriteRune(r)
-		runes++
-	}
-	if strings.TrimSpace(b.String()) == "" {
-		return ""
-	}
-	return b.String()
-}
-
 type danmakuCue struct {
 	body       string
 	start, end int64
@@ -115,7 +84,7 @@ type danmakuCue struct {
 func makeDanmakuCues(comments []timedComment) []danmakuCue {
 	cues := make([]danmakuCue, 0, len(comments))
 	for _, c := range comments {
-		c.Body = cleanDanmakuText(c.Body)
+		c.Body = commenttext.Overlay(c.Body)
 		if c.Body == "" {
 			continue
 		}

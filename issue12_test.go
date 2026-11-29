@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 )
 
 func TestLoginPreflightAndReturnToSearch(t *testing.T) {
@@ -38,7 +39,7 @@ func TestSearchToolbarDismissesLoginHelp(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			b := browser{index: -1, closed: true, closeHelpAcknowledged: true}
 			b.navigate(home)
-			b.navigate(searchURL("search", "春の動画"))
+			b.navigate(nicourl.Search("春の動画", false))
 			if test.start == 0 {
 				b.moveNative(-1)
 			}

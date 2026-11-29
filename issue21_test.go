@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 )
 
 func TestUnavailableRowsKeepTheirPosition(t *testing.T) {
@@ -35,7 +36,7 @@ func TestUnavailableSnapshotRowsDoNotReduceThePageCount(t *testing.T) {
 	c.http.Transport = requestFunc(func(*http.Request) (*http.Response, error) {
 		return testResponse(200, `{"meta":{"status":200,"totalCount":4},"data":[{"contentId":"sm9","title":"先頭"},{},null,{"contentId":"sm10","title":"末尾"}]}`), nil
 	})
-	r := routeFor(searchURL("search", "検索語"))
+	r := routeFor(nicourl.Search("検索語", false))
 	p, err := c.publicSearch(t.Context(), r)
 	if err != nil || p.rawCount != 4 || len(p.items) != 4 {
 		t.Fatalf("snapshot lost rows: count=%d rows=%v err=%v", p.rawCount, p.items, err)

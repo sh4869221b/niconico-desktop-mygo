@@ -24,21 +24,6 @@ func TestDanmakuCommands(t *testing.T) {
 	}
 }
 
-func TestDanmakuPreservesCommentArt(t *testing.T) {
-	if got := cleanDanmakuText("　歌詞  A\r\n  B\tC\x00"); got != "　歌詞  A\n  B　C" {
-		t.Fatalf("%q", got)
-	}
-	if got := cleanDanmakuText("\x00　"); got != "" {
-		t.Fatalf("control-only: %q", got)
-	}
-	if got := cleanDanmakuText(strings.Repeat("歌", 500)); len([]rune(got)) != 240 {
-		t.Fatalf("unbounded body: %d", len([]rune(got)))
-	}
-	if got := cleanDanmakuText(strings.Repeat("a\n", 30)); strings.Count(got, "\n") != 11 {
-		t.Fatalf("unbounded lines: %d", strings.Count(got, "\n"))
-	}
-}
-
 func TestDanmakuScrollAvoidsOvertake(t *testing.T) {
 	var l commentLanes
 	l.reset(360)

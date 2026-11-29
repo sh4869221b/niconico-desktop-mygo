@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 )
 
 const apiHost = "nvapi.nicovideo.jp"
@@ -64,11 +66,11 @@ type screenRoute struct {
 
 func routeFor(raw string) screenRoute {
 	r := screenRoute{target: raw}
-	input := allowedURL(raw)
+	input := nicourl.ParseNavigation(raw)
 	if input == nil {
 		return r
 	}
-	if siteHost(input) && strings.Trim(input.Path, "/") == "" {
+	if nicourl.IsVideoHost(input.Hostname()) && strings.Trim(input.Path, "/") == "" {
 		r.kind, r.link = screenHome, home
 		return r
 	}
@@ -776,7 +778,7 @@ func (c catalog) video(ctx context.Context, r screenRoute) (catalogPage, error) 
 	if err := xml.Unmarshal(data, &result); err != nil || result.Status != "ok" || result.Thumb.Title == "" {
 		return p, errors.New("公開されている動画情報を取得できませんでした")
 	}
-	if id := result.Thumb.ID; id != "" && videoID.MatchString(r.key) && !strings.EqualFold(id, r.key) {
+	if id := result.Thumb.ID; id != "" && nicourl.IsVideoID(r.key) && !strings.EqualFold(id, r.key) {
 		return p, errors.New("指定した動画と異なる動画情報を受け取りました")
 	}
 	p.title = result.Thumb.Title
