@@ -4,6 +4,58 @@ from summarize import segment_ends, summarize
 
 
 class TrialSummary(unittest.TestCase):
+    def test_fixed_seek_detects_prior_target_transfer_and_native_order(self):
+        first, second = 566_000_000_000, 530_000_000_000
+        start = dict(event="trial-start", trial=1, utc_ns=0, ready=True, paused=True)
+        fixed = dict(event="fixed-seek-start", utc_ns=1)
+        seek = dict(event="mf-seek", engine_id=7, issued_seek=1, trace_sequence=1, returned_trace_sequence=2,
+                    target_ns=first, hresult=0, utc_ns=10)
+        tick = dict(event="mf-frame", engine_id=7, issued_seek=1, utc_ns=20, tick_hresult=1,
+                    transferred=False, step_hresult=0, step_call_sequence=3, step_call_utc_ns=19, seeked_events=1)
+        mark = dict(event="fixed-followup-seek", utc_ns=30)
+        next_seek = dict(seek, issued_seek=2, trace_sequence=4, returned_trace_sequence=5, target_ns=second, utc_ns=31)
+        done = dict(event="mf-step-completed", engine_id=7, trace_sequence=6, utc_ns=40)
+        stale = dict(event="mf-frame", engine_id=7, issued_seek=2, utc_ns=1_000_000_031, tick_hresult=0,
+                     pts_100ns=first // 100, transferred=True, seeked_events=2)
+        arrived = dict(stale, utc_ns=2_000_000_031, pts_100ns=second // 100)
+        end = dict(event="trial-end", trial=1, utc_ns=20_000_000_000, paused=True)
+        get = dict(event="request", method="GET", path="/seg283.ts", range="bytes=0-", seq=1, utc_ns=25)
+        http = [get, dict(get, path="/seg265.ts", seq=2, utc_ns=50)]
+        app_seek = dict(event="seek", utc_ns=9, target_ns=first)
+        app_next_seek = dict(event="seek", utc_ns=30, target_ns=second)
+        rows = [start, fixed, app_seek, seek, tick, mark, app_next_seek, next_seek, done, stale, arrived, end]
+        trial, = summarize(rows, http)
+        self.assertEqual(trial["fixed_followup_order"], "followup_returned_before_completion")
+        self.assertTrue(trial["paused_at_end"])
+        self.assertEqual(trial["extra_gets_same_path_and_range"], 0)
+        first_obs, latest = trial["issued_seek_observations"]
+        self.assertEqual(first_obs["segment_gets_in_window"], 1)
+        self.assertIsNone(first_obs["first_target_tick_ms"])
+        self.assertEqual(latest["prior_target_transfers_100ns"], [first // 100])
+        self.assertEqual(latest["first_target_tick_ms"], 2000)
+        self.assertEqual(latest["first_target_transfer_ms"], 2000)
+        self.assertEqual(latest["segment_gets_in_window"], 1)
+
+        later_step = dict(tick, issued_seek=2, utc_ns=39, step_call_sequence=6)
+        done["trace_sequence"] = 7
+        trial, = summarize(rows[:8] + [later_step] + rows[8:], http)
+        self.assertEqual(trial["fixed_followup_order"], "step_order_ambiguous")
+
+        done["trace_sequence"] = 4
+        next_seek["trace_sequence"], next_seek["returned_trace_sequence"] = 5, 6
+        trial, = summarize(rows, http)
+        self.assertEqual(trial["fixed_followup_order"], "followup_started_after_completion")
+
+        play = dict(event="mf-playback-command", command="play", engine_id=7, trace_sequence=4,
+                    returned_trace_sequence=5, hresult=0, utc_ns=31, returned_utc_ns=32)
+        done["trace_sequence"] = 6
+        sample = dict(event="sample", utc_ns=100_000_032, ready=True, playing=True, confirmed_position_ns=first)
+        progress = dict(sample, utc_ns=400_000_032, confirmed_position_ns=first + 300_000_000)
+        trial, = summarize([start, fixed, app_seek, seek, tick, dict(mark, event="fixed-followup-play"),
+                            play, done, sample, progress, dict(end, paused=False)], [])
+        self.assertEqual(trial["fixed_followup_order"], "followup_returned_before_completion")
+        self.assertEqual(trial["play_return_to_250ms_progress_ms"], 400)
+
     def test_pairs_first_landed_decision_with_step_and_callback_order(self):
         target = 80_000_000_000
         start = dict(event="trial-start", trial=1, utc_ns=0, paused=True, ready=True)

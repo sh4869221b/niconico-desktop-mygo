@@ -57,6 +57,11 @@ func TestMeasure58(t *testing.T) {
 	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.User != nil {
 		t.Fatal("set MYGO_HLS_URL to the loopback fixture")
 	}
+	followup := os.Getenv("MYGO_HLS_FOLLOWUP")
+	if followup != "" && followup != "play" && followup != "seek" {
+		t.Fatal("MYGO_HLS_FOLLOWUP must be unset, play, or seek")
+	}
+	periodicPoll := os.Getenv("MYGO_HLS_PERIODIC_POLL") != "0"
 	f, err := os.OpenFile(os.Getenv("MYGO_HLS_TRACE"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		t.Fatal(err)
@@ -66,7 +71,7 @@ func TestMeasure58(t *testing.T) {
 	defer func() { seek58Log = nil }()
 	suppressPausedStep := os.Getenv("MYGO_HLS_SUPPRESS_PAUSED_STEP") == "1"
 	_ = seek58Log.Encode(map[string]any{"event": "config", "utc_ns": time.Now().UnixNano(), "go_version": runtime.Version(),
-		"suppress_paused_step": suppressPausedStep})
+		"suppress_paused_step": suppressPausedStep, "periodic_poll": periodicPoll, "followup": followup})
 	mygo.App.SetName("MyGo Issue 58 measurement")
 	var openErr error
 	mygo.App.WhenReady(func() {
@@ -87,6 +92,9 @@ func TestMeasure58(t *testing.T) {
 		var startupReported bool
 		var trial int
 		var inTrial bool
+		var scripted, stepAccepted bool
+		var pendingFollowup string
+		const firstTarget, nextTarget = 566 * time.Second, 530 * time.Second
 		const windowTitle = "Issue 58 / local HLS"
 		mark := func(event string) {
 			_ = seek58Log.Encode(map[string]any{
@@ -94,20 +102,51 @@ func TestMeasure58(t *testing.T) {
 				"paused": s.Paused(), "ready": s.Ready() && !s.Preparing(),
 			})
 		}
-		p.win = mygo.NewWindow(mygo.WindowOptions{Title: windowTitle + " / F8 start, F9 end", Width: 1000, Height: 700, Content: ui.View(func(c *ui.Context) {
+		p.win = mygo.NewWindow(mygo.WindowOptions{Title: windowTitle + " / F8 start, F7 fixed seek, F9 end", Width: 1000, Height: 700, Content: ui.View(func(c *ui.Context) {
 			if c.Shortcut(0, ui.KeyF8) && !c.ShortcutRepeated() && !inTrial {
 				trial++
 				inTrial = true
+				scripted, stepAccepted = false, false
+				pendingFollowup = followup
 				mark("trial-start")
 				video.SetMeasure58Trace(func(event map[string]any) {
 					if _, stamped := event["utc_ns"]; !stamped {
 						event["utc_ns"] = time.Now().UnixNano()
 					}
 					_ = seek58Log.Encode(event)
+					if scripted && pendingFollowup != "" && event["event"] == "mf-frame" && event["step_hresult"] == uint32(0) {
+						stepAccepted = true
+					}
 				})
 				p.win.SetTitle(fmt.Sprintf("%s / trial %d recording / F9 end", windowTitle, trial))
 			}
+			ending := c.Shortcut(0, ui.KeyF9) && !c.ShortcutRepeated() && inTrial
+			if c.Shortcut(0, ui.KeyF7) && !c.ShortcutRepeated() && inTrial && !ending && !scripted &&
+				s.Paused() && s.Ready() && !s.Preparing() && s.Duration() > firstTarget {
+				scripted = true
+				mark("fixed-seek-start")
+				traceSeek58(firstTarget)
+				s.Seek(firstTarget)
+			}
 			b.drawPlayer(p, c)
+			if stepAccepted {
+				// Issue the follow-up after the view has returned from FrameStep.
+				// The callback can already have arrived; the trace checks this.
+				stepAccepted = false
+				command := pendingFollowup
+				pendingFollowup = ""
+				if !ending && s.Paused() {
+					switch command {
+					case "play":
+						mark("fixed-followup-play")
+						toggleNativePlayback(s)
+					case "seek":
+						mark("fixed-followup-seek")
+						traceSeek58(nextTarget)
+						s.Seek(nextTarget)
+					}
+				}
+			}
 			if !startupReported && (n.status != "" || s.Ready() && !s.Preparing()) {
 				visible, _ := c.WindowVisibleTime()
 				_ = seek58Log.Encode(map[string]any{"event": "startup-result", "utc_ns": time.Now().UnixNano(),
@@ -125,13 +164,15 @@ func TestMeasure58(t *testing.T) {
 				state["utc_ns"] = time.Now().UnixNano()
 				_ = seek58Log.Encode(state)
 			}
-			if c.Shortcut(0, ui.KeyF9) && !c.ShortcutRepeated() && inTrial {
+			if ending {
 				video.SetMeasure58Trace(nil)
 				mark("trial-end")
 				inTrial = false
 				p.win.SetTitle(fmt.Sprintf("%s / trial %d recorded / F8 start", windowTitle, trial))
 			}
-			c.After(50 * time.Millisecond)
+			if periodicPoll {
+				c.After(50 * time.Millisecond)
+			}
 		})})
 		p.win.OnClosed(func() {
 			video.SetMeasure58Trace(nil)

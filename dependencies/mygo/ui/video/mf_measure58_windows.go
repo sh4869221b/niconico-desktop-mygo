@@ -4,9 +4,21 @@ package video
 
 import "time"
 
-func traceMeasure58Seek(target time.Duration, result uintptr) {
+// Only the UI thread reads this counter. It identifies our latest request,
+// since Media Foundation does not attach that ID to frames or callbacks.
+type measure58SeekState struct{ issued uint64 }
+
+func (e *mfEngine) beginMeasure58Seek() measure58Stamp {
+	e.measure58.issued++
+	return stampMeasure58Event()
+}
+
+func (e *mfEngine) traceMeasure58Seek(target time.Duration, started measure58Stamp, result uintptr) {
 	if measure58Trace != nil {
-		measure58Trace(map[string]any{"event": "mf-seek", "target_ns": target.Nanoseconds(), "hresult": uint32(result)})
+		returned := stampMeasure58Event()
+		measure58Trace(map[string]any{"event": "mf-seek", "target_ns": target.Nanoseconds(), "hresult": uint32(result),
+			"engine_id": e.id, "issued_seek": e.measure58.issued, "trace_sequence": started.sequence, "utc_ns": started.utcNS,
+			"returned_trace_sequence": returned.sequence, "returned_utc_ns": returned.utcNS})
 	}
 }
 
@@ -27,6 +39,7 @@ func (e *mfEngine) traceMeasure58Frame(tick uintptr, pts int64, transferred bool
 	}
 	fields := map[string]any{
 		"event": "mf-frame", "engine_id": e.id, "tick_hresult": uint32(tick), "transferred": transferred,
+		"issued_seek":   e.measure58.issued,
 		"seeked_events": seekEvents, "landing_hint": decision != stepNotLanded, "landing_step_decision": decisions[decision],
 		"seeking": nil, "sentinel_pts": nil, "has_extension": nil, "paused_at_step_check": nil,
 	}

@@ -86,6 +86,36 @@ python tools/issue58/summarize.py baseline-player.jsonl baseline-http.jsonl
 - シーク成功は、目標付近の PTS の転送と画面のタイムコードが一致し、手動で再生を指示するまで一時停止が続くことです。`step_called` と `step_suppressed` を比較し、`no_sentinel` など FrameStep の条件を満たさなかった試行は別集計します。HTTP は同じ最初の 10 秒枠で GET 件数と追加 URL＋Range を照合します。初回表示の失敗と F9 までに確認できなかった結果も記録します。
 - 再生再開と新しいシークの優先は、主比較とは別に確認します。Play をできるだけ早く押し、`playback_commands` の `play` が FrameStep の呼び出し後に始まり、完了通知前に戻った試行を競合の証拠とします。Play の HRESULT と画面の進行を併記します。直後の別目標へのシークでは最後に要求したタイムコードへ進むことと、旧目標への巻き戻りがないことを確認します。実際に順序が重なる試行を取れなかった場合は競合未検証です。
 
+## 11/29 の比較結果と次の固定シーク試験
+
+NucBox の head `66d49887976af2e8987caadb06ea352757044804` では、同じ 600 秒 HLS を 500 ms ＋ 128 KiB/s（各要求）で配信し、未取得区間への一時停止中のシークを各 5 新規セッションで交互に試しました。通常は 3/5 回で映像が更新され、成功例はすべて `no_sentinel`、失敗 2 回は `step_called` でした。抑止側は 0/5 回で、すべて `step_suppressed` でした。成功例は PTS 566.0691977 秒、目視タイムコード 566.033 秒、転送まで約 1.88 秒でした。失敗例は位置が約 566 秒でも映像は 5.500 秒でした。URL＋Range 重複は 0 件。Play と次のシークは先の完了後だったため、競合と 2 秒ドラッグは未検証です。
+
+`eventSeeked` はシーク中の時計を解除し、`landed` を立てます。`Frame` はシークが解除された照会でそのフラグを消費します。FrameStep 完了もウィンドウを起こしますが、新フレームを通知するのは `OnVideoStreamTick`、転送するのは `captureFrame` です。通常の一時停止では連続描画を頼まず、計測版の既定値は 50 ms ごとの追加描画です。前回の失敗はその追加描画がある状態で観測されました。通常のシーク処理は PTS をアプリの要求世代と照合していません。
+
+次の試験は同じタイムコード入り 600 秒フィクスチャと、計測 artifact の `measure58.test.exe` を使います。新規セッションごとにログ名を変え、以前の `MYGO_HLS_SUPPRESS_PAUSED_STEP` は削除します。サーバーは次で起動します。
+
+```powershell
+python tools/issue58/hls_server.py fixture58-long --latency-ms 500 --kib-s 128 --delay-from-segment 30 --log fixed-seek-http.jsonl
+```
+
+別の PowerShell で実行します。`MYGO_HLS_FOLLOWUP` を `seek` にすると 566 秒の最初のシーク後、既存の FrameStep が成功を返した最初の描画の直後に、530 秒へ一度だけ移動します。`play` はその時点で再生を一度だけ要求します。変数を未設定にすると 566 秒へのシークだけを試します。`MYGO_HLS_PERIODIC_POLL=0` は追加の 50 ms 描画を外す比較条件です。未設定を基本条件とします。
+
+```powershell
+Remove-Item Env:MYGO_HLS_SUPPRESS_PAUSED_STEP,Env:MYGO_HLS_PERIODIC_POLL -ErrorAction SilentlyContinue
+$env:MYGO_HLS_FOLLOWUP = 'seek'
+$env:MYGO_HLS_URL = 'http://127.0.0.1:8765/index.m3u8'
+$env:MYGO_HLS_TRACE = "$PWD/fixed-seek-player.jsonl"
+.\measure58.test.exe -test.run '^TestMeasure58$' -test.v -test.timeout=0
+```
+
+最初の映像を確認し、約 5.5 秒で手動で一時停止します。F8 → F7 と押し、その後は入力せず 20 秒後に F9 を押します。`fixed-seek-start` がない試行は開始条件を満たしていません。`fixed_followup_order` が `followup_returned_before_completion` の試行は、実際に完了前に Play または新しい Seek がネイティブ呼び出しから戻っています。完了後や通知のない試行は別に記録します。長いドラッグはこの固定操作とは別条件で測ります。
+
+```powershell
+python tools/issue58/summarize.py fixed-seek-player.jsonl fixed-seek-http.jsonl --playlist fixture58-long/index.m3u8
+```
+
+`issued_seek_observations` の `issued_seek` は照会時点でアプリが発行済みの最新要求です。デコーダーのフレームに世代 ID はないため、代わりに離れた目標の PTS を照合します。530 秒を要求した後に 566 秒付近が転送された場合は `prior_target_transfers_100ns` に出ます。画面のタイムコードでも確認します。新フレームが来た時点と転送時点、照会数と HTTP 件数を比べます。GET の時間窓は発行時刻で区切り、重なった要求の因果関係までは判定しません。Play の成否には時計の進行と映像の継続、次の Seek の成否には最新目標への転送・画面表示・一時停止維持が必要です。
+
 | 条件/試行 | Seek 数 | segment GET 数 / 重複 URL+Range 数 | 最終 Seek →位置が連続進行するまで ms | 目視/音声の再開 ms | エラー |
 |---|---:|---:|---:|---:|---|
 | baseline / playing-drag-1 | 未測定 | 未測定 | 未測定 | 未測定 | 未測定 |

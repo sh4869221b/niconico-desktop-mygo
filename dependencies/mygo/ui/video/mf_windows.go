@@ -258,6 +258,7 @@ type mfEngine struct {
 	w, h      int
 	start     *mfStart
 	userMuted bool
+	measure58 measure58SeekState
 
 	mu         sync.Mutex
 	wake       func()
@@ -738,7 +739,8 @@ func (e *mfEngine) Seek(d time.Duration) {
 	}
 	e.seekTo, e.seekSince, e.landed = d, time.Now(), false
 	e.mu.Unlock()
-	traceMeasure58Seek(d, callSetDouble(e.engine, engineSetCurrentTime, d.Seconds()))
+	started := e.beginMeasure58Seek()
+	e.traceMeasure58Seek(d, started, callSetDouble(e.engine, engineSetCurrentTime, d.Seconds()))
 }
 
 func (e *mfEngine) SetLoop(loop bool) {

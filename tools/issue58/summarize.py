@@ -131,6 +131,65 @@ def frame_observations(seeks, events):
     )
 
 
+def issued_seek_observations(events, requests):
+    seeks = sorted((r for r in events if r["event"] == "mf-seek" and "issued_seek" in r),
+                   key=lambda r: r["trace_sequence"])
+    observations = []
+    for i, seek in enumerate(seeks):
+        target = seek["target_ns"]
+        frames = [r for r in events if r["event"] == "mf-frame" and r.get("engine_id") == seek["engine_id"]
+                  and r.get("issued_seek") == seek["issued_seek"] and r["utc_ns"] >= seek["utc_ns"]]
+        fresh = [r for r in frames if r["tick_hresult"] == 0 and r["pts_100ns"] >= 0]
+        near = [r for r in fresh if abs(r["pts_100ns"] * 100 - target) <= TARGET_TOLERANCE_NS]
+        first_transfer = next((r for r in near if r["transferred"]), None)
+        previous = [r["target_ns"] for r in seeks[:i] if r["engine_id"] == seek["engine_id"]
+                    and abs(r["target_ns"] - target) > 2 * TARGET_TOLERANCE_NS]
+        old_transfers = [r["pts_100ns"] for r in fresh if r["transferred"] and
+                         any(abs(r["pts_100ns"] * 100 - prior) <= TARGET_TOLERANCE_NS for prior in previous)]
+        next_seek_ns = seeks[i + 1]["utc_ns"] if i + 1 < len(seeks) else None
+        gets = [r for r in requests if r["utc_ns"] >= seek["utc_ns"] and
+                (next_seek_ns is None or r["utc_ns"] < next_seek_ns)]
+        observations.append(dict(
+            issued_seek=seek["issued_seek"], issued_utc_ns=seek["utc_ns"], target_ns=target, hresult=seek["hresult"],
+            ticks=len(frames), segment_gets_in_window=len(gets),
+            first_target_tick_ms=ms(near[0]["utc_ns"] - seek["utc_ns"]) if near else None,
+            first_target_transfer_ms=ms(first_transfer["utc_ns"] - seek["utc_ns"]) if first_transfer else None,
+            prior_target_transfers_100ns=old_transfers,
+        ))
+    return observations
+
+
+def fixed_followup_order(events):
+    if not any(r["event"] == "fixed-seek-start" for r in events):
+        return None
+    mark = next((r for r in events if r["event"] in ("fixed-followup-play", "fixed-followup-seek")), None)
+    if mark is None:
+        return "no_followup_issued"
+    play = mark["event"] == "fixed-followup-play"
+    command = next((r for r in events if r["utc_ns"] >= mark["utc_ns"] and "returned_trace_sequence" in r and
+                    (r["event"] == "mf-playback-command" and r["command"] == "play" if play else r["event"] == "mf-seek")), None)
+    if not command:
+        return "no_native_followup_recorded"
+    steps = [r["step_call_sequence"] for r in events if r["event"] == "mf-frame" and
+             r.get("engine_id") == command["engine_id"] and r.get("step_hresult") == 0 and r.get("step_call_sequence", 0) > 0]
+    prior = [seq for seq in steps if seq < command["trace_sequence"]]
+    if len(prior) != 1:
+        return "step_order_ambiguous"
+    if command["hresult"] != 0:
+        return "native_followup_failed"
+    completed = next((r for r in events if r["event"] == "mf-step-completed" and r["engine_id"] == command["engine_id"]
+                      and r["trace_sequence"] > prior[0]), None)
+    if not completed:
+        return "no_completion_recorded"
+    if any(prior[0] < seq < completed["trace_sequence"] for seq in steps):
+        return "step_order_ambiguous"
+    if command["returned_trace_sequence"] < completed["trace_sequence"]:
+        return "followup_returned_before_completion"
+    if command["trace_sequence"] < completed["trace_sequence"]:
+        return "completion_during_followup"
+    return "followup_started_after_completion"
+
+
 def segment_ends(lines):
     end = 0
     duration = None
@@ -168,6 +227,7 @@ def summarize(player, http, segments=()):
         trial = {
             "trial": number, "closed_by_marker": end is not None and end["event"] == "trial-end",
             "ready_at_start": start["ready"], "paused_at_start": start["paused"],
+            "paused_at_end": end.get("paused") if end else None,
             "seek_calls": len(seeks), "segment_gets": len(requests),
             "distinct_seek_targets": len(set(seek_targets)),
             "repeated_consecutive_seek_targets": sum(a == b for a, b in zip(seek_targets, seek_targets[1:])),
@@ -176,8 +236,19 @@ def summarize(player, http, segments=()):
             "last_seek_to_250ms_progress_ms": advanced,
             "seek_observations": seek_observations(seeks, samples),
             "frame_observations": frame_observations(seeks, events),
+            "issued_seek_observations": issued_seek_observations(events, requests),
+            "fixed_followup_order": fixed_followup_order(events),
             "failures": sorted({row["failure"] for row in samples if row.get("failure")}),
         }
+        marker = next((r for r in events if r["event"] == "fixed-followup-play"), None)
+        if marker and seeks:
+            play = next((r for r in events if r["event"] == "mf-playback-command" and r["command"] == "play"
+                         and r["utc_ns"] >= marker["utc_ns"] and r.get("hresult") == 0), None)
+            if play:
+                last_target = next((r for r in reversed(seeks) if r["utc_ns"] <= play["utc_ns"]), None)
+                if last_target:
+                    _, trial["play_return_to_250ms_progress_ms"] = playback_timing(
+                        [dict(last_target, utc_ns=play["returned_utc_ns"])], samples, paused=False)
         if segments and seeks:
             target = seeks[-1]["target_ns"]
             path = next((path for end, path in segments if target < end), None)

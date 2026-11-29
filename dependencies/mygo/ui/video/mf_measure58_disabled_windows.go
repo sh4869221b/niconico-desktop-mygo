@@ -4,7 +4,11 @@ package video
 
 import "time"
 
-func traceMeasure58Seek(time.Duration, uintptr) {}
+type measure58SeekState struct{}
+
+func (*mfEngine) beginMeasure58Seek() measure58Stamp { return measure58Stamp{} }
+
+func (*mfEngine) traceMeasure58Seek(time.Duration, measure58Stamp, uintptr) {}
 
 func skipMeasure58PausedStep() bool { return false }
 
