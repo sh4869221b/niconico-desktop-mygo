@@ -19,12 +19,16 @@ class TrialSummary(unittest.TestCase):
         done = dict(event="wake-f9-after-view", utc_ns=21*second+2)
         end = dict(event="trial-end", trial=1, utc_ns=26*second)
         prefix = [config, start, up, seek, notice, early]
-        trial, = summarize(prefix + [mark, frame, done, end], [])
+        f9_end = dict(end, utc_ns=21*second+3)
+        late_get = dict(event="request", method="GET", range="bytes=0-", path="/seg283.ts", utc_ns=24*second, seq=1)
+        trial, = summarize(prefix + [mark, frame, done, f9_end], [late_get])
         wake = trial["wake_observations"]
         self.assertTrue(wake["transfer_during_f9_view"])
         self.assertEqual(wake["first_transfer_ms"], 20_000)
         self.assertEqual(wake["last_poll_before_control_ms"], 4000)
         self.assertEqual(wake["notices"], [dict(at_ms=3000, notice="seeked", has_wake=True)])
+        self.assertEqual(trial["segment_gets"], 0)
+        self.assertEqual(wake["segment_gets_after_release_24s"], 1)
 
         config["wake"] = "redraw"
         trial, = summarize(prefix + [dict(mark, event="wake-neutral-request"), frame, end], [])

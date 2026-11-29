@@ -342,7 +342,7 @@ def summarize(player, http, segments=()):
             "issued_seek_observations": issued_seek_observations(events, requests),
             "fixed_followup_order": fixed_followup_order(events),
             "pointer_observations": pointer_observations(events, seeks, samples, requests),
-            "wake_observations": wake_observations(wake_mode, events, requests),
+            "wake_observations": wake_observations(wake_mode, events, segment_gets),
             "accepted_frame_step_calls": sum(r["event"] == "mf-frame" and r.get("step_hresult") == 0 for r in events),
             "frame_step_completion_events": sum(r["event"] == "mf-step-completed" for r in events),
             "failures": sorted({row["failure"] for row in samples if row.get("failure")}),
