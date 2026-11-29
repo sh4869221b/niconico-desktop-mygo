@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"time"
 
@@ -17,7 +16,7 @@ func loadHistoryRecording(path string) (bool, error) {
 		RecordHistory *bool `json:"recordHistory"`
 	}
 	err := settingsfile.ReadJSON(path, &value)
-	if errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, settingsfile.ErrMissing) {
 		return false, nil
 	}
 	if err != nil {

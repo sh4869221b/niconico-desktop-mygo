@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"os"
 
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/settingsfile"
 )
@@ -13,7 +12,7 @@ func loadSidebarVisibility(path string) (bool, error) {
 		ShowLibrary *bool `json:"showLibrary"`
 	}
 	err := settingsfile.ReadJSON(path, &value)
-	if errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, settingsfile.ErrMissing) {
 		return true, nil
 	}
 	if err != nil {

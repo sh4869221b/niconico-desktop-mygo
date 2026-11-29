@@ -1,11 +1,28 @@
 package settingsfile
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 )
+
+func TestMissingSettingsOnlyAtOpen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.json")
+	var value struct{ RecordHistory bool }
+	if err := ReadJSON(path, &value); !errors.Is(err, ErrMissing) {
+		t.Fatalf("opening absent settings returned %v, want ErrMissing", err)
+	}
+
+	// A filesystem can report the same cause when reading an already open file.
+	readErr := &os.PathError{Op: "read", Path: path, Err: os.ErrNotExist}
+	err := decodeJSON(iotest.ErrReader(readErr), &value)
+	if !errors.Is(err, readErr) || errors.Is(err, ErrMissing) {
+		t.Fatalf("reading opened settings returned %v, want the read error", err)
+	}
+}
 
 func TestReadJSONRequiresOneCompleteDocumentWithinLimit(t *testing.T) {
 	const doc = `{"enabled":true}`

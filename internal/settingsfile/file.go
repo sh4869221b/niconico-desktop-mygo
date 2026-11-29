@@ -9,15 +9,26 @@ import (
 	"path/filepath"
 )
 
+// ErrMissing means the settings file was absent when opened.
+var ErrMissing = errors.New("settings file does not exist")
+
 // ReadJSON decodes one complete settings document of at most 4 KiB.
+// Errors from reading or decoding an open file are returned to the caller.
 func ReadJSON(path string, dst any) error {
 	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return ErrMissing
+	}
 	if err != nil {
 		return err
 	}
 	defer f.Close()
+	return decodeJSON(f, dst)
+}
+
+func decodeJSON(r io.Reader, dst any) error {
 	const limit = 4096
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
 		return err
 	}

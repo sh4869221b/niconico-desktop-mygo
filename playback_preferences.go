@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"os"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/settingsfile"
@@ -21,7 +20,7 @@ func loadPlayback(path string) (playbackMode, error) {
 		Player playbackMode `json:"player"`
 	}
 	err := settingsfile.ReadJSON(path, &prefs)
-	if errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, settingsfile.ErrMissing) {
 		return webPlayback, nil
 	}
 	if err != nil {
