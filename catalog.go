@@ -17,6 +17,8 @@ import (
 )
 
 const apiHost = "nvapi.nicovideo.jp"
+const snapshotHost = "snapshot.search.nicovideo.jp"
+const snapshotSearchPath = "/api/v2/snapshot/video/contents/search"
 const pageSize = 24
 const userVideoPageSize = 100
 const publicMylistPageSize = 100
@@ -252,6 +254,7 @@ type card struct {
 type catalogPage struct {
 	title, summary, author    string
 	searchMode                string
+	hasSnapshotTags           bool
 	items, links              []card
 	description               []descriptionPart
 	tags                      []string
@@ -304,7 +307,7 @@ func (c catalog) request(ctx context.Context, host, path string, q url.Values, p
 		return nil, err
 	}
 	switch host {
-	case apiHost, "snapshot.search.nicovideo.jp", "ext.nicovideo.jp":
+	case apiHost, snapshotHost, "ext.nicovideo.jp":
 	default:
 		return nil, errors.New("未対応の接続先です")
 	}
@@ -460,7 +463,7 @@ func (c catalog) search(ctx context.Context, r screenRoute) (catalogPage, error)
 }
 
 func (c catalog) publicSearch(ctx context.Context, r screenRoute) (catalogPage, error) {
-	data, err := c.request(ctx, "snapshot.search.nicovideo.jp", "/api/v2/snapshot/video/contents/search", searchParameters(r), false)
+	data, err := c.request(ctx, snapshotHost, snapshotSearchPath, searchParameters(r), false)
 	p := catalogPage{title: r.key, searchMode: "スナップショット検索"}
 	if err != nil {
 		return p, err

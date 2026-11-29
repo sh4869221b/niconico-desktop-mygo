@@ -141,23 +141,39 @@ func (b *browser) refreshNative() {
 	b.cancel = cancel
 	go func() {
 		defer cancel()
-		p, err := b.catalog.load(ctx, r)
-		if r.kind == screenVideo {
-			p.details = p.details.withFallback(fallback)
-		}
-		mygo.RunOnMain(func() {
-			if b.closed || b.official || b.epoch != epoch {
-				return
+		b.catalog.loadNativePage(ctx, r, func(p catalogPage, err error) {
+			if r.kind == screenVideo {
+				p.details = p.details.withFallback(fallback)
 			}
-			b.applyCatalogContext(r, &p)
-			b.presentNativeResult(p, err)
-			if err == nil {
-				b.updatePinTitle(r.target, b.currentTitle())
-			}
-			b.win.Invalidate()
+			mygo.RunOnMain(func() {
+				if b.closed || b.official || b.epoch != epoch {
+					return
+				}
+				b.applyCatalogContext(r, &p)
+				b.presentNativeResult(p, err)
+				if err == nil {
+					b.updatePinTitle(r.target, b.currentTitle())
+				}
+				b.win.Invalidate()
+			})
+		}, func(p catalogPage) {
+			mygo.RunOnMain(func() {
+				if b.applySearchTagUpdate(epoch, p) {
+					b.win.Invalidate()
+				}
+			})
 		})
 	}()
 	b.win.Invalidate()
+}
+
+func (b *browser) applySearchTagUpdate(epoch uint64, page catalogPage) bool {
+	if b.closed || b.official || b.epoch != epoch {
+		return false
+	}
+	b.result = page
+	b.nativeVisit().page = page
+	return true
 }
 
 // The main WebView handles browsing and login. The playback window owns watch pages.
@@ -383,6 +399,9 @@ func (b *browser) drawNative(c *ui.Context) {
 		if r.kind == screenSearch && !b.busy && b.resultErr == nil {
 			ui.Text(scope, p.searchRange(r)).TextColor(t.TextMuted).Wrap()
 			ui.Text(scope, searchSourceNotice(p.searchMode)).TextColor(t.TextMuted).Wrap()
+			if p.hasSnapshotTags {
+				ui.Text(scope, "一部のタグはスナップショットの索引から取得しました。最新のタグは動画詳細で確認できます。").TextColor(t.TextMuted).Wrap()
+			}
 		}
 		if b.busy {
 			ui.Text(scope, "読み込み中…").TextColor(t.TextMuted)
