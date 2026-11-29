@@ -1,4 +1,4 @@
-package main
+package settingsfile
 
 import (
 	"errors"
@@ -7,7 +7,8 @@ import (
 	"time"
 )
 
-func withSettingsLock(path string, update func() error) error {
+// WithLock serializes updates to path across application instances.
+func WithLock(path string, update func() error) error {
 	if path == "" {
 		return errors.New("settings path is unavailable")
 	}

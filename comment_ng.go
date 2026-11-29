@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/settingsfile"
 )
 
 const maxCommentNGEntries = 2048
@@ -116,7 +118,7 @@ func (ng *commentNG) changeWithDetails(a commentAuthor, block bool, title string
 	if ng.path == "" || !a.valid() {
 		return errors.New("invalid comment NG change")
 	}
-	return withSettingsLock(ng.path, func() error {
+	return settingsfile.WithLock(ng.path, func() error {
 		latest, err := loadCommentNG(ng.path)
 		if err != nil {
 			return err
@@ -146,7 +148,7 @@ func (ng *commentNG) changeWithDetails(a commentAuthor, block bool, title string
 			if err != nil {
 				return err
 			}
-			if err := writeSettings(ng.path, data); err != nil {
+			if err := settingsfile.Write(ng.path, data); err != nil {
 				return err
 			}
 		}

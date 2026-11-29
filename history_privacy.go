@@ -4,31 +4,25 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"os"
 	"slices"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/settingsfile"
 )
 
 func loadHistoryRecording(path string) (bool, error) {
-	f, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
+	var value struct {
+		RecordHistory *bool `json:"recordHistory"`
+	}
+	err := settingsfile.ReadJSON(path, &value)
+	if errors.Is(err, settingsfile.ErrMissing) {
 		return false, nil
 	}
 	if err != nil {
 		return true, err
 	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, 4097))
-	if err != nil {
-		return true, err
-	}
-	var value *struct {
-		RecordHistory *bool `json:"recordHistory"`
-	}
-	if len(data) > 4096 || json.Unmarshal(data, &value) != nil || value == nil || value.RecordHistory == nil {
+	if value.RecordHistory == nil {
 		return true, errors.New("invalid history preference")
 	}
 	return !*value.RecordHistory, nil
@@ -60,11 +54,11 @@ func (b *browser) setHistoryRecording(record bool) {
 	}{record})
 	libraryPath, preferencePath := b.libraryPath, b.historySettingsPath
 	save := func() error {
-		return withSettingsLock(libraryPath, func() error {
+		return settingsfile.WithLock(libraryPath, func() error {
 			if _, err := loadHistoryRecording(preferencePath); err != nil {
 				return err
 			}
-			return writeSettings(preferencePath, data)
+			return settingsfile.Write(preferencePath, data)
 		})
 	}
 	done := func(_, _ bool) {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/settingsfile"
 )
 
 func newLibrarySaveTestBrowser(t *testing.T, data library) (*browser, func()) {
@@ -58,7 +59,7 @@ func holdLibraryTestLock(t *testing.T, path string) func() {
 	t.Helper()
 	acquired, release, result := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 	go func() {
-		result <- withSettingsLock(path, func() error {
+		result <- settingsfile.WithLock(path, func() error {
 			close(acquired)
 			<-release
 			return nil

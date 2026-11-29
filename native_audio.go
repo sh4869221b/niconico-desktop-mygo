@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/settingsfile"
 )
 
 type nativeAudioPreferences struct {
@@ -54,7 +55,7 @@ func (b *browser) saveNativeAudio() {
 	}
 	data, err := json.Marshal(nativeAudioPreferences{b.nativeVolume, b.nativeMuted})
 	if err == nil {
-		err = writeSettings(path, data)
+		err = settingsfile.Write(path, data)
 	}
 	if err != nil {
 		b.nativeAudioNotice = "音量・ミュート設定を保存できませんでした。"

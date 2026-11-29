@@ -2,9 +2,9 @@ package main
 
 import (
 	"encoding/json"
-	"io"
 	"net/url"
-	"os"
+
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/settingsfile"
 )
 
 const searchPageSize = 32
@@ -78,15 +78,8 @@ type searchSortPreference struct {
 }
 
 func loadSearchSort(path string) searchSortPreference {
-	f, err := os.Open(path)
-	if err != nil {
-		return searchSortPreference{}
-	}
-	defer f.Close()
-	const limit = 4096
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	var pref searchSortPreference
-	if err != nil || len(data) > limit || json.Unmarshal(data, &pref) != nil {
+	if err := settingsfile.ReadJSON(path, &pref); err != nil {
 		return searchSortPreference{}
 	}
 	sort, ok := findSearchSort(pref.Sort)
@@ -115,7 +108,7 @@ func (b *browser) rememberSearchSort(sort searchOrdering, ascending bool) {
 	}
 	data, err := json.Marshal(pref)
 	if err == nil && b.searchSortPath != "" {
-		err = writeSettings(b.searchSortPath, data)
+		err = settingsfile.Write(b.searchSortPath, data)
 	}
 	b.searchSortNotice = ""
 	if err != nil || b.searchSortPath == "" {

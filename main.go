@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/settingsfile"
 )
 
 const appName = "Niconico Desktop MyGo"
@@ -123,24 +124,25 @@ func (b *browser) start(initial string) {
 	b.playMode = webPlayback
 	b.nativeVolume = defaultNativeVolume
 	if dir, err := os.UserConfigDir(); err == nil {
-		b.playbackPath = filepath.Join(dir, "NiconicoDesktopMyGo", "playback.json")
-		b.historySettingsPath = filepath.Join(dir, "NiconicoDesktopMyGo", "history.json")
+		profileDir := filepath.Join(dir, "NiconicoDesktopMyGo")
+		b.playbackPath = filepath.Join(profileDir, "playback.json")
+		b.historySettingsPath = filepath.Join(profileDir, "history.json")
 		b.historyDisabled, b.historySettingsErr = loadHistoryRecording(b.historySettingsPath)
 		if prefs, err := loadNativeDisplay(b.nativeDisplayPath()); err == nil {
 			b.nativeDisplay = prefs
 		} else {
 			b.nativeDisplayNotice = "表示設定を読み込めませんでした。"
 		}
-		b.layoutPath = filepath.Join(dir, "NiconicoDesktopMyGo", "layout.json")
+		b.layoutPath = filepath.Join(profileDir, "layout.json")
 		b.showLibrary, b.layoutLoadErr = loadSidebarVisibility(b.layoutPath)
 		if audio, err := loadNativeAudio(b.nativeAudioPath()); err == nil {
 			b.nativeVolume, b.nativeMuted = audio.Volume, audio.Muted
 		} else {
 			b.nativeAudioNotice = "音量・ミュート設定を読み込めませんでした。"
 		}
-		b.closeHelpPath = filepath.Join(dir, "NiconicoDesktopMyGo", "close-help.json")
+		b.closeHelpPath = filepath.Join(profileDir, "close-help.json")
 		b.closeHelpAcknowledged = loadCloseHelp(b.closeHelpPath)
-		b.searchSortPath = filepath.Join(dir, "NiconicoDesktopMyGo", "search-sort.json")
+		b.searchSortPath = filepath.Join(profileDir, "search-sort.json")
 		b.searchDefault = loadSearchSort(b.searchSortPath)
 		if mode, err := loadPlayback(b.playbackPath); err == nil {
 			b.playMode = mode
@@ -148,8 +150,8 @@ func (b *browser) start(initial string) {
 			b.playbackNotice = "再生設定を読み込めませんでした。既定の公式プレーヤーを使います。"
 			b.playbackBlocked = true
 		}
-		b.libraryPath = filepath.Join(dir, "NiconicoDesktopMyGo", "library.json")
-		ngPath := filepath.Join(dir, "NiconicoDesktopMyGo", "comment-ng.json")
+		b.libraryPath = filepath.Join(profileDir, "library.json")
+		ngPath := filepath.Join(profileDir, "comment-ng.json")
 		b.commentNG, err = loadCommentNG(ngPath)
 		if err != nil {
 			b.ngReadWarning = "NG設定を読み込めません。元ファイルを保護しています: " + ngPath
@@ -418,7 +420,7 @@ func (b *browser) currentTitle() string {
 
 func persistLibraryEdits(path string, pendingEdits []func(*library) bool, edit func(*library) bool) (latest library, changed bool, err error) {
 	err = observeLibrary60("transaction", func() error {
-		return withSettingsLock(path, func() error {
+		return settingsfile.WithLock(path, func() error {
 			var err error
 			latest, err = loadLibrary(path)
 			if err != nil {
