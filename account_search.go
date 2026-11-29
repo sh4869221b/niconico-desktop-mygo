@@ -56,7 +56,7 @@ func (c catalog) accountSearch(ctx context.Context, r screenRoute, private bool)
 	if result.Meta.Status != 200 || result.Data.Items == nil {
 		return p, errors.New("検索結果を取得できませんでした")
 	}
-	p.searchMode = "公開検索"
+	p.searchMode = publicSearchMode
 	if private {
 		p.searchMode = "ログイン検索"
 	}

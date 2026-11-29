@@ -5,6 +5,7 @@ import "github.com/egoist/mygo/ui"
 type catalogVisit struct {
 	page                      catalogPage
 	hasPage                   bool
+	searchTags                *searchTagLookup
 	list                      ui.ListState
 	focusLink                 string
 	restoreFocus, revealFocus bool
@@ -28,6 +29,7 @@ func (b *browser) presentNativeResult(p catalogPage, err error) {
 		return
 	}
 	v := b.nativeVisit()
+	v.searchTags = nil
 	if len(p.items) == 0 {
 		v.dropPage()
 		return
@@ -45,6 +47,7 @@ func (b *browser) presentNativeResult(p catalogPage, err error) {
 
 func (v *catalogVisit) dropPage() {
 	v.page, v.hasPage, v.list = catalogPage{}, false, ui.ListState{}
+	v.searchTags = nil
 	v.keyedItems, v.rowKeys = nil, nil
 	v.revealFocus = true
 }

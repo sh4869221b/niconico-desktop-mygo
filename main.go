@@ -72,6 +72,8 @@ type browser struct {
 	thumbnails                   *thumbnails
 	navigation                   []screenRoute
 	nativeVisits                 []*catalogVisit
+	activeSearchTagLookup        *searchTagLookup
+	dispatchCatalog              func(func())
 	index                        int
 	userNames                    map[string]string
 	result                       catalogPage
