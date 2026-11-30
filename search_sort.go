@@ -103,7 +103,7 @@ func (p searchSortPreference) apply(r screenRoute) screenRoute {
 
 func (b *browser) rememberSearchSort(sort searchOrdering, ascending bool) {
 	pref := searchSortPreference{Sort: sort.urlKey, Ascending: sort.snapshotKey != "" && ascending}
-	if pref == b.searchDefault {
+	if pref == b.searchDefault && b.searchSortNotice == "" {
 		return
 	}
 	data, err := json.Marshal(pref)

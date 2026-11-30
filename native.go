@@ -536,6 +536,10 @@ func (b *browser) drawSearchSort(scope *ui.Context, r screenRoute) {
 	}
 	if b.searchSortNotice != "" {
 		ui.Text(scope, b.searchSortNotice).Wrap()
+		if ui.Button(scope, "並べ替えの保存を再試行").Clicked() {
+			sort, _ := findSearchSort(b.searchDefault.Sort)
+			b.rememberSearchSort(sort, b.searchDefault.Ascending)
+		}
 	}
 }
 
