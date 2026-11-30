@@ -163,7 +163,7 @@ func (b *browser) refreshNative() {
 				b.updatePinTitle(r.target, b.currentTitle())
 			}
 			b.win.Invalidate()
-			if err == nil && r.kind == screenSearch && p.searchMode == publicSearchMode &&
+			if err == nil && r.kind == screenSearch && supportsSearchTagBatch(p.searchMode) &&
 				slices.ContainsFunc(p.items, func(item card) bool { return missingSearchTagID(item) != "" }) {
 				b.startSearchTagLookup(b.nativeVisit(), false)
 			}
