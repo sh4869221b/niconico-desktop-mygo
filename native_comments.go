@@ -143,6 +143,18 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 	if n.commentNotice != "" {
 		ui.Text(c, n.commentNotice).TextColor(t.TextMuted).Wrap()
 	}
+	if anchor := n.pendingCommentAnchor; anchor != nil {
+		n.pendingCommentAnchor = nil
+		if n.follow.manual {
+			for i, index := range n.commentRows {
+				row := n.allComments[index]
+				if row.VposMs == anchor.position && row.Body == anchor.body && row.author == anchor.author {
+					n.commentList.ScrollTo(i, ui.Start)
+					break
+				}
+			}
+		}
+	}
 	n.commentList.Key = func(i int) any { return n.commentRows[i] }
 	n.commentList.Selected = &n.selectedComment
 	follow := &n.follow

@@ -58,7 +58,15 @@ func qualityOutputs(videos, audios []mediaTrack, quality streamQuality) [][2]str
 	return outputs
 }
 
+type nativeCommentAnchor struct {
+	position int64
+	body     string
+	author   commentAuthor
+}
+
 type nativeQualityState struct {
+	video                          string
+	commentAnchor                  *nativeCommentAnchor
 	at                             time.Duration
 	paused, muted                  bool
 	volume                         float64
@@ -72,6 +80,9 @@ func (s *nativeQualityState) apply(n *nativePlayer) {
 	n.showComments, n.hideCommentPanel = s.showComments, s.hideCommentPanel
 	n.showOverview, n.showKeys = s.showOverview, s.showKeys
 	n.follow.manual = s.manualCommentFollow
+	if routeFor(n.descriptionSource).key == s.video {
+		n.pendingCommentAnchor = s.commentAnchor
+	}
 	n.displayPending = false
 }
 
@@ -84,6 +95,15 @@ func (b *browser) captureNativeQuality(n *nativePlayer, route screenRoute) *nati
 	state.showComments, state.hideCommentPanel = n.showComments, n.hideCommentPanel
 	state.showOverview, state.showKeys = n.showOverview, n.showKeys
 	state.manualCommentFollow = n.follow.manual
+	state.video = route.key
+	if n.follow.manual && routeFor(n.descriptionSource).key == route.key {
+		if first, _ := n.commentList.Visible(); first >= 0 && first < len(n.commentRows) {
+			row := n.allComments[n.commentRows[first]]
+			state.commentAnchor = &nativeCommentAnchor{row.VposMs, row.Body, row.author}
+		} else {
+			state.commentAnchor = n.pendingCommentAnchor
+		}
+	}
 	if s := n.stream; s != nil {
 		state.paused, state.muted, state.volume = s.Paused(), s.Muted(), s.Volume()
 		if s.Ready() && !s.Preparing() {
