@@ -105,6 +105,7 @@ type browser struct {
 
 	searchSortPath, searchSortNotice string
 	searchDefault                    searchSortPreference
+	pendingSearchOrders              map[string]searchSortPreference
 }
 
 func main() {
@@ -905,7 +906,10 @@ func (b *browser) sidebar(c *ui.Context) {
 							}
 						})
 						if button.Clicked() {
-							b.navigate(item.openURL())
+							b.navigate(b.savedSearchURL(item))
+							if !b.history && !b.official && b.index >= 0 && b.navigation[b.index].kind == screenSearch {
+								b.nativeVisit().searchPin = item.URL
+							}
 						}
 						if ui.Button(row, "×").Label(libraryDeleteLabel(item, b.history)).Clicked() {
 							b.remove(item)

@@ -58,6 +58,7 @@ func (b *browser) navigate(link string) {
 		return
 	}
 	b.openNative(b.searchDefault.apply(r), true)
+	b.nativeVisit().searchPin = ""
 }
 
 func (b *browser) openNative(r screenRoute, add bool) {
@@ -114,7 +115,9 @@ func (b *browser) pageNative(delta int) {
 	}
 	r := b.navigation[b.index]
 	if page := r.page + delta; page >= 0 && page <= maxCatalogPage {
+		pin := b.nativeVisit().searchPin
 		b.openNative(r.withPage(page), true)
+		b.nativeVisit().searchPin = pin
 	}
 }
 
@@ -521,8 +524,11 @@ func (b *browser) drawSearchSort(scope *ui.Context, r screenRoute) {
 	if changed {
 		for _, sort := range searchSorts {
 			if sort.label == choice {
+				pin := b.nativeVisit().searchPin
 				b.rememberSearchSort(sort, order == "昇順")
+				b.rememberSavedSearchSort(pin, sort, order == "昇順")
 				b.openNative(r.withSearchSort(sort, order == "昇順"), true)
+				b.nativeVisit().searchPin = pin
 				break
 			}
 		}
