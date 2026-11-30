@@ -30,18 +30,25 @@ func filterLibrary(items []entry, query, kind string) []entry {
 func libraryEntryLabel(item entry, history bool) string {
 	unit := item.Kind + "の登録"
 	name := item.Title
+	if !history {
+		name = effectiveSavedSearchTitle(item)
+	}
 	if history {
 		unit = "動画の視聴履歴"
 	} else if item.hasPlaceholderTitle() {
 		name = "仮の名前: " + name
 	}
-	if !history && validSearchPreference(item.SearchOrder) != nil {
+
+	return "[" + unit + "] " + name
+}
+
+// Preserve custom names; only regenerate the title the app originally created.
+func effectiveSavedSearchTitle(item entry) string {
+	if validSearchPreference(item.SearchOrder) != nil {
 		base, effective := routeFor(item.baseOpenURL()), routeFor(item.openURL())
-		if base.kind == screenSearch && !base.officialBrowse {
-			if item.Title == searchOrderTitle(base.key, base) {
-				name = searchOrderTitle(base.key, effective)
-			}
+		if base.kind == screenSearch && !base.officialBrowse && item.Title == searchOrderTitle(base.key, base) {
+			return searchOrderTitle(base.key, effective)
 		}
 	}
-	return "[" + unit + "] " + name
+	return item.Title
 }

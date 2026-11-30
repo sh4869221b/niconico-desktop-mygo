@@ -889,7 +889,8 @@ func (b *browser) sidebar(c *ui.Context) {
 				for _, item := range visible {
 					row := c.Key(item.URL)
 					ui.Row(row).Gap(4).AlignItems(ui.Center).Children(func() {
-						label := libraryEntryLabel(b.savedSearchEntry(item), b.history)
+						displayItem := b.savedSearchEntry(item)
+						label := libraryEntryLabel(displayItem, b.history)
 						button := ui.Button(row, "").Label(label).Tooltip(label).Grow(1).MinWidth(0).Justify(ui.Start).Children(func() {
 							line := ui.Text(row, label).Wrap()
 							if !b.libraryExpanded {
@@ -902,7 +903,7 @@ func (b *browser) sidebar(c *ui.Context) {
 								b.nativeVisit().searchPin = item.URL
 							}
 						}
-						if ui.Button(row, "×").Label(libraryDeleteLabel(item, b.history)).Clicked() {
+						if ui.Button(row, "×").Label(libraryDeleteLabel(displayItem, b.history)).Clicked() {
 							b.remove(item)
 							return
 						}

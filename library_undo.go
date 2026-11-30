@@ -22,7 +22,11 @@ func libraryDeleteLabel(e entry, history bool) string {
 	if history {
 		kind = "視聴履歴"
 	}
-	return e.Title + "を" + kind + "から削除"
+	name := e.Title
+	if !history {
+		name = effectiveSavedSearchTitle(e)
+	}
+	return name + "を" + kind + "から削除"
 }
 
 func (b *browser) remove(e entry) {
