@@ -113,6 +113,8 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 			if ui.Button(c, action).Clicked() {
 				n.follow.manual = !n.follow.manual
 				n.follow.positioned = false
+				b.nativeDisplay.StopCommentFollow = n.follow.manual
+				b.saveNativeDisplay()
 			}
 		}
 		if ui.Button(c, switchLabel).Clicked() {
@@ -155,7 +157,10 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 			}
 		}
 	}
-	group := reachedCommentGroup(at, n.allComments, n.commentRows)
+	group := int64(-1)
+	if !follow.manual {
+		group = reachedCommentGroup(at, n.allComments, n.commentRows)
+	}
 	ui.List(c, &n.commentList, len(n.commentRows), func(i int) {
 		row := n.allComments[n.commentRows[i]]
 		line := ui.Row(c).FillWidth().AlignItems(ui.Start).Padding(3, 4).Gap(6)
