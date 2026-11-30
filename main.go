@@ -406,16 +406,7 @@ func (b *browser) currentTitle() string {
 	}
 	title := b.result.title
 	if b.index >= 0 && b.navigation[b.index].kind == screenSearch && title != "" {
-		r := b.navigation[b.index]
-		sort, ascending := r.searchSort()
-		order := "降順"
-		if ascending {
-			order = "昇順"
-		}
-		if sort.snapshotKey == "" {
-			order = "指定順"
-		}
-		title += fmt.Sprintf("（%s・%s / %dページ）", sort.label, order, r.page+1)
+		title = searchOrderTitle(title, b.navigation[b.index])
 	}
 	return title
 }
@@ -898,8 +889,8 @@ func (b *browser) sidebar(c *ui.Context) {
 				for _, item := range visible {
 					row := c.Key(item.URL)
 					ui.Row(row).Gap(4).AlignItems(ui.Center).Children(func() {
-						label := libraryEntryLabel(item, b.history)
-						button := ui.Button(row, "").Label(label).Tooltip(item.Title).Grow(1).MinWidth(0).Justify(ui.Start).Children(func() {
+						label := libraryEntryLabel(b.savedSearchEntry(item), b.history)
+						button := ui.Button(row, "").Label(label).Tooltip(label).Grow(1).MinWidth(0).Justify(ui.Start).Children(func() {
 							line := ui.Text(row, label).Wrap()
 							if !b.libraryExpanded {
 								line.MaxLines(2)

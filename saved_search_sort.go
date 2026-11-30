@@ -13,11 +13,15 @@ func validSearchPreference(pref *searchSortPreference) *searchSortPreference {
 
 // A pin retains its original identity, page, and explicit saved URL. Only a
 // deliberate sort change made while visiting that pin adds a local override.
-func (b *browser) savedSearchURL(item entry) string {
+func (b *browser) savedSearchEntry(item entry) entry {
 	if pref, ok := b.pendingSearchOrders[item.URL]; ok {
 		item.SearchOrder = &pref
 	}
-	return item.openURL()
+	return item
+}
+
+func (b *browser) savedSearchURL(item entry) string {
+	return b.savedSearchEntry(item).openURL()
 }
 
 func (b *browser) rememberSavedSearchSort(pin string, sort searchOrdering, ascending bool) {

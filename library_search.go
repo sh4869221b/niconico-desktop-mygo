@@ -35,5 +35,13 @@ func libraryEntryLabel(item entry, history bool) string {
 	} else if item.hasPlaceholderTitle() {
 		name = "仮の名前: " + name
 	}
+	if !history && validSearchPreference(item.SearchOrder) != nil {
+		base, effective := routeFor(item.baseOpenURL()), routeFor(item.openURL())
+		if base.kind == screenSearch && !base.officialBrowse {
+			if item.Title == searchOrderTitle(base.key, base) {
+				name = searchOrderTitle(base.key, effective)
+			}
+		}
+	}
 	return "[" + unit + "] " + name
 }

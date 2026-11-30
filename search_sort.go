@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/url"
 
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/settingsfile"
@@ -115,4 +116,16 @@ func (b *browser) rememberSearchSort(sort searchOrdering, ascending bool) {
 		b.searchSortNotice = "並べ替えを保存できませんでした。"
 	}
 	b.searchDefault = pref
+}
+
+func searchOrderTitle(title string, r screenRoute) string {
+	sort, ascending := r.searchSort()
+	order := "降順"
+	if ascending {
+		order = "昇順"
+	}
+	if sort.snapshotKey == "" {
+		order = "指定順"
+	}
+	return title + fmt.Sprintf("（%s・%s / %dページ）", sort.label, order, r.page+1)
 }
