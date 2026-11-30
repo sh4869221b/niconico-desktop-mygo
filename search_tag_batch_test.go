@@ -131,7 +131,7 @@ func TestSearchTagBatchBoundAndFailure(t *testing.T) {
 	if got, changed := c.enrichPublicSearchTags(ctx, page); changed != searchTagsUnchanged || calls != 1 || !reflect.DeepEqual(got, page) {
 		t.Fatal("failed batch changed the page or made extra requests")
 	}
-	for _, mode := range []string{"ログイン検索", "スナップショット検索"} {
+	for _, mode := range []string{"", "スナップショット検索"} {
 		p := page
 		p.searchMode = mode
 		if _, changed := c.enrichPublicSearchTags(ctx, p); changed != searchTagsUnchanged || calls != 1 {

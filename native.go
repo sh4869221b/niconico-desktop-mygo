@@ -58,6 +58,7 @@ func (b *browser) navigate(link string) {
 		return
 	}
 	b.openNative(b.searchDefault.apply(r), true)
+	b.nativeVisit().searchPin = ""
 }
 
 func (b *browser) openNative(r screenRoute, add bool) {
@@ -114,7 +115,9 @@ func (b *browser) pageNative(delta int) {
 	}
 	r := b.navigation[b.index]
 	if page := r.page + delta; page >= 0 && page <= maxCatalogPage {
+		pin := b.nativeVisit().searchPin
 		b.openNative(r.withPage(page), true)
+		b.nativeVisit().searchPin = pin
 	}
 }
 
@@ -160,7 +163,7 @@ func (b *browser) refreshNative() {
 				b.updatePinTitle(r.target, b.currentTitle())
 			}
 			b.win.Invalidate()
-			if err == nil && r.kind == screenSearch && p.searchMode == publicSearchMode &&
+			if err == nil && r.kind == screenSearch && supportsSearchTagBatch(p.searchMode) &&
 				slices.ContainsFunc(p.items, func(item card) bool { return missingSearchTagID(item) != "" }) {
 				b.startSearchTagLookup(b.nativeVisit(), false)
 			}
@@ -521,8 +524,11 @@ func (b *browser) drawSearchSort(scope *ui.Context, r screenRoute) {
 	if changed {
 		for _, sort := range searchSorts {
 			if sort.label == choice {
+				pin := b.nativeVisit().searchPin
 				b.rememberSearchSort(sort, order == "昇順")
+				b.rememberSavedSearchSort(pin, sort, order == "昇順")
 				b.openNative(r.withSearchSort(sort, order == "昇順"), true)
+				b.nativeVisit().searchPin = pin
 				break
 			}
 		}
@@ -536,6 +542,10 @@ func (b *browser) drawSearchSort(scope *ui.Context, r screenRoute) {
 	}
 	if b.searchSortNotice != "" {
 		ui.Text(scope, b.searchSortNotice).Wrap()
+		if ui.Button(scope, "並べ替えの保存を再試行").Clicked() {
+			sort, _ := findSearchSort(b.searchDefault.Sort)
+			b.rememberSearchSort(sort, b.searchDefault.Ascending)
+		}
 	}
 }
 

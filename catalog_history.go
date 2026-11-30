@@ -6,6 +6,7 @@ type catalogVisit struct {
 	page                      catalogPage
 	hasPage                   bool
 	searchTags                *searchTagLookup
+	searchPin                 string
 	list                      ui.ListState
 	focusLink                 string
 	restoreFocus, revealFocus bool

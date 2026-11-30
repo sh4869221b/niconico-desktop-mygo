@@ -14,7 +14,7 @@ func TestCommentProgressGroupAndSeek(t *testing.T) {
 	}
 	defer s.Close()
 	s.Pause()
-	n := &nativePlayer{stream: s, allComments: []timedComment{{Body: "one", VposMs: 1000}, {Body: "same", VposMs: 1000}, {Body: "next", VposMs: 2000}}, follow: commentFollow{manual: true}}
+	n := &nativePlayer{stream: s, allComments: []timedComment{{Body: "one", VposMs: 1000}, {Body: "same", VposMs: 1000}, {Body: "next", VposMs: 2000}}, selectedComment: -1}
 	n.applyCommentNG(nil)
 	for _, tc := range []struct {
 		at   time.Duration
@@ -35,6 +35,12 @@ func TestCommentProgressGroupAndSeek(t *testing.T) {
 	}
 	if markers != 2 {
 		t.Fatalf("same-time group has %d markers: %v position %s", markers, v.Texts(), s.Position())
+	}
+	if err := v.Click("追従を停止"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := v.Access("現在のコメント"); ok {
+		t.Fatal("follow off retained the playback marker")
 	}
 	if err := v.Click("0:02へ移動"); err != nil {
 		t.Fatal(err)

@@ -20,12 +20,13 @@ type entry struct {
 	URL             string
 	Title           string
 	Kind            string
-	Target          string    `json:",omitempty"`
-	LastViewedAt    time.Time `json:",omitzero"`
-	PositionKnown   bool      `json:",omitempty"`
-	PositionSeconds float64   `json:",omitempty"`
-	DurationSeconds float64   `json:",omitempty"`
-	Completed       bool      `json:",omitempty"`
+	Target          string                `json:",omitempty"`
+	SearchOrder     *searchSortPreference `json:",omitempty"`
+	LastViewedAt    time.Time             `json:",omitzero"`
+	PositionKnown   bool                  `json:",omitempty"`
+	PositionSeconds float64               `json:",omitempty"`
+	DurationSeconds float64               `json:",omitempty"`
+	Completed       bool                  `json:",omitempty"`
 }
 type library struct {
 	Pins    []entry
@@ -86,7 +87,10 @@ func normalize(xs []entry, limit int, videosOnly bool) []entry {
 	out := make([]entry, 0, min(len(xs), limit))
 	for _, e := range xs {
 		original := e
-		e, ok := makeEntry(e.openURL(), e.Title)
+		e, ok := makeEntry(e.baseOpenURL(), e.Title)
+		if r := routeFor(e.baseOpenURL()); r.kind == screenSearch && !r.officialBrowse {
+			e.SearchOrder = validSearchPreference(original.SearchOrder)
+		}
 		if videosOnly {
 			e.LastViewedAt = original.LastViewedAt.UTC()
 			e = copyHistoryProgress(e, original)
@@ -161,6 +165,20 @@ func saveLibrary(path string, l library) error {
 }
 
 func (e entry) openURL() string {
+	r := routeFor(e.baseOpenURL())
+	if pref := validSearchPreference(e.SearchOrder); pref != nil && r.kind == screenSearch && !r.officialBrowse {
+		sort, _ := findSearchSort(pref.Sort)
+		target, _ := url.Parse(r.withSearchSort(sort, pref.Ascending).withPage(r.page).target)
+		q := target.Query()
+		// An explicit empty key keeps saved popular ranking independent of defaults.
+		q.Set("sort", sort.urlKey)
+		target.RawQuery = q.Encode()
+		return target.String()
+	}
+	return e.baseOpenURL()
+}
+
+func (e entry) baseOpenURL() string {
 	if e.Target != "" {
 		// Persisted targets must still identify the same resource.
 		identity, _ := canonical(e.Target)

@@ -113,6 +113,8 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 			if ui.Button(c, action).Clicked() {
 				n.follow.manual = !n.follow.manual
 				n.follow.positioned = false
+				b.nativeDisplay.StopCommentFollow = n.follow.manual
+				b.saveNativeDisplay()
 			}
 		}
 		if ui.Button(c, switchLabel).Clicked() {
@@ -141,6 +143,18 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 	if n.commentNotice != "" {
 		ui.Text(c, n.commentNotice).TextColor(t.TextMuted).Wrap()
 	}
+	if anchor := n.pendingCommentAnchor; anchor != nil {
+		n.pendingCommentAnchor = nil
+		if n.follow.manual {
+			for i, index := range n.commentRows {
+				row := n.allComments[index]
+				if row.VposMs == anchor.position && row.Body == anchor.body && row.author == anchor.author {
+					n.commentList.ScrollTo(i, ui.Start)
+					break
+				}
+			}
+		}
+	}
 	n.commentList.Key = func(i int) any { return n.commentRows[i] }
 	n.commentList.Selected = &n.selectedComment
 	follow := &n.follow
@@ -155,7 +169,10 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 			}
 		}
 	}
-	group := reachedCommentGroup(at, n.allComments, n.commentRows)
+	group := int64(-1)
+	if !follow.manual {
+		group = reachedCommentGroup(at, n.allComments, n.commentRows)
+	}
 	ui.List(c, &n.commentList, len(n.commentRows), func(i int) {
 		row := n.allComments[n.commentRows[i]]
 		line := ui.Row(c).FillWidth().AlignItems(ui.Start).Padding(3, 4).Gap(6)

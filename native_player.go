@@ -41,6 +41,7 @@ type nativePlayer struct {
 	ngNotice              string
 	pendingNG             commentNGEdit
 	follow                commentFollow
+	pendingCommentAnchor  *nativeCommentAnchor
 	tags                  []string
 	tagNotice             string
 	selectedComment       int

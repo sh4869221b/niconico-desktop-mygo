@@ -16,6 +16,12 @@ import (
 const publicSearchMode = "公開検索"
 const snapshotTagTimeout = 2 * time.Second
 
+// Both regular search modes keep their original results. This only adds tags
+// returned by the anonymous public index, never repeats the user's query.
+func supportsSearchTagBatch(mode string) bool {
+	return mode == publicSearchMode || mode == "ログイン検索"
+}
+
 var errSearchTagDeparture = errors.New("left search page")
 
 type searchTagOutcome uint8
@@ -87,11 +93,11 @@ func missingSearchTagID(item card) string {
 	return id
 }
 
-// enrichPublicSearchTags looks up only the missing tags for a successful guest
+// enrichPublicSearchTags looks up only the missing tags for a successful regular
 // search. Snapshot's q= and OR filters match the supplied public content IDs;
 // they do not repeat the user's search. Keep the live page's order and metadata.
 func (c catalog) enrichPublicSearchTags(ctx context.Context, page catalogPage) (catalogPage, searchTagOutcome) {
-	if page.searchMode != publicSearchMode || ctx.Err() != nil {
+	if !supportsSearchTagBatch(page.searchMode) || ctx.Err() != nil {
 		if context.Cause(ctx) == errSearchTagDeparture {
 			return page, searchTagsInterrupted
 		}
