@@ -105,7 +105,7 @@ type browser struct {
 
 	searchSortPath, searchSortNotice string
 	searchDefault                    searchSortPreference
-	pendingSearchOrders              map[string]searchSortPreference
+	pendingSearchOrders              map[string]*searchSortPreference
 }
 
 func main() {

@@ -168,7 +168,12 @@ func (e entry) openURL() string {
 	r := routeFor(e.baseOpenURL())
 	if pref := validSearchPreference(e.SearchOrder); pref != nil && r.kind == screenSearch && !r.officialBrowse {
 		sort, _ := findSearchSort(pref.Sort)
-		return r.withSearchSort(sort, pref.Ascending).withPage(r.page).target
+		target, _ := url.Parse(r.withSearchSort(sort, pref.Ascending).withPage(r.page).target)
+		q := target.Query()
+		// An explicit empty key keeps saved popular ranking independent of defaults.
+		q.Set("sort", sort.urlKey)
+		target.RawQuery = q.Encode()
+		return target.String()
 	}
 	return e.baseOpenURL()
 }

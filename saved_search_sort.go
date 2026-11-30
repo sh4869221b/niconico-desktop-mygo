@@ -15,7 +15,7 @@ func validSearchPreference(pref *searchSortPreference) *searchSortPreference {
 // deliberate sort change made while visiting that pin adds a local override.
 func (b *browser) savedSearchEntry(item entry) entry {
 	if pref, ok := b.pendingSearchOrders[item.URL]; ok {
-		item.SearchOrder = &pref
+		item.SearchOrder = pref
 	}
 	return item
 }
@@ -30,10 +30,12 @@ func (b *browser) rememberSavedSearchSort(pin string, sort searchOrdering, ascen
 	}
 	pref := searchSortPreference{Sort: sort.urlKey, Ascending: sort.snapshotKey != "" && ascending}
 	if b.pendingSearchOrders == nil {
-		b.pendingSearchOrders = make(map[string]searchSortPreference)
+		b.pendingSearchOrders = make(map[string]*searchSortPreference)
 	}
 	previous, hadPrevious := b.pendingSearchOrders[pin]
-	b.pendingSearchOrders[pin] = pref
+	// Each request owns a distinct identity, even for an A → B → A sequence.
+	pending := &pref
+	b.pendingSearchOrders[pin] = pending
 	accepted := b.mutateLibrary(func(data *library) bool {
 		for i := range data.Pins {
 			item := &data.Pins[i]
@@ -50,7 +52,7 @@ func (b *browser) rememberSavedSearchSort(pin string, sort searchOrdering, ascen
 		}
 		return false
 	}, func(_, saved bool) {
-		if saved && b.pendingSearchOrders[pin] == pref {
+		if saved && b.pendingSearchOrders[pin] == pending {
 			delete(b.pendingSearchOrders, pin)
 		}
 	})
