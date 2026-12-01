@@ -17,7 +17,7 @@ Windows用の非公式ニコニコブラウザです。[C#版](https://github.co
 
 ## ビルド
 
-Windows 10/11 x64が対象です。公式画面やログイン状態の利用には [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) が必要です。ビルドにはGo 1.27.3以降を使います。
+Windows 10/11 x64が対象です。公式画面やログイン状態の利用には [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) が必要です。ビルドにはGo 1.27.4以降を使います。
 
 ```powershell
 go test ./...

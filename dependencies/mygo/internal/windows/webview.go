@@ -4,12 +4,12 @@ package windows
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -136,7 +136,9 @@ func (w *window) createWebView() {
 	if fail {
 		testFailWebViews--
 	}
+	w.creating = true
 	hr := withHandler(func(hr, controller uintptr) {
+		w.creating = false
 		// A web view in a window of native UI gets a composition
 		// controller, whose controller closes it.
 		closeController := func() {
@@ -172,6 +174,7 @@ func (w *window) createWebView() {
 		return w.b.createController(storeOf(w.opts.DataStore), w.hwnd, false, h)
 	})
 	if failed(hr) {
+		w.creating = false // no answer comes
 		w.creationFailed(hr)
 	}
 }
@@ -191,6 +194,15 @@ func (w *window) creationFailed(hr uintptr) {
 		hwnd = w.host.surface.hwnd // which asks again for its web views
 	}
 	procSetTimer.Call(hwnd, timerWebView, uintptr(backoff(w.webViewFails-1)/time.Millisecond), 0)
+}
+
+// asksAgain reports whether the timer of a surface, which asks again for
+// each of its web views, is to ask for w's: one without a controller that
+// has not failed for good, unless WebView2 has yet to answer about it, as
+// a web view made after another's creation failed. Asked for twice, it
+// got two controllers, the first never closed.
+func (w *window) asksAgain() bool {
+	return w.controller == 0 && w.webViewErr == nil && !w.creating
 }
 
 func (w *window) setUp(controller uintptr) {
@@ -214,7 +226,10 @@ func (w *window) setUp(controller uintptr) {
 		release(s3)
 	}
 	comCall(s, setPutAreDefaultContextMenusEnabled, 1)
-	comCall(s, setPutIsZoomControlEnabled, 1)
+	// Ctrl+wheel zooms the page, and so do Ctrl+Plus and Ctrl+Minus
+	// where the browser's keys are on, only if it asks: WKWebView and
+	// WebKitGTK have no such zoom. SetZoom zooms either way.
+	comCall(s, setPutIsZoomControlEnabled, boolArg(o.ZoomControl))
 	// WebView2 has a touchscreen's pinch zoom and swipe navigation on:
 	// they are off unless the page asks, as in WKWebView.
 	if s5 := queryInterface(s, &iidICoreWebView2Settings5); s5 != 0 {
@@ -225,6 +240,8 @@ func (w *window) setUp(controller uintptr) {
 		comCall(s6, set6PutIsSwipeNavigationEnabled, boolArg(o.SwipeNavigation))
 		release(s6)
 	}
+	// Keep the WebView2 profile's existing form and password settings,
+	// as the application's previous MyGo version did.
 	if o.UserAgent != "" || o.UserAgentSuffix != "" {
 		w.setUpUserAgent()
 	}
@@ -281,6 +298,11 @@ func (w *window) setUp(controller uintptr) {
 		}
 	}
 	add(wvAddWindowCloseRequested, func(_, _ uintptr) { w.h.ClosedByPage() })
+	// An element the page makes full screen covers only the web view, so
+	// the window showing it goes full screen too, as WKWebView makes macOS
+	// do; the page leaving its full screen (Escape, exitFullscreen) takes
+	// the window out again (pageFullScreenChanged).
+	add(wvAddContainsFullScreenElementChanged, func(_, _ uintptr) { w.pageFullScreenChanged() })
 	add(wvAddProcessFailed, func(_, args uintptr) {
 		var kind int32
 		comCall(args, procFailedGetKind, uintptr(unsafe.Pointer(&kind)))
@@ -302,6 +324,12 @@ func (w *window) setUp(controller uintptr) {
 	withHandler(w.acceleratorKeyPressed, func(h uintptr) uintptr {
 		return comCall(controller, ctlAddAcceleratorKeyPressed, h, uintptr(unsafe.Pointer(&tok)))
 	})
+	// Zoom reports the user's zoom too, and WebView2's own, which keeps
+	// one per site, as the page navigates. It runs for no put_ZoomFactor,
+	// so not for SetZoom's.
+	withHandler(func(_, _ uintptr) { w.zoomFactorChanged() }, func(h uintptr) uintptr {
+		return comCall(controller, ctlAddZoomFactorChanged, h, uintptr(unsafe.Pointer(&tok)))
+	})
 
 	if w.host != nil {
 		w.placeEmbedded()
@@ -313,6 +341,7 @@ func (w *window) setUp(controller uintptr) {
 		w.resizeWebView()
 	}
 	w.layoutControls() // above the webview's window
+	w.syncWebViewEnabled()
 	if o.Zoom > 0 && o.Zoom != 1 {
 		w.SetZoom(o.Zoom)
 	}
@@ -382,6 +411,43 @@ func (w *window) resizeWebView() {
 func (w *window) focusWebView() {
 	if w.controller != 0 {
 		comCall(w.controller, ctlMoveFocus, 0) // COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC
+	}
+}
+
+// pageFullScreenChanged takes the page's own full screen (an element
+// fullscreened by requestFullscreen, a video's button among them) to the
+// window showing the web view: to its own, or to its host's, for a web
+// view in native UI, which is the window whose whole client area the page
+// should then cover, as WKWebView promotes its window on macOS. The page
+// leaving its full screen takes the window out, unless the app had asked
+// for that full screen itself (setFullScreen).
+func (w *window) pageFullScreenChanged() {
+	if w.closed || w.webview == 0 {
+		return
+	}
+	var on int32
+	comCall(w.webview, wvGetContainsFullScreenElement, uintptr(unsafe.Pointer(&on)))
+	w.setPageFullScreen(on != 0)
+}
+
+func (w *window) setPageFullScreen(on bool) {
+	w.pageFull = on
+	toplevel := w
+	for toplevel.host != nil {
+		toplevel = toplevel.host
+	}
+	toplevel.setFullScreen(w.pageFull, false)
+}
+
+// leavePageFullScreen takes the window's page and the pages shown in its
+// surface out of their own full screens: a window coming out of full
+// screen leaves the page's element out of it too, as WebKit's windows do
+// on macOS.
+func (w *window) leavePageFullScreen() {
+	for _, v := range append([]*window{w}, w.webViews...) {
+		if v.pageFull && !v.closed && v.webview != 0 {
+			v.Eval("if (document.fullscreenElement) document.exitFullscreen().catch(function () {});")
+		}
 	}
 }
 
@@ -480,8 +546,8 @@ func (w *window) navigationCompleted(_, args uintptr) {
 			comCall(w.webview, wvReload)
 			return
 		}
-		if zoomByScript && w.zoom != 1 {
-			putZoom(w, w.zoom) // a new document starts unzoomed
+		if zoomByScript && w.zoom != cmp.Or(w.userZoom, 1) {
+			putZoom(w, w.zoom) // a new document starts without CSS zoom
 		}
 		w.h.LoadFinished()
 		return
@@ -498,19 +564,20 @@ func (w *window) navigationCompleted(_, args uintptr) {
 }
 
 // downloadStarting asks where to save a download, instead of WebView2's own
-// download UI, and reports when it ended. What custom schemes serve comes
-// from the app itself, so it is downloaded from there.
+// download UI, keeps its operation for ControlDownload, and reports when
+// it ended. What custom schemes serve comes from the app itself, so
+// it is downloaded from there.
 func (w *window) downloadStarting(_, args uintptr) {
 	var op uintptr
 	if failed(comCall(args, dlStartGetOperation, uintptr(unsafe.Pointer(&op)))) || op == 0 {
 		return
 	}
-	defer release(op)
 	var p uintptr
 	comCall(op, dlOpGetURI, uintptr(unsafe.Pointer(&p)))
 	uri := takeWstr(p)
 	if app := w.appURL(uri); app != uri {
 		comCall(args, dlStartPutCancel, 1)
+		release(op)
 		w.h.SchemeDownload(app)
 		return
 	}
@@ -519,22 +586,41 @@ func (w *window) downloadStarting(_, args uintptr) {
 	comCall(args, dlStartPutHandled, 1) // no download UI of WebView2
 	if path == "" {
 		comCall(args, dlStartPutCancel, 1)
+		release(op)
 		return
 	}
 	os.Remove(path) // a file there is replaced
 	comCall(args, dlStartPutResultFilePath, uintptr(unsafe.Pointer(u16(path))))
+	// Once the app controls downloads, the window keeps their operations,
+	// which owns op's reference.
+	kept := keptDownloads.keep != nil
+	if kept {
+		keptDownloads.keep(w, uri, path, op)
+	}
 	var tok int64
 	withHandler(func(sender, _ uintptr) {
 		var state, reason int32
+		var err error
 		comCall(sender, dlOpGetState, uintptr(unsafe.Pointer(&state)))
 		switch state {
 		case 1: // interrupted
 			comCall(sender, dlOpGetInterruptReason, uintptr(unsafe.Pointer(&reason)))
-			w.h.DownloadFinished(uri, path, fmt.Errorf("mygo: download interrupted (reason %d)", reason))
+			if reason == dlInterruptUserPaused {
+				return // Pause puts it here; Resume continues it
+			}
+			err = fmt.Errorf("mygo: download interrupted (reason %d)", reason)
 		case 2: // completed
-			w.h.DownloadFinished(uri, path, nil)
+		default:
+			return
 		}
+		if kept {
+			keptDownloads.forget(w, op)
+		}
+		w.h.DownloadFinished(uri, path, err)
 	}, func(h uintptr) uintptr { return comCall(op, dlOpAddStateChanged, h, uintptr(unsafe.Pointer(&tok))) })
+	if !kept {
+		release(op)
+	}
 }
 
 // permissionRequested decides camera, microphone, location and notification
@@ -884,7 +970,7 @@ func (w *window) callAsyncFunction(body string, userGesture bool, cb func(string
 	w.withWebViewOr(func() {
 		w.devtools("Runtime.evaluate", string(params), func(result string, err error) {
 			if err != nil {
-				cb("", err)
+				cb("", devtoolsFailure("Runtime.evaluate", result, err))
 				return
 			}
 			var out struct {
@@ -917,7 +1003,9 @@ func (w *window) callAsyncFunction(body string, userGesture bool, cb func(string
 	}, func(err error) { cb("", err) })
 }
 
-// devtools calls a DevTools protocol method; done may be nil.
+// devtools calls a DevTools protocol method; done may be nil. A method
+// that fails gives done its error with the protocol's answer, if any,
+// which devtoolsFailure reads.
 func (w *window) devtools(method, params string, done func(string, error)) {
 	id := 0
 	if done != nil {
@@ -932,7 +1020,7 @@ func (w *window) devtools(method, params string, done func(string, error)) {
 			return
 		}
 		if failed(hr) {
-			cb("", hresultError(method, hr))
+			cb(wstr(result), hresultError(method, hr))
 			return
 		}
 		cb(wstr(result), nil)
@@ -947,12 +1035,42 @@ func (w *window) devtools(method, params string, done func(string, error)) {
 	}
 }
 
+// devtoolsFailure is the error of method, which failed with err and
+// answer, the protocol's: {"error":{"code":…,"message":…},"id":…}, with
+// its message. An evaluation whose document went away is ErrNavigated:
+// Chromium fails what it waits for then, before the next document
+// commits. The callers that tell apps their errors call it, not devtools,
+// which the default menus' Paste reaches in every app.
+func devtoolsFailure(method, answer string, err error) error {
+	var a any
+	_ = json.Unmarshal([]byte(answer), &a)
+	top, _ := a.(map[string]any)
+	e, _ := top["error"].(map[string]any)
+	code, _ := e["code"].(float64)
+	message, _ := e["message"].(string)
+	switch {
+	case method == "Runtime.evaluate" && code == -32000 && message == "Inspected target navigated or closed":
+		return platform.ErrNavigated
+	case message != "":
+		return fmt.Errorf("%w: %s", err, message)
+	}
+	return err
+}
+
 func (w *window) SetZoom(f float64) {
 	w.zoom = f
 	w.withWebView(func() { putZoom(w, f) })
 }
 
 func (w *window) Zoom() float64 { return w.zoom }
+
+// zoomFactorChanged follows a zoom the user chose, which the controller's
+// ZoomFactorChanged tells of.
+func (w *window) zoomFactorChanged() {
+	if w.userZoomed() {
+		w.h.ZoomChanged()
+	}
+}
 
 // setUpUserAgent applies UserAgent and UserAgentSuffix, which appends to
 // WebView2's own user agent when it is all that is set.
@@ -1274,7 +1392,7 @@ func (w *window) PrintToPDF(o platform.PDFOptions, cb func([]byte, error)) {
 	w.withWebViewOr(func() {
 		w.devtools("Page.printToPDF", string(params), func(res string, err error) {
 			if err != nil {
-				cb(nil, fmt.Errorf("mygo: printing to PDF: %w", err))
+				cb(nil, fmt.Errorf("mygo: printing to PDF: %w", devtoolsFailure("Page.printToPDF", res, err)))
 				return
 			}
 			var r struct {
@@ -1323,7 +1441,7 @@ func (w *window) resourceRequested(_, args uintptr) {
 	sreq := &platform.SchemeRequest{Method: takeWstr(p), URL: target, Header: requestHeaders(req)}
 	var content uintptr
 	if comCall(req, reqGetContent, uintptr(unsafe.Pointer(&content))) == sOK && content != 0 {
-		sreq.Body = io.NopCloser(bytes.NewReader(readStream(content)))
+		sreq.Body = platform.BytesBody(readStream(content))
 		release(content)
 	}
 	if resource == media {

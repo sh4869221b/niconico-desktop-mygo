@@ -16,6 +16,9 @@ func (w *window) WindowStateBounds() platform.Rect {
 	return pixelRect(r)
 }
 
+// WindowStateFullScreen excludes the temporary full screen of a web page.
+func (w *window) WindowStateFullScreen() bool { return w.fullScreen && w.fullByApp }
+
 // RestoreWindowState finds the display of a state's pixels, which its
 // DIPs cannot tell when displays have different scales, and the window's
 // size in that display's scale.
@@ -33,7 +36,7 @@ func pixelRect(r rect) platform.Rect {
 }
 
 // restoreStateBounds places a window of size, in DIPs, at saved, in
-// pixels, if enough of it shows on a display to reach it, as onDisplay
+// pixels, if enough of it shows on a display to reach it, as displayOf
 // decides in the core. Its size is in the scale of the display with the
 // most of saved, whose scale Windows gives a window across displays.
 func restoreStateBounds(saved platform.Rect, size platform.Size, displays []screenDisplay) (platform.Rect, bool) {

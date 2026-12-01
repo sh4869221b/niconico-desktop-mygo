@@ -221,6 +221,13 @@ func (b *browser) start(initial string) {
 	}
 }
 
+func (b *browser) officialWebViewOptions(preload string) mygo.WebViewOptions {
+	return mygo.WebViewOptions{Page: mygo.PageOptions{
+		Untrusted: true, DevTools: mygo.DevToolsDisabled, Session: b.session,
+		PreloadScript: preload, ZoomControl: true,
+	}}
+}
+
 func (b *browser) attachOfficial() {
 	if b.closed || !b.official || b.web != nil || b.openingOfficial {
 		return
@@ -231,9 +238,7 @@ func (b *browser) attachOfficial() {
 	if b.closed || !b.official {
 		return
 	}
-	view, err := b.win.NewWebView(mygo.WebViewOptions{
-		Page: mygo.PageOptions{Untrusted: true, DevTools: mygo.DevToolsDisabled, Session: b.session},
-	})
+	view, err := b.win.NewWebView(b.officialWebViewOptions(""))
 	if err != nil {
 		b.officialLoading = false
 		b.reportStatus("WebView2を起動できません。Microsoft Edge WebView2 Runtimeを確認してください。")

@@ -411,9 +411,7 @@ func (b *browser) attachPlayerUsing(p *playerWindow, create func(mygo.WebViewOpt
 	if !b.ownsWebPlayer(p) {
 		return
 	}
-	view, err := create(mygo.WebViewOptions{Page: mygo.PageOptions{
-		Untrusted: true, DevTools: mygo.DevToolsDisabled, Session: b.session, PreloadScript: webPlayerPreload,
-	}})
+	view, err := create(b.officialWebViewOptions(webPlayerPreload))
 	if !b.ownsWebPlayer(p) || err != nil {
 		if view != nil {
 			view.Destroy()
