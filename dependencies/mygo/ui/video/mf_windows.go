@@ -821,11 +821,12 @@ func (e *mfEngine) PausedSeekFrameDelay(now time.Time) time.Duration {
 
 func (e *mfEngine) seek(d time.Duration, paused bool) {
 	e.reseek, e.resought = false, 0
+	e.pausedSeek.cancel()
 	e.seekAt(d, paused)
 }
 
 func (e *mfEngine) seekAt(d time.Duration, paused bool) {
-	e.pausedSeek.cancel()
+	// An ARM64 retry for the same target keeps the original redraw budget.
 	e.pictured = false
 	e.mu.Lock()
 	if e.state == media.Ended {

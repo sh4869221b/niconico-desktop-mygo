@@ -856,6 +856,20 @@ func TestGeneralAutofill(hwnd uintptr) (on, ok bool) {
 	return v != 0, true
 }
 
+// TestSetGeneralAutofill sets the fixture window's profile preference.
+func TestSetGeneralAutofill(hwnd uintptr, on bool) bool {
+	w := theBackend.windows[hwnd]
+	if w == nil || w.settings == 0 {
+		return false
+	}
+	s4 := queryInterface(w.settings, &iidICoreWebView2Settings4)
+	if s4 == 0 {
+		return false
+	}
+	defer release(s4)
+	return !failed(comCall(s4, set4PutIsGeneralAutofillEnabled, boolArg(on)))
+}
+
 // TestBrowserAcceleratorKeys reports whether WebView2's own keys (F5 and
 // Ctrl+R reloading, Ctrl+P printing, ...) work in a window's page; ok is
 // false without a web view or a runtime with ICoreWebView2Settings3.

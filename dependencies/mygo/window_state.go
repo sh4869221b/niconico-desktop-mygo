@@ -269,14 +269,20 @@ func (w *Window) captureState() {
 // full screen or minimized window keeps st's normal bounds, and so does
 // one whose bounds or pixels the system does not give.
 func captureWindowState(st WindowState, n platform.Window) WindowState {
-	st.Maximized, st.FullScreen = n.IsMaximized(), n.IsFullScreen()
-	if st.Maximized || st.FullScreen || n.IsMinimized() {
+	fullScreen := n.IsFullScreen()
+	stateWindow, ok := n.(platform.WindowStateWindow)
+	st.Maximized, st.FullScreen = n.IsMaximized(), fullScreen
+	if ok {
+		st.FullScreen = stateWindow.WindowStateFullScreen()
+	}
+	// Keep the normal bounds even when a page's full screen won't be restored.
+	if st.Maximized || fullScreen || n.IsMinimized() {
 		return st
 	}
 	b := n.Bounds()
 	var px platform.Rect
-	if w, ok := n.(platform.WindowStateWindow); ok {
-		px = w.WindowStateBounds()
+	if ok {
+		px = stateWindow.WindowStateBounds()
 		if px.Width <= 0 || px.Height <= 0 {
 			return st
 		}

@@ -31,6 +31,8 @@ jobs:
         run: node --test player_web.test.cjs
       - name: Test Media Foundation
         run: go test -mod=readonly -v github.com/egoist/mygo/ui/video
+      - name: Test WebView2 compatibility
+        run: go test -mod=readonly -tags mygo_webview_regression -v github.com/egoist/mygo
       - name: Vet
         run: go vet -mod=readonly ./...
       - name: Build and package
@@ -48,6 +50,7 @@ jobs:
           Compress-Archive -Path NiconicoDesktopMyGo.exe,README.md,third_party -DestinationPath NiconicoDesktopMyGo-win-x64.zip
           $hash = (Get-FileHash NiconicoDesktopMyGo-win-x64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  NiconicoDesktopMyGo-win-x64.zip" | Set-Content SHA256SUMS.txt -Encoding ascii
+          Write-Output "$hash  NiconicoDesktopMyGo-win-x64.zip"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: NiconicoDesktopMyGo-win-x64

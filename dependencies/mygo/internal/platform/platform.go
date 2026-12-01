@@ -169,12 +169,12 @@ type Backend interface {
 	WebViewAvailable() bool
 }
 
-// WindowStateWindow is a window whose bounds in DIPs change with the
-// scales of the displays where they differ (Windows).
-// WindowStateBounds is its rectangle in the screen's pixels, which window
-// states keep with them.
+// WindowStateWindow supplies Windows-specific state for persistence.
 type WindowStateWindow interface {
+	// WindowStateBounds is the rectangle in screen pixels, independently of DPI.
 	WindowStateBounds() Rect
+	// WindowStateFullScreen reports whether the app requested full screen.
+	WindowStateFullScreen() bool
 }
 
 // InputRegionWindow is a window that takes the mouse only where its input

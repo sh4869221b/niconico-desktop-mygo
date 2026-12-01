@@ -16,6 +16,9 @@ func (w *window) WindowStateBounds() platform.Rect {
 	return pixelRect(r)
 }
 
+// WindowStateFullScreen excludes the temporary full screen of a web page.
+func (w *window) WindowStateFullScreen() bool { return w.fullScreen && w.fullByApp }
+
 // RestoreWindowState finds the display of a state's pixels, which its
 // DIPs cannot tell when displays have different scales, and the window's
 // size in that display's scale.

@@ -8,6 +8,17 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestOfficialPageAndPlayerShareWebViewSettings(t *testing.T) {
+	b := &browser{session: mygo.NewSession("official-settings-test")}
+	for _, preload := range []string{"", webPlayerPreload} {
+		page := b.officialWebViewOptions(preload).Page
+		if !page.ZoomControl || !page.Untrusted || page.DevTools != mygo.DevToolsDisabled ||
+			page.Session != b.session || page.PreloadScript != preload {
+			t.Fatal("official WebView lost wheel zoom or changed its session, trust, or preload options")
+		}
+	}
+}
+
 func TestOfficialPlayerCreationFailureCanRetryInItsWindow(t *testing.T) {
 	const target = home + "watch/sm9?from=60"
 	window := new(mygo.Window)
@@ -16,7 +27,7 @@ func TestOfficialPlayerCreationFailureCanRetryInItsWindow(t *testing.T) {
 	attempts := 0
 	failCreate := func(options mygo.WebViewOptions) (*mygo.WebView, error) {
 		attempts++
-		if !options.Page.Untrusted || options.Page.PreloadScript != webPlayerPreload {
+		if !options.Page.Untrusted || options.Page.PreloadScript != webPlayerPreload || !options.Page.ZoomControl {
 			t.Fatal("a new attempt changed the official player's settings")
 		}
 		return nil, errors.New("WebView2 temporarily unavailable")
