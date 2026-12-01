@@ -260,6 +260,9 @@ type mfEngine struct {
 	userMuted  bool
 	measure58  measure58SeekState
 	pausedSeek pausedSeekFrame // UI thread only
+	// ARM64 may need a frame step before retrying a seek that landed at the wrong time.
+	pictured, reseek bool
+	resought         int
 
 	mu         sync.Mutex
 	wake       func()
@@ -272,7 +275,13 @@ type mfEngine struct {
 	// landed tells a seek landed (eventSeeked) with no picture since
 	// it, for Frame to step to the picture there if the engine has none.
 	landed bool
-	closed bool
+	// stepped tells a frame step completed since Frame took one.
+	stepped bool
+	// loaded tells the engine has the data of the first picture
+	// (eventLoadedData), and polling that a wake for the window to look
+	// for it again is due (pollFirst).
+	loaded, polling bool
+	closed          bool
 }
 
 // sharedFrame is a texture of the ring, and its surface.
@@ -443,8 +452,11 @@ func (e *mfEngine) event(event uint32, param1 uintptr, param2 uint32) {
 			e.landed = true
 		}
 	case eventFrameStepCompleted:
+		e.stepped = true
 		e.recordMeasure58StepCompleted()
-	case eventLoadedMetadata, eventLoadedData, eventDurationChange, eventFirstFrameReady:
+	case eventLoadedData:
+		e.loaded = true
+	case eventLoadedMetadata, eventDurationChange, eventFirstFrameReady:
 	default:
 		e.recordMeasure58WakeEvent(event, false)
 		e.mu.Unlock()
@@ -493,7 +505,7 @@ func (e *mfEngine) Frame(now time.Time) (media.Picture, bool, bool) {
 	var stepStamp measure58Stamp
 	decision := stepNotLanded
 	e.mu.Lock()
-	landed := e.landed
+	landed, to, stepped := e.landed, e.seekTo, e.stepped
 	e.mu.Unlock()
 	switch {
 	case !landed:
@@ -506,7 +518,9 @@ func (e *mfEngine) Frame(now time.Time) (media.Picture, bool, bool) {
 		switch {
 		case fresh:
 			decision = stepFreshPicture
-		case pts != math.MinInt64:
+		case runtime.GOARCH == "arm64" && e.pictured:
+			decision = stepFreshPicture
+		case runtime.GOARCH != "arm64" && pts != math.MinInt64:
 			decision = stepNoSentinel
 		case e.ex == 0:
 			decision = stepNoExtension
@@ -515,16 +529,31 @@ func (e *mfEngine) Frame(now time.Time) (media.Picture, bool, bool) {
 		case skipMeasure58PausedStep():
 			decision = stepSuppressed
 		default:
-			// A seek of a paused video landed with no picture, which then
-			// never comes (Media Foundation on Windows on Arm, about one
-			// seek in three): a step forward shows the one there, and
-			// keeps the position.
+			// A frame step supplies the missing paused picture. On ARM64,
+			// retry a wrong-time landing after the step, up to three times.
+			retry := runtime.GOARCH == "arm64" && e.resought < 3 &&
+				math.Abs(callGetDouble(e.engine, engineGetCurrentTime)-to.Seconds()) > 0.001
+			if retry {
+				e.mu.Lock()
+				e.stepped, stepped = false, false
+				e.mu.Unlock()
+			}
 			stepStamp = stampMeasure58Event()
 			step = call(e.ex, engineExFrameStep, 1)
 			decision = stepCalled
+			if retry && !failed(step) {
+				e.reseek = true
+				e.resought++
+			}
 		}
 	}
-	if fresh {
+	if e.reseek {
+		if stepped {
+			e.reseek = false
+			e.seekAt(to, false)
+		}
+	} else if fresh {
+		e.pictured = true
 		changed = e.captureFrame()
 		if changed {
 			e.pausedSeek.transferred(pts)
@@ -555,11 +584,46 @@ func (e *mfEngine) captureFrame() bool {
 
 func (e *mfEngine) picture(changed bool) (media.Picture, bool, bool) {
 	if e.shown < 0 {
+		e.pollFirst()
 		return media.Picture{}, false, false
 	}
 	f := &e.ring[e.shown]
 	i := e.shown
 	return media.Picture{Surface: f.surface, W: f.w, H: f.h, RGBA: func(dst []byte) []byte { return e.readBack(i, dst) }}, changed, true
+}
+
+// pollFirst wakes the window again soon while the first picture is
+// loaded but not there yet. No event tells a picture came, and the last
+// one may come before it does: where decoding is slow (Windows 11 on Arm
+// in a VM without a GPU, even for H.264), Playing comes, the frame it
+// wakes for finds no picture (OnVideoStreamTick is S_FALSE), and no
+// event that wakes comes again until the end, so a window that builds
+// frames only when woken shows nothing (#1830). Until the first picture,
+// Frame asks for another look at the engine's interval, as Media
+// Foundation's samples look at every vsync.
+func (e *mfEngine) pollFirst() {
+	e.mu.Lock()
+	due := !e.polling && e.loaded && e.state == media.Loading && e.wake != nil
+	e.mu.Unlock()
+	// A video of sound alone has no picture to wait for.
+	if !due || call(e.engine, engineHasVideo) == 0 {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.polling {
+		return
+	}
+	e.polling = true
+	time.AfterFunc(e.Interval(), func() {
+		e.mu.Lock()
+		e.polling = false
+		wake := e.wake
+		e.mu.Unlock()
+		if wake != nil {
+			wake()
+		}
+	})
 }
 
 // transfer converts the picture due into texture i of the ring, which it
@@ -727,6 +791,7 @@ func (e *mfEngine) ConfirmedPosition() (time.Duration, bool) {
 }
 
 func (e *mfEngine) Play() {
+	e.reseek = false
 	e.pausedSeek.cancel()
 	e.mu.Lock()
 	if e.state == media.Ended {
@@ -755,7 +820,13 @@ func (e *mfEngine) PausedSeekFrameDelay(now time.Time) time.Duration {
 }
 
 func (e *mfEngine) seek(d time.Duration, paused bool) {
+	e.reseek, e.resought = false, 0
+	e.seekAt(d, paused)
+}
+
+func (e *mfEngine) seekAt(d time.Duration, paused bool) {
 	e.pausedSeek.cancel()
+	e.pictured = false
 	e.mu.Lock()
 	if e.state == media.Ended {
 		e.state = media.Ready
