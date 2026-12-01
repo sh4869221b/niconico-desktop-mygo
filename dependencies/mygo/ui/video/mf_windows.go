@@ -3,6 +3,7 @@
 package video
 
 import (
+"github.com/egoist/mygo/naturalobs"
 	"errors"
 	"fmt"
 	"math"
@@ -177,7 +178,10 @@ func callRaw(obj uintptr, i int, args ...uintptr) (uintptr, uintptr) {
 	a := make([]uintptr, 0, len(args)+1)
 	a = append(a, obj)
 	a = append(a, args...)
-	r1, r2, _ := syscall.SyscallN(fn, a...)
+	acquisitionBoundary:=(i==8||i==9)&&naturalobs.AcquisitionNativePending(obj,i)
+ if acquisitionBoundary{naturalobs.AcquisitionNativeEnter()}
+ r1, r2, _ := syscall.SyscallN(fn, a...)
+ if acquisitionBoundary{naturalobs.AcquisitionNativeReturn()}
 	return r1, r2
 }
 
@@ -244,6 +248,7 @@ func notifyEvent(this, event, param1, param2 uintptr) uintptr {
 
 // mfEngine plays a video with an IMFMediaEngine.
 type mfEngine struct {
+ naturalGeneration int64
 	id                    uint64
 	engine, ex            uintptr // IMFMediaEngine, IMFMediaEngineEx
 	notify                uintptr // the IMFMediaEngineNotify, CoTaskMemAlloc'd
@@ -302,6 +307,7 @@ func newEngine(s source) (media.Engine, error) {
 	procCoInitializeEx.Call(0, 2) // COINIT_APARTMENTTHREADED
 
 	e := &mfEngine{id: lastEngine.Add(1), shown: -1}
+ e.naturalGeneration=naturalobs.NaturalOpen()
 	ok := false
 	defer func() {
 		if !ok {
@@ -491,6 +497,7 @@ const (
 )
 
 func (e *mfEngine) Frame(now time.Time) (media.Picture, bool, bool) {
+defer naturalobs.Begin(naturalobs.MF,naturalobs.InPlayer()).End()
 	if e.start != nil {
 		return e.startFrame()
 	}
@@ -499,7 +506,10 @@ func (e *mfEngine) Frame(now time.Time) (media.Picture, bool, bool) {
 	}
 	changed := false
 	var pts int64
-	tick := call(e.engine, engineOnVideoStreamTick, uintptr(unsafe.Pointer(&pts)))
+	measureTick := naturalobs.Begin(naturalobs.Tick,naturalobs.InPlayer())
+tick := call(e.engine, engineOnVideoStreamTick, uintptr(unsafe.Pointer(&pts)))
+measureTick.End()
+
 	fresh := tick == 0 // S_OK: a new picture
 	var step uintptr
 	var stepStamp measure58Stamp
@@ -557,9 +567,11 @@ func (e *mfEngine) Frame(now time.Time) (media.Picture, bool, bool) {
 		changed = e.captureFrame()
 		if changed {
 			e.pausedSeek.transferred(pts)
+ e.naturalPublished(pts)
 		}
 	}
-	e.traceMeasure58Frame(tick, pts, changed, decision, stepStamp, step)
+	naturalobs.Poll(tick,changed,pts)
+e.traceMeasure58Frame(tick, pts, changed, decision, stepStamp, step)
 	return e.picture(changed)
 }
 
@@ -637,14 +649,27 @@ func (e *mfEngine) transfer(i, w, h int) bool {
 		}
 	}
 	const acquireTimeout = 100 // ms: the renderer reads the texture meanwhile
-	if hr := call(f.mutex, keyedAcquireSync, 0, acquireTimeout); failed(hr) || hr == 0x102 {
+	measureKey:=naturalobs.Begin(naturalobs.WriteKey,naturalobs.InPlayer())
+acquisition:=naturalobs.AcquisitionBegin(naturalobs.AcqWriter,f.surface.NativeID,e.naturalGeneration,f.mutex,keyedAcquireSync,0,acquireTimeout,0,0,0)
+ hrKey:=call(f.mutex,keyedAcquireSync,0,acquireTimeout)
+ acquisition.End(hrKey)
+measureKey.End()
+if failed(hrKey) || hrKey==0x102 {
+naturalobs.Count(naturalobs.WriterFailed,naturalobs.InPlayer())
 		return false
 	}
 	rect := [4]int32{0, 0, int32(w), int32(h)}
 	border := uint32(0xff000000) // opaque black, MFARGB
-	hr := call(e.engine, engineTransferVideoFrame, f.tex, 0, uintptr(unsafe.Pointer(&rect)), uintptr(unsafe.Pointer(&border)))
-	call(f.mutex, keyedReleaseSync, 0)
-	return !failed(hr)
+	measureTransfer := naturalobs.Begin(naturalobs.Transfer,naturalobs.InPlayer())
+hr := call(e.engine, engineTransferVideoFrame, f.tex, 0, uintptr(unsafe.Pointer(&rect)), uintptr(unsafe.Pointer(&border)))
+measureTransfer.End()
+naturalobs.Count(naturalobs.TransferFailed,naturalobs.InPlayer() && failed(hr))
+	measureUnlock:=naturalobs.Begin(naturalobs.WriteRelease,naturalobs.InPlayer())
+release:=naturalobs.AcquisitionBegin(naturalobs.AcqWriter,f.surface.NativeID,e.naturalGeneration,f.mutex,keyedReleaseSync,0,0,0,0,0)
+ releaseHR:=call(f.mutex,keyedReleaseSync,0)
+ release.End(releaseHR)
+measureUnlock.End()
+return !failed(hr)
 }
 
 // newShared makes f a w×h texture in BGRA that the engine converts into
@@ -826,6 +851,7 @@ func (e *mfEngine) seek(d time.Duration, paused bool) {
 }
 
 func (e *mfEngine) seekAt(d time.Duration, paused bool) {
+ naturalobs.NaturalSeek(e.naturalGeneration,2)
 	// An ARM64 retry for the same target keeps the original redraw budget.
 	e.pictured = false
 	e.mu.Lock()
@@ -871,6 +897,8 @@ func boolArg(b bool) uintptr {
 // Close shuts the engine down and frees what it made. The handles of the
 // shared textures close once nothing shows their surfaces.
 func (e *mfEngine) Close() error {
+ naturalobs.NaturalClosing(e.naturalGeneration)
+ naturalobs.NaturalClosed(e.naturalGeneration)
 	e.mu.Lock()
 	if e.closed {
 		e.mu.Unlock()

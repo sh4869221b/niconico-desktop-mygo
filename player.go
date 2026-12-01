@@ -1,6 +1,7 @@
 package main
 
 import (
+ "github.com/egoist/mygo/naturalobs"
 	"context"
 	"net/url"
 	"strings"
@@ -310,6 +311,7 @@ func (b *browser) showPlayer(raw string, route screenRoute, mode playbackMode, h
 	b.player = p
 	p.saveForNavigation = func() bool { return b.queueWebNavigationProgress(p) }
 	p.win.OnClose(func(event *mygo.CloseEvent) {
+ if p.native!=nil{naturalobs.Lifecycle(p.native.naturalSource,"player_close_request")}
 		if !b.closed && !b.libraryCloseReady && !b.librarySessionEnding && !b.flushPlayerProgress(p) {
 			event.PreventDefault()
 		}

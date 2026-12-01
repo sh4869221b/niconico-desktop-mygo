@@ -1,5 +1,5 @@
 package ui
-
+import "github.com/egoist/mygo/naturalobs"
 import (
 	"errors"
 	"image"
@@ -270,7 +270,8 @@ func (p *VideoPlayer) PrepareStart(at time.Duration) bool {
 		return false
 	}
 	v.preparing = preparer
-	preparer.PrepareStart(max(0, at))
+	naturalobs.NaturalPrepare(p.NaturalGeneration(),at.Microseconds())
+ preparer.PrepareStart(max(0, at))
 	return true
 }
 
@@ -345,6 +346,7 @@ func (p *VideoPlayer) ConfirmedPosition() (time.Duration, bool) {
 // there unless paused: the frame of a decoder's video showing at d, which
 // it decodes from the start up to it.
 func (p *VideoPlayer) Seek(d time.Duration) {
+ naturalobs.NaturalSeek(p.NaturalGeneration(),1)
 	if p.eng != nil {
 		p.eng.seek(d)
 		return
@@ -801,3 +803,5 @@ func videoDuration(d time.Duration) time.Duration {
 	}
 	return d
 }
+
+func(p *VideoPlayer) NaturalGeneration()int64{if p.eng!=nil{if e,ok:=p.eng.e.(interface{NaturalGeneration()int64});ok{return e.NaturalGeneration()}};return 0}

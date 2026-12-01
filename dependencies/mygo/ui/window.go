@@ -1,6 +1,7 @@
 package ui
 
 import (
+"github.com/egoist/mygo/naturalobs"
 	"errors"
 	"log"
 	"os"
@@ -125,6 +126,7 @@ func (v *Content) AttachContent(conn *surface.Conn) {
 // windowHost presents frames on a window's surface, with a GPU renderer
 // when the platform has one and in memory otherwise.
 type windowHost struct {
+naturalID int64
 	conn *surface.Conn
 	rt   *engine
 	gpu  gpuRenderer
@@ -315,6 +317,9 @@ func (h *windowHost) refreshPresented() {
 	h.refresh.presented()
 }
 
+func(c *Context) NaturalHost()int64 {
+            if h,ok:=c.rt.host.(*windowHost);ok{if h.naturalID==0{h.naturalID=naturalobs.NewID()};return h.naturalID};return 0
+        }
 func (h *windowHost) framePath() string {
 	if h.path == "drawn on the GPU" && h.gpu != nil {
 		// The stats logger calls this only while MYGO_FRAME_STATS is enabled.
@@ -390,6 +395,7 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
 		h.tellOccluded()
 	}
 	if ev.Kind == platform.SurfaceFrame {
+defer naturalobs.HostFrame(h.naturalID).End()
 		if ev.Paced && h.waitDisplay(time.Now()) {
 			return true
 		}
@@ -408,6 +414,7 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
 // the frame draws once it can, built with the input that came meanwhile,
 // at the time it was asked for, so that what moves keeps its pace.
 func (h *windowHost) waitDisplay(at time.Time) bool {
+defer naturalobs.Begin(naturalobs.Ready,naturalobs.Watching(h.naturalID)).End()
 	w := h.waiter()
 	p, paced := h.conn.Surface.(platform.PacedSurface)
 	if w == nil || !paced || h.conn.Post == nil {
@@ -681,6 +688,7 @@ func (h *windowHost) render(s *scene.Scene, startup *videoEngine) bool {
 	for try := 0; h.gpu != nil; try++ {
 		g := h.gpu
 		var err error
+if marker,ok:=g.(interface{SetNaturalHost(int64)});ok{marker.SetNaturalHost(h.naturalID)}
 		if r, ok := g.(interface {
 			RenderStart(*scene.Scene, uint64) (bool, error)
 		}); ok && startup != nil && startup.startImage != nil {

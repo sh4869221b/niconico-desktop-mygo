@@ -3,6 +3,7 @@
 package d3d11
 
 import (
+"github.com/egoist/mygo/naturalobs"
 	"sync"
 	"syscall"
 	"time"
@@ -46,6 +47,7 @@ type frameCost struct {
 }
 
 type frameQuery struct {
+naturalSource naturalobs.GPUFrame
 	disjoint, t0, t1 uintptr
 	busy             bool
 	// main is the main thread's part of the frame, or -1 when no Ready started
@@ -169,6 +171,7 @@ func (c *frameCost) read(ctx uintptr) {
 		q.busy = false
 		if q.main >= 0 && clock.Disjoint == 0 && clock.Frequency != 0 && t1 >= t0 {
 			c.add(q.main + time.Duration(float64(t1-t0)/float64(clock.Frequency)*float64(time.Second)))
+naturalobs.GPUResult(q.naturalSource,t1-t0,clock.Frequency)
 		}
 	}
 }

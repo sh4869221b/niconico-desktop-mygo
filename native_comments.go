@@ -1,6 +1,7 @@
 package main
 
 import (
+"github.com/egoist/mygo/naturalobs"
 	"sort"
 	"time"
 
@@ -97,6 +98,9 @@ func (b *browser) applyPendingCommentNG(n *nativePlayer) {
 }
 
 func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Duration) {
+ naturalobs.ActivityEvent(n.naturalSource,"panel",0)
+defer naturalobs.Begin(naturalobs.Comments,naturalobs.InPlayer()).End()
+naturalobs.Count(naturalobs.Panel,naturalobs.InPlayer())
 	t := c.Theme()
 	ui.Row(c).FillWidth().Wrap().Gap(5).AlignItems(ui.Center).Children(func() {
 		label := "コメント一覧"
@@ -150,6 +154,7 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 				row := n.allComments[index]
 				if row.VposMs == anchor.position && row.Body == anchor.body && row.author == anchor.author {
 					n.commentList.ScrollTo(i, ui.Start)
+ naturalobs.ActivityEvent(n.naturalSource,"anchor_restore",0)
 					break
 				}
 			}
@@ -161,10 +166,13 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 	force := !follow.positioned || at < follow.lastAt || at-follow.lastAt > 250*time.Millisecond
 	follow.lastAt = at
 	if force || c.Now().Sub(follow.lastScroll) >= 100*time.Millisecond {
-		if row, move := follow.row(at, n.allComments, n.commentRows); move {
+		naturalobs.ActivityEvent(n.naturalSource,"follow",0)
+ if row, move := follow.row(at, n.allComments, n.commentRows); move {
 			first, last := n.commentList.Visible()
 			if force || row < first || row > first+(last-first)*2/3 {
 				n.commentList.ScrollTo(row, ui.Start)
+ naturalobs.ActivityEvent(n.naturalSource,"auto_scroll",0)
+naturalobs.Count(naturalobs.Scroll,naturalobs.InPlayer())
 				follow.lastScroll = c.Now()
 			}
 		}
@@ -172,14 +180,18 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 	group := int64(-1)
 	if !follow.manual {
 		group = reachedCommentGroup(at, n.allComments, n.commentRows)
+ naturalobs.ActivityEvent(n.naturalSource,"highlight",group)
 	}
 	ui.List(c, &n.commentList, len(n.commentRows), func(i int) {
+defer naturalobs.Begin(naturalobs.RowBuild,naturalobs.InPlayer()).End()
+naturalobs.Count(naturalobs.Row,naturalobs.InPlayer())
 		row := n.allComments[n.commentRows[i]]
 		line := ui.Row(c).FillWidth().AlignItems(ui.Start).Padding(3, 4).Gap(6)
 		// The list paints the selection behind this row's content.
 		if i != n.selectedComment {
 			if row.VposMs == group {
 				line.Background(t.Selection)
+ naturalobs.ActivityEvent(n.naturalSource,"color",0)
 			} else if i%2 == 0 {
 				line.Background(t.Surface)
 			}
@@ -198,7 +210,8 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 		}).Children(func() {
 			label := formatPlaybackTime(time.Duration(row.VposMs) * time.Millisecond)
 			if row.VposMs == group {
-				ui.Text(c, "▶").Label("現在のコメント")
+				naturalobs.ActivityEvent(n.naturalSource,"marker",0)
+ ui.Text(c, "▶").Label("現在のコメント")
 			}
 			if ui.Button(c.Key("comment-time"), label).Label(label + "へ移動").Tooltip("このコメントの時刻へ移動（一時停止は保持）").Disabled(n.stream == nil).Clicked() {
 				n.seek(time.Duration(row.VposMs)*time.Millisecond, "comment")
@@ -208,6 +221,7 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 	}).Grow(1).MinHeight(0).FillWidth().Focusable().Label("コメント一覧の行").ObserveInput(func(ev ui.InputEvent) {
 		switch ev.Kind {
 		case ui.InputPointerDown:
+ naturalobs.ActivityEvent(n.naturalSource,"selection_input",0)
 			n.follow.manual = true
 		case ui.InputKeyDown:
 			switch ev.Key {
@@ -217,11 +231,14 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 		}
 	}).HandleInput(func(ev ui.InputEvent) bool {
 		if ev.Kind == ui.InputScroll && ev.DY != 0 {
+ naturalobs.ActivityEvent(n.naturalSource,"manual_scroll",0)
 			n.follow.manual = true
 		}
 		return false
 	})
-	if n.focusCommentList && n.commentList.Focus(c) {
+	firstVisible,lastVisible:=n.commentList.Visible()
+ naturalobs.ActivityViewport(n.naturalSource,firstVisible,lastVisible,n.follow.manual)
+ if n.focusCommentList && n.commentList.Focus(c) {
 		n.focusCommentList = false
 	}
 }

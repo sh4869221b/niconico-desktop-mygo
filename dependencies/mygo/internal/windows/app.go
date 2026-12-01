@@ -3,6 +3,7 @@
 package windows
 
 import (
+"github.com/egoist/mygo/naturalobs"
 	"errors"
 	"fmt"
 	"os"
@@ -192,18 +193,24 @@ func (b *Backend) whenEnvironment(fn func()) {
 }
 
 func (b *Backend) Run() error {
+naturalobs.BindPump()
 	b.running = true
 	postMessage(b.appHwnd, wmAppReady, 0, 0)
 	var m msg
 	for {
-		r, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
+		measureGetMessage := naturalobs.Begin(naturalobs.GetMessage,true)
+r, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
+measureGetMessage.End()
+
 		if int32(r) <= 0 {
 			break
 		}
-		procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
-		procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
-	}
-	b.running = false
+		measureDispatch:=naturalobs.Begin(naturalobs.Dispatch,true)
+procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
+procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
+measureDispatch.End()
+}
+b.running = false
 	return nil
 }
 

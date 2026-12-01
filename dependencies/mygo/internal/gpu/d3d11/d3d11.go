@@ -13,6 +13,7 @@ package d3d11
 //go:generate go run gen.go
 
 import (
+"github.com/egoist/mygo/naturalobs"
 	"errors"
 	"fmt"
 	"image"
@@ -162,7 +163,10 @@ func call(obj uintptr, i int, args ...uintptr) uintptr {
 	var a [16]uintptr
 	a[0] = obj
 	n := copy(a[1:], args)
-	r, _, _ := syscall.SyscallN(fn, a[:n+1]...)
+	acquisitionBoundary:=(i==8||i==9)&&naturalobs.AcquisitionNativePending(obj,i)
+ if acquisitionBoundary{naturalobs.AcquisitionNativeEnter()}
+ r, _, _ := syscall.SyscallN(fn, a[:n+1]...)
+ if acquisitionBoundary{naturalobs.AcquisitionNativeReturn()}
 	return r
 }
 
@@ -284,6 +288,9 @@ type canvasTexture struct {
 
 // Renderer draws scenes into a window.
 type Renderer struct {
+naturalHost,naturalEpoch int64
+naturalDraw naturalobs.Draw
+naturalScratch naturalQueryScratch
 	// A startup video is silent until the renderer presents this image.
 	startImage                       uint64
 	startImageDrawn, startImageShown bool
@@ -641,7 +648,8 @@ func (r *Renderer) viewBuffers(w, h, bw, bh int) error {
 		return fmt.Errorf("d3d11: cannot create the render target view: %#x", uint32(hr))
 	}
 	r.w, r.h = w, h
-	return nil
+r.naturalEpoch=naturalobs.NewID()
+return nil
 }
 
 // DXGI_SCALING: how a window's swap chain shows a frame of another size
@@ -992,6 +1000,8 @@ func (r *Renderer) RenderStart(s *scene.Scene, image uint64) (bool, error) {
 
 // Render draws s into the window and presents it.
 func (r *Renderer) Render(s *scene.Scene) error {
+ naturalobs.DiagnosticRender(r.naturalHost,r.naturalEpoch,r.w,r.h)
+defer naturalobs.Begin(naturalobs.Renderer,naturalobs.Watching(r.naturalHost)).End()
 	if r.dev.replaced() {
 		// Another renderer made the device anew (shared.go): this one is
 		// made again on it.
@@ -1029,6 +1039,8 @@ func (r *Renderer) Render(s *scene.Scene) error {
 	}
 	resized := r.swapChain != 0 && (s.Width != r.w || s.Height != r.h)
 	drawn, err := r.drawFrame(s)
+ naturalobs.DiagnosticDraw(r.naturalHost,r.naturalEpoch,int64(r.frame),r.w,r.h,drawn && err==nil)
+if drawn && err==nil && naturalobs.Watching(r.naturalHost){r.naturalDraw=naturalobs.Drawing(r.naturalHost,int64(r.frame),r.w,r.h)}
 	r.recovering = r.uncapped && !r.resizing && r.gaveUp
 	if err == errAside {
 		// Resizing the buffers may wait on DXGI: another goroutine does,
@@ -1266,6 +1278,7 @@ func (r *Renderer) drawScene(s *scene.Scene, b *gpu.Builder, rtv uintptr) error 
 // buildScene builds the instances of s with b, with the textures they
 // read, for the render target r.drawing, and returns the scene built.
 func (r *Renderer) buildScene(s *scene.Scene, b *gpu.Builder) (*scene.Scene, error) {
+defer naturalobs.Begin(naturalobs.Build,naturalobs.Watching(r.naturalHost)).End()
 	b.BlurredImage, b.Chroma = r.blurImage, r.chromaView
 	s = b.Build(s, r.imageView)
 	b.BlurredImage, b.Chroma = nil, nil
@@ -1282,6 +1295,7 @@ func (r *Renderer) buildScene(s *scene.Scene, b *gpu.Builder) (*scene.Scene, err
 // rtv, whole or, unless part is nil, only within its rectangles, keeping
 // what rtv holds elsewhere.
 func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, rtv uintptr, part *gpu.Part) error {
+defer naturalobs.Begin(naturalobs.Issue,naturalobs.Watching(r.naturalHost)).End()
 	r.drawing = rtv
 	if part != nil && len(part.Rects) == 0 {
 		return nil
@@ -1322,6 +1336,7 @@ func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, rtv uintptr, part *
 	}
 	if rtv == r.rtv {
 		if q := r.cost.begin(ctx); q != nil {
+q.naturalSource=naturalobs.TagGPU(r.naturalHost,r.naturalEpoch,int64(r.frame))
 			defer r.cost.end(ctx, q)
 		}
 	}
@@ -1924,14 +1939,19 @@ func (r *Renderer) present(sync uintptr) error {
 func (r *Renderer) show(sync uintptr) error {
 	params := r.presentParams()
 	flags := r.presentFlags(sync)
-	hr := presentCall(r.swapChain, sync, flags, params)
+	measurePresent:=naturalobs.Begin(naturalobs.Present,naturalobs.Watching(r.naturalHost))
+hr := presentCall(r.swapChain, sync, flags, params)
 	if flags&presentDoNotWait != 0 && uint32(hr) == dxgiErrorInvalidCall {
 		// A swap chain that takes no DXGI_PRESENT_DO_NOT_WAIT presents
 		// as without it, from now on.
 		r.noWaitRefused = true
 		hr = presentCall(r.swapChain, sync, flags&^presentDoNotWait, params)
 	}
-	if uint32(hr) == dxgiErrorWasStillDrawing {
+	measurePresent.End()
+naturalobs.NaturalPresent(r.naturalHost,r.naturalEpoch,int64(r.frame),uint32(hr)==0 && r.startImage==0 && !r.resizing && !r.uncapped && r.aside=="",r.naturalStats)
+ naturalobs.DiagnosticSubmitSite(r.naturalHost)
+ if naturalobs.Watching(r.naturalHost){naturalobs.Submit(r.naturalHost,r.naturalEpoch,int64(r.frame),r.naturalDraw,r.startImage==0 && !r.resizing && !r.uncapped && r.aside=="",uint32(hr),r.naturalStats)}
+if uint32(hr) == dxgiErrorWasStillDrawing {
 		return errStillDrawing
 	}
 	if failed(hr) {

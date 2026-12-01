@@ -1,6 +1,7 @@
 package main
 
 import (
+"github.com/egoist/mygo/naturalobs"
 	"slices"
 	"strconv"
 	"strings"
@@ -266,7 +267,8 @@ func (d *danmakuOverlay) draw(ctx *ui.Context, r ui.Rect, comments []danmakuCue,
 	// includes both sides of the outline, so double the old outward offset.
 	stroke := 2 * max(1, r.H/280)
 	ui.Box(ctx).Absolute().Left(r.X).Top(r.Y).Size(r.W, r.H).Clip().IgnoreInput(true).AccessHidden(true).Children(func() {
-		for i := range d.active {
+		naturalLabels:=0
+for i := range d.active {
 			item := &d.active[i]
 			x := (r.W - item.width) / 2
 			if item.style.position == scrollComment {
@@ -275,7 +277,8 @@ func (d *danmakuOverlay) draw(ctx *ui.Context, r ui.Rect, comments []danmakuCue,
 			if x >= r.W || x+item.width <= 0 {
 				continue
 			}
-			rgb := item.style.rgb
+			naturalLabels++
+rgb := item.style.rgb
 			color := ui.RGB(uint8(rgb>>16), uint8(rgb>>8), uint8(rgb))
 			border := ui.RGB(0, 0, 0)
 			if rgb == 0 {
@@ -290,6 +293,8 @@ func (d *danmakuOverlay) draw(ctx *ui.Context, r ui.Rect, comments []danmakuCue,
 				label.TextAlign(ui.Center)
 			}
 		}
+ naturalobs.Labels(naturalLabels)
+ naturalobs.ActivityEvent(naturalobs.ActivitySnapshot().Source,"labels",int64(naturalLabels))
 	})
 }
 
