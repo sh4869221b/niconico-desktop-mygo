@@ -5,6 +5,8 @@ package mygo_test
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 
@@ -44,6 +46,24 @@ func TestMain(m *testing.M) {
 }
 
 func TestVideoFullScreenDoesNotPersistAcrossPlayerWindows(t *testing.T) {
+	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, `<!doctype html><button id="fullscreen" style="width:140px;height:50px">Full screen</button>
+<video controls></video>
+<script>
+let result = "";
+document.querySelector("button").onclick = async function () {
+  const active = navigator.userActivation.isActive;
+  try {
+    await document.querySelector("video").requestFullscreen();
+    result = "entered";
+  } catch (e) {
+    result = e.name + ": " + e.message + " (fullscreenEnabled=" + document.fullscreenEnabled + ", userActivation=" + active + ")";
+  }
+}
+</script>`)
+	}))
+	t.Cleanup(fixture.Close)
 	session := mygo.NewSession("official-player-fixture")
 	openPlayer := func() (*mygo.Window, *mygo.Page) {
 		var view *mygo.WebView
@@ -64,11 +84,13 @@ func TestVideoFullScreenDoesNotPersistAcrossPlayerWindows(t *testing.T) {
 		}
 		host.Update(func() { view = v })
 		p := v.Page()
-		p.LoadHTML(`<!doctype html><video controls></video>`, "")
+		if err := p.LoadURL(fixture.URL); err != nil {
+			t.Fatal(err)
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), wait.Guard)
 		defer cancel()
 		wait.Until(t, "video document ready", func() bool {
-			ready, err := p.EvalContext(ctx, "document.querySelector('video') !== null")
+			ready, err := p.EvalContext(ctx, "document.querySelector('button')?.onclick != null")
 			return err == nil && ready == true
 		})
 		var zoom, ok bool
@@ -76,6 +98,7 @@ func TestVideoFullScreenDoesNotPersistAcrossPlayerWindows(t *testing.T) {
 		if !ok || !zoom {
 			t.Fatal("embedded official player has no Ctrl+wheel zoom")
 		}
+		v.Focus()
 		return host, p
 	}
 
@@ -83,9 +106,21 @@ func TestVideoFullScreenDoesNotPersistAcrossPlayerWindows(t *testing.T) {
 	normal := player.Bounds()
 	ctx, cancel := context.WithTimeout(context.Background(), wait.Guard)
 	defer cancel()
-	if _, err := page.EvalUserGestureContext(ctx, "document.querySelector('video').requestFullscreen()"); err != nil {
-		t.Fatal(err)
+	var clicked bool
+	mygo.RunOnMain(func() { clicked = win.TestClickEmbeddedPage(player.NativeHandle(), 0, 30, 30) })
+	if !clicked {
+		t.Fatal("the embedded player could not receive the fullscreen button click")
 	}
+	wait.Until(t, "the fullscreen request to complete", func() bool {
+		value, err := page.EvalContext(ctx, "result")
+		if err != nil || value == "" {
+			return false
+		}
+		if value != "entered" {
+			t.Fatalf("WebView2 fullscreen request failed: %v", value)
+		}
+		return true
+	})
 	wait.Until(t, "video makes the player window full screen", player.IsFullScreen)
 	player.Close()
 

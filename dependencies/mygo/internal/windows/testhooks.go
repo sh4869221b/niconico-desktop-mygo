@@ -1114,6 +1114,23 @@ func TestRightClickPage(hwnd uintptr, x, y float64) bool {
 	return true
 }
 
+// TestClickEmbeddedPage delivers a trusted mouse click in CSS pixels to the
+// fixture's embedded page, as WebView2 does for real pointer input.
+func TestClickEmbeddedPage(hwnd uintptr, webView int, x, y float64) bool {
+	host := theBackend.windows[hwnd]
+	if host == nil || webView < 0 || webView >= len(host.webViews) {
+		return false
+	}
+	w := host.webViews[webView]
+	if w.webview == 0 {
+		return false
+	}
+	for i, kind := range []string{"mousePressed", "mouseReleased"} {
+		w.devtools("Input.dispatchMouseEvent", fmt.Sprintf(`{"type":%q,"x":%g,"y":%g,"button":"left","buttons":%d,"clickCount":1}`, kind, x, y, 1-i), nil)
+	}
+	return true
+}
+
 // TestPageMenu returns the labels of the items of the popup menu the main
 // thread shows, without their mnemonics' ampersands, "-" for separators,
 // and false when it shows none: a page's context menu MyGo draws. The
