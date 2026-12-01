@@ -427,7 +427,11 @@ func (w *window) pageFullScreenChanged() {
 	}
 	var on int32
 	comCall(w.webview, wvGetContainsFullScreenElement, uintptr(unsafe.Pointer(&on)))
-	w.pageFull = on != 0
+	w.setPageFullScreen(on != 0)
+}
+
+func (w *window) setPageFullScreen(on bool) {
+	w.pageFull = on
 	toplevel := w
 	for toplevel.host != nil {
 		toplevel = toplevel.host

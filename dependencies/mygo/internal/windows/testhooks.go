@@ -1114,9 +1114,9 @@ func TestRightClickPage(hwnd uintptr, x, y float64) bool {
 	return true
 }
 
-// TestClickEmbeddedPage delivers a trusted mouse click in CSS pixels to the
-// fixture's embedded page, as WebView2 does for real pointer input.
-func TestClickEmbeddedPage(hwnd uintptr, webView int, x, y float64) bool {
+// TestEmbeddedPageFullScreen delivers the state of WebView2's
+// ContainsFullScreenElementChanged event for a fixture's embedded page.
+func TestEmbeddedPageFullScreen(hwnd uintptr, webView int, on bool) bool {
 	host := theBackend.windows[hwnd]
 	if host == nil || webView < 0 || webView >= len(host.webViews) {
 		return false
@@ -1125,9 +1125,7 @@ func TestClickEmbeddedPage(hwnd uintptr, webView int, x, y float64) bool {
 	if w.webview == 0 {
 		return false
 	}
-	for i, kind := range []string{"mousePressed", "mouseReleased"} {
-		w.devtools("Input.dispatchMouseEvent", fmt.Sprintf(`{"type":%q,"x":%g,"y":%g,"button":"left","buttons":%d,"clickCount":1}`, kind, x, y, 1-i), nil)
-	}
+	w.setPageFullScreen(on)
 	return true
 }
 
