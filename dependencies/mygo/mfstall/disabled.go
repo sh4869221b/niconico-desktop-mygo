@@ -14,3 +14,8 @@ func BeginWriter(uint64, uint64, Generation) Writer { return Writer{} }
 func (*Writer) At(int, uintptr)                     {}
 func (*Writer) End()                                {}
 func (*Writer) FixtureHold()                        {}
+
+func NewVideoSurface(uint64, uint64)   {}
+func FirstPicture(uint64)              {}
+func BeginReader(uintptr, uint64) Span { return Span{} }
+func BeginPresent(uintptr) Span        { return Span{} }

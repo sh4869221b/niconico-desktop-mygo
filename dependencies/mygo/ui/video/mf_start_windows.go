@@ -43,7 +43,7 @@ func (e *mfEngine) PresentStart() {
 	}
 	e.start = nil
 	e.SetMuted(e.userMuted)
-	mfstall.Begin(mfstall.FirstPresented, e.id).End(0)
+	mfstall.FirstPicture(e.id)
 }
 
 func (e *mfEngine) startError(reason string) (media.Picture, bool, bool) {

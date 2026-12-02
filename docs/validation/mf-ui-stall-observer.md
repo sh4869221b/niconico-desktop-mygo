@@ -9,7 +9,7 @@ The proposed live worker has an unresolved ownership boundary. The current engin
 Use a Windows x64 or ARM64 host with hardware D3D11, normal UI access and FFmpeg with H.264 and AAC encoders. The test generates its own 12-second A/V file in a temporary directory. It opens one native player window, with no account, external source, or capture. Leave the window visible. Use a separate process for each mode. The watchdog ends an incomplete control sequence as a failure.
 
 ```powershell
-go test -mod=readonly -tags mygo_mf_stall_observer -c -o mf-stall-fixture.test.exe .
+go test -mod=readonly -tags mygo_mf_stall_observer,mygo_mf_stall_fixture -c -o mf-stall-fixture.test.exe .
 if ($LASTEXITCODE) { throw 'fixture build failed' }
 Remove-Item Env:MYGO_MF_STALL_CASE -ErrorAction SilentlyContinue
 foreach ($mode in @('baseline', 'observe', 'inject')) {

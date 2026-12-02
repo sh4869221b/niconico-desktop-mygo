@@ -1,0 +1,34 @@
+name: MF guest stall diagnostics
+on:
+  push:
+    branches: [diagnostics/backend-mf-guest-stall-v0111]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Default and diagnostic tests
+        run: |
+          go test -mod=readonly ./...
+          go test -mod=readonly -tags mygo_compare_native_ui,mygo_mf_stall_observer ./... github.com/egoist/mygo/mfstall
+      - name: Race tests
+        run: |
+          go test -mod=readonly -race -tags mygo_compare_native_ui,mygo_mf_stall_observer,mygo_mf_handoff_probe \
+            -run 'TestNativeGuest|TestGuestWarm|TestGuestObserver|TestWriterHold|TestStallRecorder|TestMFHandoff' \
+            . github.com/egoist/mygo/mfstall github.com/egoist/mygo/ui/video
+      - name: Windows x64 cross-build
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: "0"
+        run: |
+          go build -mod=readonly -trimpath -tags mygo_compare_native_ui,mygo_mf_stall_observer \
+            -ldflags=-H=windowsgui -o "$RUNNER_TEMP/mygo-mf-stall.exe" .
+          go test -mod=readonly -tags mygo_mf_stall_observer,mygo_mf_stall_fixture \
+            -c -o "$RUNNER_TEMP/mygo-mf-fixture.test.exe" .

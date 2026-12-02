@@ -16,9 +16,22 @@ var current atomic.Pointer[Recorder]
 func Active() bool { return current.Load() != nil }
 
 type Recorder struct {
-	origin                                           time.Time
-	mu                                               sync.Mutex
-	stopped                                          bool
+	origin              time.Time
+	mu                  sync.Mutex
+	stopped             bool
+	guest               bool
+	phase               int
+	engine              uint64
+	renderer            uintptr // in-memory equality only
+	targetResources     [32]uint64
+	resourceCount       int
+	scopeIncomplete     bool
+	meters              [3]phaseMeter
+	warmEntry, warmExit *ClockSample
+	fixtureHold         fixtureFlag
+}
+
+type phaseMeter struct {
 	gap                                              [stageCount]int64
 	stages                                           [stageCount]Counters
 	writerCount, writerLong, writerUnknown, injected int
@@ -28,19 +41,29 @@ type Recorder struct {
 	spans                                            [keptIntervals]Event
 	spanNotes, spanOmitted                           int
 	recordMaxNS                                      int64
-	fixtureHold                                      atomic.Bool
+	crossing                                         int
+	inFlight                                         int
+	writerBins                                       [boundaries]Histogram
+	clock                                            ClockStats
+	lastClock                                        ClockSample
+	clockNotes                                       [keptIntervals]ClockInterval
+	clockKept, clockOmitted                          int
 }
 
 type Counters struct {
-	FirstNS    int64 `json:"first_completion_ns"`
-	LastNS     int64 `json:"last_completion_ns"`
-	Calls      int   `json:"calls"`
-	SOK        int   `json:"s_ok"`
-	LongCalls  int   `json:"calls_at_least_100ms"`
-	MaxNS      int64 `json:"max_ns"`
-	LongGaps   int   `json:"completion_gaps_at_least_100ms"`
-	MaxGapNS   int64 `json:"max_completion_gap_ns"`
-	OutOfOrder int   `json:"out_of_order_completions"`
+	Histogram  Histogram `json:"call_duration_bins"`
+	GapBins    Histogram `json:"completion_gap_bins"`
+	FirstNS    int64     `json:"first_completion_ns"`
+	LastNS     int64     `json:"last_completion_ns"`
+	Calls      int       `json:"calls"`
+	FirstSOKNS int64     `json:"first_s_ok_ns"`
+	LastSOKNS  int64     `json:"last_s_ok_ns"`
+	SOK        int       `json:"s_ok"`
+	LongCalls  int       `json:"calls_at_least_100ms"`
+	MaxNS      int64     `json:"max_ns"`
+	LongGaps   int       `json:"completion_gaps_at_least_100ms"`
+	MaxGapNS   int64     `json:"max_completion_gap_ns"`
+	OutOfOrder int       `json:"out_of_order_completions"`
 }
 
 type Event struct {
@@ -66,24 +89,31 @@ type WriterEvent struct {
 }
 
 type Report struct {
-	Stages             map[string]Counters `json:"stages"`
-	WriterAttempts     int                 `json:"writer_attempts"`
-	LongWriterHolds    int                 `json:"writer_holds_at_least_100ms"`
-	UnknownWriterHolds int                 `json:"unknown_writer_holds"`
-	Injected           int                 `json:"injected"`
-	LastWriterNS       int64               `json:"last_writer_ns"`
-	Writers            []WriterEvent       `json:"writer_intervals"`
-	WriterOmitted      int                 `json:"omitted_writer_intervals"`
-	Events             []Event             `json:"slow_stage_and_gap_intervals"`
-	EventOmitted       int                 `json:"omitted_stage_intervals"`
-	MaxRecordNS        int64               `json:"max_record_completion_cost_ns"`
+	WriterBins         [boundaries]Histogram `json:"writer_acquire_pre_mf_post_release_bins"`
+	BoundaryExcluded   int                   `json:"boundary_excluded"`
+	InFlight           int                   `json:"in_flight_at_end"`
+	Stages             map[string]Counters   `json:"stages"`
+	WriterAttempts     int                   `json:"writer_attempts"`
+	LongWriterHolds    int                   `json:"writer_holds_at_least_100ms"`
+	UnknownWriterHolds int                   `json:"unknown_writer_holds"`
+	Injected           int                   `json:"injected"`
+	LastWriterNS       int64                 `json:"last_writer_ns"`
+	Writers            []WriterEvent         `json:"writer_intervals"`
+	WriterOmitted      int                   `json:"omitted_writer_intervals"`
+	Events             []Event               `json:"slow_stage_and_gap_intervals"`
+	EventOmitted       int                   `json:"omitted_stage_intervals"`
+	MaxRecordNS        int64                 `json:"max_record_completion_cost_ns"`
 }
 
 var stageNames = [stageCount]string{"native-view", "overlay-scene", "mf-tick", "renderer-read-key", "dxgi-present",
 	"first-presented", "startup-seek", "seek", "new-surface", "resize-observed", "close"}
 
-func Start() *Recorder {
-	r := &Recorder{origin: time.Now()}
+func Start() *Recorder { return start(false) }
+
+func StartGuest() *Recorder { return start(true) }
+
+func start(guest bool) *Recorder {
+	r := &Recorder{origin: time.Now(), guest: guest}
 	if !current.CompareAndSwap(nil, r) {
 		return nil
 	}
@@ -96,22 +126,20 @@ func (r *Recorder) Stop() Report {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.stopped = true
-	out := Report{Stages: make(map[string]Counters, stageCount),
-		WriterAttempts: r.writerCount, LongWriterHolds: r.writerLong, UnknownWriterHolds: r.writerUnknown,
-		Injected: r.injected, LastWriterNS: r.lastWriterNS, WriterOmitted: r.writerOmitted, EventOmitted: r.spanOmitted,
-		MaxRecordNS: r.recordMaxNS}
-	for i, counts := range r.stages {
-		out.Stages[stageNames[i]] = counts
-	}
-	out.Writers = append([]WriterEvent{}, r.writers[:r.writerNotes]...)
-	out.Events = append([]Event{}, r.spans[:r.spanNotes]...)
-	return out
+	return r.meters[0].report()
 }
 
-// ArmSyntheticFixture is called only by the generated-media Windows test.
-// The app never calls it, including when report output is enabled.
-func (r *Recorder) ArmSyntheticFixture() {
-	r.fixtureHold.Store(true)
+func (m *phaseMeter) report() Report {
+	out := Report{Stages: make(map[string]Counters, stageCount),
+		WriterAttempts: m.writerCount, LongWriterHolds: m.writerLong, UnknownWriterHolds: m.writerUnknown,
+		Injected: m.injected, LastWriterNS: m.lastWriterNS, WriterOmitted: m.writerOmitted, EventOmitted: m.spanOmitted,
+		MaxRecordNS: m.recordMaxNS, WriterBins: m.writerBins, BoundaryExcluded: m.crossing, InFlight: m.inFlight}
+	for i, counts := range m.stages {
+		out.Stages[stageNames[i]] = counts
+	}
+	out.Writers = append([]WriterEvent{}, m.writers[:m.writerNotes]...)
+	out.Events = append([]Event{}, m.spans[:m.spanNotes]...)
+	return out
 }
 
 func (r *Recorder) now() int64 { return time.Since(r.origin).Nanoseconds() }
@@ -121,39 +149,72 @@ type Span struct {
 	stage    Stage
 	resource uint64
 	start    int64
+	phase    int
 }
 
 func Begin(stage Stage, resource uint64) Span {
-	r := current.Load()
+	return begin(current.Load(), stage, resource, 0)
+}
+
+func begin(r *Recorder, stage Stage, resource uint64, renderer uintptr) Span {
 	if r == nil {
 		return Span{}
 	}
-	return Span{r, stage, resource, r.now()}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopped || r.phase >= len(r.meters) {
+		return Span{}
+	}
+	if r.guest && stage == Present && (r.renderer == 0 || r.renderer != renderer) {
+		return Span{}
+	}
+	if r.guest && stage == ReadKey && !r.targetResource(resource) {
+		return Span{}
+	}
+	r.meters[r.phase].inFlight++
+	return Span{r: r, stage: stage, resource: resource, start: r.now(), phase: r.phase}
 }
 
 func (s Span) End(hr uintptr) {
 	if s.r == nil {
 		return
 	}
-	s.r.record(s.stage, s.resource, s.start, s.r.now(), uint32(hr))
+	s.r.recordPhase(s.phase, s.stage, s.resource, s.start, s.r.now(), uint32(hr), true)
 }
 
 func (r *Recorder) record(stage Stage, resource uint64, start, end int64, hr uint32) {
+	r.recordPhase(0, stage, resource, start, end, hr, false)
+}
+
+func (r *Recorder) recordPhase(phase int, stage Stage, resource uint64, start, end int64, hr uint32, tracked bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.stopped {
 		return
 	}
-	c := &r.stages[stage]
+	m := &r.meters[phase]
+	if tracked {
+		m.inFlight--
+	}
+	if phase != r.phase {
+		m.crossing++
+		return
+	}
+	c := &m.stages[stage]
 	if c.Calls == 0 {
 		c.FirstNS = end
 	}
 	c.LastNS = max(c.LastNS, end)
 	c.Calls++
 	if hr == 0 {
+		if c.SOK == 0 {
+			c.FirstSOKNS = end
+		}
+		c.LastSOKNS = max(c.LastSOKNS, end)
 		c.SOK++
 	}
 	dt := end - start
+	c.Histogram.add(dt)
 	c.MaxNS = max(c.MaxNS, dt)
 	if dt >= int64(longInterval) {
 		c.LongCalls++
@@ -162,12 +223,13 @@ func (r *Recorder) record(stage Stage, resource uint64, start, end int64, hr uin
 	// The enclosing run may include pause, occlusion or deliberate teardown.
 	var previous int64
 	if stage == View || stage == Overlay || stage == Present && hr == 0 {
-		previous = r.gap[stage]
+		previous = m.gap[stage]
 		if end < previous {
 			c.OutOfOrder++
 			previous = 0
 		} else if previous != 0 {
 			gap := end - previous
+			c.GapBins.add(gap)
 			c.MaxGapNS = max(c.MaxGapNS, gap)
 			if gap >= int64(longInterval) {
 				c.LongGaps++
@@ -176,23 +238,25 @@ func (r *Recorder) record(stage Stage, resource uint64, start, end int64, hr uin
 				previous = 0
 			}
 		}
-		r.gap[stage] = max(r.gap[stage], end)
+		m.gap[stage] = max(m.gap[stage], end)
 	}
 	if dt >= int64(longInterval) || previous != 0 {
-		if r.spanNotes < len(r.spans) {
-			r.spans[r.spanNotes] = Event{stageNames[stage], resource, start, end, previous, hr}
-			r.spanNotes++
+		if m.spanNotes < len(m.spans) {
+			m.spans[m.spanNotes] = Event{stageNames[stage], resource, start, end, previous, hr}
+			m.spanNotes++
 		} else {
-			r.spanOmitted++
+			m.spanOmitted++
 		}
 	}
-	r.recordMaxNS = max(r.recordMaxNS, r.now()-end)
+	m.recordMaxNS = max(m.recordMaxNS, r.now()-end)
 }
 
 type Writer struct {
-	r     *Recorder
-	event WriterEvent
-	seen  uint8
+	r       *Recorder
+	event   WriterEvent
+	seen    uint8
+	phase   int
+	tracked bool
 }
 
 // Generation follows existing MF seek requests on the UI thread.
@@ -206,7 +270,13 @@ func BeginWriter(engine, resource uint64, generation Generation) Writer {
 	if r == nil {
 		return Writer{}
 	}
-	return Writer{r: r, event: WriterEvent{Engine: engine, Resource: resource, SeekGeneration: generation, StartNS: r.now()}}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopped || r.phase >= len(r.meters) || r.guest && (r.engine != engine || !r.targetResource(resource)) {
+		return Writer{}
+	}
+	r.meters[r.phase].inFlight++
+	return Writer{r: r, phase: r.phase, tracked: true, event: WriterEvent{Engine: engine, Resource: resource, SeekGeneration: generation, StartNS: r.now()}}
 }
 
 func (w *Writer) At(boundary int, hr uintptr) {
@@ -223,14 +293,6 @@ func (w *Writer) At(boundary int, hr uintptr) {
 	case ReleaseReturn:
 		w.event.ReleaseHR = uint32(hr)
 	}
-}
-
-func (w *Writer) FixtureHold() {
-	if w.r == nil || !w.r.fixtureHold.CompareAndSwap(true, false) {
-		return
-	}
-	w.event.Injected = true
-	time.Sleep(200 * time.Millisecond)
 }
 
 func (w *Writer) End() {
@@ -253,28 +315,42 @@ func (w *Writer) End() {
 	if r.stopped {
 		return
 	}
-	r.writerCount++
-	r.lastWriterNS = end
+	m := &r.meters[w.phase]
+	if w.tracked {
+		m.inFlight--
+	}
+	if w.phase != r.phase {
+		m.crossing++
+		return
+	}
+	m.writerCount++
+	m.lastWriterNS = end
 	if !event.Paired {
-		r.writerUnknown++
+		m.writerUnknown++
+	} else {
+		previous := event.StartNS
+		for i, at := range event.AtNS {
+			m.writerBins[i].add(at - previous)
+			previous = at
+		}
 	}
 	hold := event.Paired && event.AtNS[ReleaseReturn]-event.AtNS[Acquired] >= int64(longInterval)
 	if hold {
-		r.writerLong++
+		m.writerLong++
 	}
 	if event.Injected {
-		r.injected++
+		m.injected++
 	}
 	// Fast, ordinary transfers are represented by the totals. Retain
 	// anomalous attempts and successful long holds for explicit joins.
 	if hold || event.Injected || !event.Paired || event.TransferHR != 0 ||
 		end-event.StartNS >= int64(longInterval) {
-		if r.writerNotes < len(r.writers) {
-			r.writers[r.writerNotes] = event
-			r.writerNotes++
+		if m.writerNotes < len(m.writers) {
+			m.writers[m.writerNotes] = event
+			m.writerNotes++
 		} else {
-			r.writerOmitted++
+			m.writerOmitted++
 		}
 	}
-	r.recordMaxNS = max(r.recordMaxNS, r.now()-end)
+	m.recordMaxNS = max(m.recordMaxNS, r.now()-end)
 }

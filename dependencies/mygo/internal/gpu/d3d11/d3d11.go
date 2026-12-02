@@ -1925,12 +1925,12 @@ func (r *Renderer) present(sync uintptr) error {
 func (r *Renderer) show(sync uintptr) error {
 	params := r.presentParams()
 	flags := r.presentFlags(sync)
-	hr := presentCall(r.swapChain, sync, flags, params)
+	hr := observedPresentCall(r.hwnd, r.swapChain, sync, flags, params)
 	if flags&presentDoNotWait != 0 && uint32(hr) == dxgiErrorInvalidCall {
 		// A swap chain that takes no DXGI_PRESENT_DO_NOT_WAIT presents
 		// as without it, from now on.
 		r.noWaitRefused = true
-		hr = presentCall(r.swapChain, sync, flags&^presentDoNotWait, params)
+		hr = observedPresentCall(r.hwnd, r.swapChain, sync, flags&^presentDoNotWait, params)
 	}
 	if uint32(hr) == dxgiErrorWasStillDrawing {
 		return errStillDrawing
@@ -1983,13 +1983,15 @@ var resizeBuffersCall = func(swapChain, n, w, h, flags uintptr) uintptr {
 // presentCall calls Present, or Present1 with params when the frame drew
 // in part; tests replace it.
 var presentCall = func(swapChain, sync, flags uintptr, params *presentParameters) uintptr {
-	span := mfstall.Begin(mfstall.Present, 0)
-	var hr uintptr
 	if params != nil {
-		hr = call(swapChain, scPresent1, sync, flags, uintptr(unsafe.Pointer(params)))
-	} else {
-		hr = call(swapChain, scPresent, sync, flags)
+		return call(swapChain, scPresent1, sync, flags, uintptr(unsafe.Pointer(params)))
 	}
+	return call(swapChain, scPresent, sync, flags)
+}
+
+func observedPresentCall(hwnd, swapChain, sync, flags uintptr, params *presentParameters) uintptr {
+	span := mfstall.BeginPresent(hwnd)
+	hr := presentCall(swapChain, sync, flags, params)
 	span.End(hr)
 	return hr
 }

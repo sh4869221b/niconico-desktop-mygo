@@ -701,7 +701,7 @@ func (e *mfEngine) newShared(f *sharedFrame, w, h int) bool {
 	}
 	f.w, f.h = w, h
 	f.surface = &scene.Surface{Format: scene.SurfaceBGRA, Native: handle, NativeID: lastShared.Add(1)}
-	mfstall.Begin(mfstall.NewSurface, f.surface.NativeID).End(0)
+	mfstall.NewVideoSurface(e.id, f.surface.NativeID)
 	// The handle stays open while anything shows the surface: a renderer
 	// opens it as it first draws it.
 	runtime.AddCleanup(f.surface, func(h uintptr) { syscall.CloseHandle(syscall.Handle(h)) }, handle)

@@ -126,7 +126,7 @@ func (r *Renderer) sharedView(s *scene.Surface) uintptr {
 		v.shared[s.NativeID] = t
 	}
 	if t.lastFrame != r.frame || !v.holds(t.mutex) {
-		span := mfstall.Begin(mfstall.ReadKey, s.NativeID)
+		span := mfstall.BeginReader(r.hwnd, s.NativeID)
 		hr := call(t.mutex, keyedAcquireSync, 0, acquireTimeout)
 		span.End(hr)
 		if failed(hr) || hr == waitTimeout {

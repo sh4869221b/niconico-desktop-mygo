@@ -1,4 +1,4 @@
-//go:build mygo_mf_stall_observer && !mygo_measure58 && (amd64 || arm64)
+//go:build mygo_mf_stall_observer && mygo_mf_stall_fixture && !mygo_measure58 && (amd64 || arm64)
 
 package main
 
@@ -146,7 +146,7 @@ func TestMFStallOrdinaryPlayer(t *testing.T) {
 				case 0:
 					if pos >= 1300*time.Millisecond {
 						if mode == "inject" {
-							recorder.ArmSyntheticFixture()
+							recorder.ArmSyntheticFixture(func() { time.Sleep(200 * time.Millisecond) })
 						}
 						stage = 1
 					}

@@ -1,0 +1,202 @@
+//go:build mygo_mf_stall_observer
+
+package mfstall
+
+import "time"
+
+const (
+	guestStartup = iota
+	guestLeadIn
+	guestWarm
+	guestEnded
+)
+
+const WarmStart = 138 * time.Second
+const WarmEnd = 240 * time.Second
+
+type Histogram struct {
+	Bins  [4]int `json:"lt16_lt50_lt100_ge100_ms"`
+	MaxNS int64  `json:"max_ns"`
+}
+
+func (h *Histogram) add(ns int64) {
+	index := 0
+	switch {
+	case ns >= int64(100*time.Millisecond):
+		index = 3
+	case ns >= int64(50*time.Millisecond):
+		index = 2
+	case ns >= int64(16*time.Millisecond):
+		index = 1
+	}
+	h.Bins[index]++
+	h.MaxNS = max(h.MaxNS, ns)
+}
+
+type ClockSample struct {
+	AtNS       int64 `json:"at_ns"`
+	PositionMS int64 `json:"position_ms"`
+}
+
+type ClockInterval struct {
+	Before ClockSample `json:"before"`
+	After  ClockSample `json:"after"`
+}
+
+type ClockStats struct {
+	Confirmed int `json:"confirmed_samples"`
+	Missing   int `json:"unconfirmed_samples"`
+	Advances  int `json:"advances"`
+	Repeats   int `json:"repeats"`
+	Rewinds   int `json:"rewinds"`
+}
+
+type PhaseReport struct {
+	Report
+	Clock          ClockStats      `json:"app_clock"`
+	ClockIntervals []ClockInterval `json:"app_clock_intervals_at_least_100ms"`
+	ClockOmitted   int             `json:"omitted_clock_intervals"`
+}
+
+type GuestReport struct {
+	Startup            PhaseReport  `json:"startup"`
+	LeadIn             PhaseReport  `json:"lead_in"`
+	Warm               PhaseReport  `json:"warm_138_to_240"`
+	WarmEntry          *ClockSample `json:"warm_entry,omitempty"`
+	WarmExit           *ClockSample `json:"warm_exit,omitempty"`
+	RendererIdentified bool         `json:"renderer_identified"`
+	ScopeIncomplete    bool         `json:"scope_incomplete"`
+}
+
+func (m *phaseMeter) phaseReport() PhaseReport {
+	return PhaseReport{m.report(), m.clock, append([]ClockInterval{}, m.clockNotes[:m.clockKept]...), m.clockOmitted}
+}
+
+func (r *Recorder) FinishGuest() GuestReport {
+	current.CompareAndSwap(r, nil)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.stopped = true
+	return GuestReport{Startup: r.meters[guestStartup].phaseReport(), LeadIn: r.meters[guestLeadIn].phaseReport(),
+		Warm: r.meters[guestWarm].phaseReport(), WarmEntry: r.warmEntry, WarmExit: r.warmExit,
+		RendererIdentified: r.renderer != 0, ScopeIncomplete: r.scopeIncomplete}
+}
+
+// ObserveClock consumes the view's existing measurement. Phase boundaries
+// are sampled at the first confirmed view at or past their media position.
+func (r *Recorder) ObserveClock(position time.Duration, confirmed bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.guest || r.stopped || r.phase == guestEnded {
+		return
+	}
+	if at := r.now(); confirmed {
+		s := ClockSample{at, position.Milliseconds()}
+		if r.phase == guestLeadIn && position >= WarmStart && position < WarmEnd {
+			r.phase = guestWarm
+			r.warmEntry = &s
+		}
+		if position >= WarmEnd {
+			if r.phase == guestWarm {
+				r.warmExit = &s
+			}
+			r.phase = guestEnded
+			return
+		}
+		m := &r.meters[r.phase]
+		m.clock.Confirmed++
+		if previous := m.lastClock; previous.AtNS > 0 {
+			switch {
+			case s.PositionMS > previous.PositionMS:
+				m.clock.Advances++
+			case s.PositionMS < previous.PositionMS:
+				m.clock.Rewinds++
+			default:
+				m.clock.Repeats++
+			}
+			if s.AtNS-previous.AtNS >= int64(longInterval) {
+				if m.clockKept < len(m.clockNotes) {
+					m.clockNotes[m.clockKept] = ClockInterval{previous, s}
+					m.clockKept++
+				} else {
+					m.clockOmitted++
+				}
+			}
+		}
+		m.lastClock = s
+	} else {
+		m := &r.meters[r.phase]
+		m.clock.Missing++
+		m.lastClock = ClockSample{}
+	}
+}
+
+func FirstPicture(engine uint64) {
+	Begin(FirstPresented, engine).End(0)
+	r := current.Load()
+	if r == nil || !r.guest {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.stopped && r.engine == engine && r.phase == guestStartup {
+		r.phase = guestLeadIn
+	}
+}
+
+func NewVideoSurface(engine, resource uint64) {
+	r := current.Load()
+	if r == nil {
+		return
+	}
+	if r.guest {
+		r.mu.Lock()
+		if r.engine == 0 {
+			r.engine = engine
+		}
+		if resource == 0 || r.engine != engine || r.resourceCount == len(r.targetResources) {
+			r.scopeIncomplete = true
+			r.mu.Unlock()
+			return
+		}
+		r.targetResources[r.resourceCount] = resource
+		r.resourceCount++
+		r.mu.Unlock()
+	}
+	Begin(NewSurface, resource).End(0)
+}
+
+// targetResource requires r.mu. NativeIDs are local monotonic texture IDs,
+// rather than handle values; the registry only holds IDs for the guest engine.
+func (r *Recorder) targetResource(resource uint64) bool {
+	for _, target := range r.targetResources[:r.resourceCount] {
+		if target == resource {
+			return true
+		}
+	}
+	return false
+}
+
+func BeginReader(renderer uintptr, resource uint64) Span {
+	r := current.Load()
+	if r == nil {
+		return Span{}
+	}
+	if r.guest {
+		r.mu.Lock()
+		if !r.targetResource(resource) {
+			r.mu.Unlock()
+			return Span{}
+		}
+		if renderer == 0 || r.renderer != 0 && r.renderer != renderer {
+			r.scopeIncomplete = true
+			r.mu.Unlock()
+			return Span{}
+		}
+		r.renderer = renderer
+		r.mu.Unlock()
+	}
+	return begin(r, ReadKey, resource, 0)
+}
+
+func BeginPresent(renderer uintptr) Span { return begin(current.Load(), Present, 0, renderer) }
