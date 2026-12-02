@@ -9,7 +9,7 @@ import (
 
 type outputTrace struct{}
 
-func (r *Renderer) beginOutput()                                       {}
+func (r *Renderer) beginOutput(int, int, float32)                      {}
 func (r *Renderer) outputView(*scene.Image, uintptr)                   {}
 func (r *Renderer) outputDraw(*gpu.Batch, []gpu.Instance, gpu.Scissor) {}
 func (r *Renderer) finishOutput(int, int)                              {}

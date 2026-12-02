@@ -39,8 +39,18 @@ def make_trace(hold=False, lane="mf", duplicate=False):
         if i == 520:
             append(qpc + 200, len(rows))
             append(qpc + 400, 0)
+    viewport, rect = [1044, 661], [0, 50, 900, 500]
+    marker_rows = [[112.5, 50 + 500 * y / 1080, 562.5, 50 + 500 * (y + 1) / 1080] for y in (972, 1039)]
+    geometry = {"viewport_px": viewport, "scene_scale": 1.5, "covered_marker_rows": 3,
+                "projection": {"video_rect_px": rect, "marker_rows_ltrb_px": marker_rows},
+                "quad": {"rect_xywh_px": rect, "uv_ltrb": [0, 0, 1, 1], "clip_mask": False,
+                         "clip_xywh_px": [0, 0, *viewport], "transform0": [1, 0, 0, 0],
+                         "transform1": [0, 1, 0, 0], "transform2": [0, 0, 0, 0]},
+                "marker_scissors_ltrb_px": [[0, 0, *viewport], [0, 0, *viewport]]}
     return {"schema": SCHEMA, "backend": lane, "fixture_receipt_sha256": RECEIPT,
-            "exe_sha256": "b" * 64, "draw_size_px": [1084, 721], "video_rect_px": [0, 50, 900, 500],
+            "exe_sha256": "b" * 64, "draw_size_px": viewport, "video_rect_px": rect,
+            "scene_scale": 1.5, "surface_size_px": [1920, 1080], "surface_dxgi_format": 87,
+            "marker_rows_ltrb_px": marker_rows, "first_geometry": geometry,
             "renderer_bound": True, "renderer_closed": True, "qpc_hz": 10_000_000, "end_qpc_hz": 10_000_000,
             "qpc_pair_ticks_median": 1, "readback_probe_ticks": 10_000, "readback_probes": 1204, "rows": rows}
 
@@ -88,6 +98,27 @@ class OutputComparisonTests(unittest.TestCase):
         trace = make_trace()
         trace["rows"] = trace["rows"][:30]
         self.assertEqual(assess(trace, RECEIPT, IDS, False)["status"], "unknown")
+
+    def test_out_of_range_marker_or_incomplete_scissor_cannot_pass(self):
+        edits = (
+            lambda t: t["marker_rows_ltrb_px"][1].__setitem__(3, 700),
+            lambda t: t["first_geometry"]["marker_scissors_ltrb_px"][1].__setitem__(3, 510),
+            lambda t: t["first_geometry"].update(covered_marker_rows=1),
+            lambda t: t["first_geometry"]["quad"]["uv_ltrb"].__setitem__(3, 0.96),
+            lambda t: t["first_geometry"]["quad"].update(clip_mask=True),
+            lambda t: t.update(surface_size_px=[1044, 661]),
+            lambda t: t.update(scene_scale=float("nan")),
+            lambda t: t.update(geometry_failures={"quad-uv-invalid": {"count": 1}}),
+        )
+        for change in edits:
+            trace = make_trace()
+            change(trace)
+            self.assertEqual(assess(trace, RECEIPT, IDS, False)["status"], "unknown")
+
+    def test_native_failure_reason_survives_missing_rows(self):
+        receipt = {"schema": SCHEMA, "backend": "mf", "failure": "marker-outside-uv"}
+        review = assess(receipt, RECEIPT, IDS, False)
+        self.assertEqual((review["status"], review["native_failure"]), ("unknown", "marker-outside-uv"))
 
 
 if __name__ == "__main__":

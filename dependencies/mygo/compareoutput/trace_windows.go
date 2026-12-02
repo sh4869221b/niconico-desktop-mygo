@@ -10,8 +10,6 @@ import (
 	"unsafe"
 )
 
-const Width, Height = 1920, 1080
-const MarkerWidth = Width / 2
 const limit = 8192
 
 type Row struct {
@@ -27,21 +25,27 @@ type Row struct {
 }
 
 type Trace struct {
-	Schema     string     `json:"schema"`
-	Backend    string     `json:"backend"`
-	MediaSHA   string     `json:"fixture_receipt_sha256"`
-	ExeSHA     string     `json:"exe_sha256"`
-	DrawSize   [2]int     `json:"draw_size_px"`
-	VideoRect  [4]float32 `json:"video_rect_px"`
-	Hz         int64      `json:"qpc_hz"`
-	EndHz      int64      `json:"end_qpc_hz"`
-	PairTicks  int64      `json:"qpc_pair_ticks_median"`
-	ProbeTicks int64      `json:"readback_probe_ticks"`
-	Probes     int        `json:"readback_probes"`
-	Bound      bool       `json:"renderer_bound"`
-	Closed     bool       `json:"renderer_closed"`
-	Reason     string     `json:"failure,omitempty"`
-	Rows       []Row      `json:"rows"`
+	Schema           string                      `json:"schema"`
+	Backend          string                      `json:"backend"`
+	MediaSHA         string                      `json:"fixture_receipt_sha256"`
+	ExeSHA           string                      `json:"exe_sha256"`
+	DrawSize         [2]int                      `json:"draw_size_px"`
+	VideoRect        [4]float64                  `json:"video_rect_px"`
+	MarkerRects      [2]Bounds                   `json:"marker_rows_ltrb_px"`
+	SceneScale       float32                     `json:"scene_scale"`
+	Surface          [2]uint32                   `json:"surface_size_px"`
+	SurfaceFormat    uint32                      `json:"surface_dxgi_format"`
+	FirstGeometry    *GeometryEvidence           `json:"first_geometry,omitempty"`
+	GeometryFailures map[string]GeometryEvidence `json:"geometry_failures,omitempty"`
+	Hz               int64                       `json:"qpc_hz"`
+	EndHz            int64                       `json:"end_qpc_hz"`
+	PairTicks        int64                       `json:"qpc_pair_ticks_median"`
+	ProbeTicks       int64                       `json:"readback_probe_ticks"`
+	Probes           int                         `json:"readback_probes"`
+	Bound            bool                        `json:"renderer_bound"`
+	Closed           bool                        `json:"renderer_closed"`
+	Reason           string                      `json:"failure,omitempty"`
+	Rows             []Row                       `json:"rows"`
 }
 
 var active *Trace
@@ -75,7 +79,7 @@ func Start(backend, mediaSHA, exeSHA string) error {
 		pairs[i] = b - a
 	}
 	slices.Sort(pairs[:])
-	active = &Trace{Schema: "mygo-app-output-qpc-v1", Backend: backend, MediaSHA: mediaSHA, ExeSHA: exeSHA,
+	active = &Trace{Schema: "mygo-app-output-qpc-v2", Backend: backend, MediaSHA: mediaSHA, ExeSHA: exeSHA,
 		Hz: hz, PairTicks: pairs[len(pairs)/2], Rows: make([]Row, 0, limit)}
 	return nil
 }
@@ -96,6 +100,27 @@ func (t *Trace) Fail(reason string) {
 	if t.Reason == "" {
 		t.Reason = reason
 	}
+}
+
+func (t *Trace) ObserveFirstGeometry(q Quad, p Projection, viewport [2]int, scale float32, scissors [2]Bounds) {
+	if t.FirstGeometry == nil {
+		sample := geometrySample(q, p, viewport, scale, scissors[0], scissors, 3)
+		t.FirstGeometry = &sample
+	}
+}
+
+func (t *Trace) ObserveGeometry(reason string, q Quad, p Projection, viewport [2]int, scale float32, sc Bounds, scissors [2]Bounds, covered uint8) {
+	t.Fail(reason)
+	if t.GeometryFailures == nil {
+		t.GeometryFailures = make(map[string]GeometryEvidence)
+	}
+	sample, exists := t.GeometryFailures[reason]
+	if exists {
+		sample.Count++
+	} else {
+		sample = geometrySample(q, p, viewport, scale, sc, scissors, covered)
+	}
+	t.GeometryFailures[reason] = sample
 }
 
 func (t *Trace) Append(ref int) *Row {

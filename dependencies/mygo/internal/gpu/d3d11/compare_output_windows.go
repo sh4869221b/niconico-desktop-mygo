@@ -23,16 +23,26 @@ type outputSample struct {
 type outputTrace struct {
 	trace           *compareoutput.Trace
 	candidate, last outputImage
+	textures        map[uint64]bool
+	viewport        [2]int
+	scale           float32
 	used            bool
+	instance        int
+	quad            compareoutput.Quad
+	projection      compareoutput.Projection
+	covered         uint8
+	scissors        [2]compareoutput.Bounds
+	firstScissor    compareoutput.Bounds
 	current         *compareoutput.Row
 	source          int
 	slots           [8]outputSample
-	queued          *outputSample
 }
 
-func (r *Renderer) beginOutput() {
+func (r *Renderer) beginOutput(width, height int, scale float32) {
 	o := &r.output
-	o.candidate, o.used, o.current, o.queued = outputImage{}, false, nil, nil
+	o.candidate, o.used, o.current, o.covered = outputImage{}, false, nil, 0
+	o.viewport, o.scale = [2]int{width, height}, scale
+	o.scissors = [2]compareoutput.Bounds{}
 	if o.trace != nil {
 		r.pollOutput()
 	}
@@ -53,6 +63,24 @@ func (r *Renderer) outputView(img *scene.Image, view uintptr) {
 		tr.Fail("video-texture-not-acquired")
 		return
 	}
+	o := &r.output
+	if !o.textures[img.Surface.NativeID] {
+		const textureGetDesc = 10 // ID3D11Texture2D::GetDesc
+		var desc texture2DDesc
+		call(t.tex, textureGetDesc, uintptr(unsafe.Pointer(&desc)))
+		tr.Surface = [2]uint32{desc.Width, desc.Height}
+		tr.SurfaceFormat = desc.Format
+		if desc.Width != compareoutput.Width || desc.Height != compareoutput.Height ||
+			desc.Format != formatB8G8R8A8Unorm || desc.SampleCount != 1 ||
+			desc.MipLevels != 1 || desc.ArraySize != 1 {
+			tr.Fail("video-texture-layout-mismatch")
+			return
+		}
+		if o.textures == nil {
+			o.textures = make(map[uint64]bool)
+		}
+		o.textures[img.Surface.NativeID] = true
+	}
 	candidate := outputImage{img.ID(), img.Version(), view, t.tex}
 	if r.output.candidate.id != 0 && r.output.candidate != candidate {
 		tr.Fail("multiple-video-images")
@@ -60,50 +88,69 @@ func (r *Renderer) outputView(img *scene.Image, view uintptr) {
 	r.output.candidate = candidate
 }
 
+func outputBounds(scissor gpu.Scissor) compareoutput.Bounds {
+	return compareoutput.Bounds{float64(scissor.Left), float64(scissor.Top), float64(scissor.Right), float64(scissor.Bottom)}
+}
+
 func (r *Renderer) outputDraw(batch *gpu.Batch, instances []gpu.Instance, scissor gpu.Scissor) {
 	o := &r.output
 	img := o.candidate
-	if o.used || img.id == 0 || batch.Image != img.view {
+	if img.id == 0 || batch.Image != img.view {
 		return
 	}
 	tr := compareoutput.Active()
-	var rect [4]float32
-	for _, in := range instances[batch.Start : batch.Start+batch.Count] {
+	start := compareoutput.Tick()
+	defer tr.Charge(start)
+	sc := outputBounds(scissor)
+	for i := batch.Start; i < batch.Start+batch.Count; i++ {
+		in := &instances[i]
 		if in.Params[0] != 4 {
 			continue
 		}
-		if in.Transform0 != [4]float32{1, 0, 0, 0} || in.Transform1[0] != 0 ||
-			in.Transform1[1] != 1 || in.Transform1[2] != 0 || in.Transform2 != [4]float32{} ||
-			in.UV != [4]float32{0, 0, 1, 1} || in.Params[3] <= 0 || rect != [4]float32{} {
-			tr.Fail("unexpected-video-quad")
-			return
+		if !o.used || i != o.instance {
+			q := compareoutput.Quad{Rect: in.Rect, UV: in.UV, Transform0: in.Transform0,
+				Transform1: in.Transform1, Transform2: in.Transform2, Clip: in.Clip,
+				Radii: in.Radii, ClipRadii: in.ClipRadii, Opacity: in.Params[3], ClipMask: batch.ClipMask != 0}
+			projected, reason := compareoutput.Project(q, o.viewport)
+			if reason == "" && !(o.scale > 0 && o.scale <= 100) {
+				reason = "scene-scale-invalid"
+			}
+			if reason != "" {
+				tr.ObserveGeometry(reason, q, projected, o.viewport, o.scale, sc, o.scissors, o.covered)
+				return
+			}
+			rect := projected.Video
+			video := compareoutput.Bounds{rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]}
+			if !video.Intersects(sc) {
+				continue
+			}
+			if o.used {
+				tr.ObserveGeometry("multiple-matching-video-instances", q, projected, o.viewport, o.scale, sc, o.scissors, o.covered)
+				return
+			}
+			if o.trace == nil {
+				if tr.Bound {
+					tr.Fail("renderer-changed")
+					return
+				}
+				tr.Bound, o.trace = true, tr
+			}
+			o.used, o.instance, o.quad, o.projection = true, i, q, projected
+			o.firstScissor = sc
 		}
-		x, y, w, h := in.Rect[0], in.Rect[1], in.Rect[2], in.Rect[3]
-		if x < float32(scissor.Right) && x+w > float32(scissor.Left) &&
-			y < float32(scissor.Bottom) && y+h > float32(scissor.Top) {
-			rect = in.Rect
+		for row, marker := range o.projection.Markers {
+			if marker.Inside(sc) {
+				o.covered |= 1 << row
+				o.scissors[row] = sc
+			}
 		}
 	}
-	if rect == [4]float32{} {
-		return
-	}
-	o.used = true
-	if tr.VideoRect == [4]float32{} {
-		tr.VideoRect = rect
-	} else if tr.VideoRect != rect {
-		tr.Fail("video-quad-changed")
-	}
-	if o.trace == nil {
-		if tr.Bound {
-			tr.Fail("renderer-changed")
-			return
-		}
-		tr.Bound = true
-		o.trace = tr
-	}
-	if o.last == img {
-		return // Same compositor image version: UI redraw or repeated draw.
-	}
+}
+
+func (r *Renderer) queueOutput() *outputSample {
+	o := &r.output
+	tr := o.trace
+	img := o.candidate
 	start := compareoutput.Tick()
 	defer tr.Charge(start)
 	for i := range o.slots {
@@ -116,19 +163,19 @@ func (r *Renderer) outputDraw(batch *gpu.Batch, instances []gpu.Instance, scisso
 				Format: formatB8G8R8A8Unorm, SampleCount: 1, Usage: 3, CPUAccessFlags: 0x20000}
 			if failed(call(r.device, devCreateTexture2D, uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&p.texture)))) {
 				tr.Fail("marker-staging-create-failed")
-				return
+				return nil
 			}
 		}
 		// Both strips are copied from the very texture sampled by this
 		// draw, before releaseShared releases the decoder's keyed mutex.
-		for row, y := range [...]uint32{972, 1039} {
-			b := box{Left: 240, Top: y, Right: 1200, Bottom: y + 1, Back: 1}
+		for row, y := range compareoutput.MarkerRows() {
+			b := box{Left: compareoutput.MarkerLeft, Top: uint32(y), Right: compareoutput.MarkerLeft + compareoutput.MarkerWidth, Bottom: uint32(y + 1), Back: 1}
 			call(r.ctx, ctxCopySubresourceRegion, p.texture, 0, 0, uintptr(row), 0, img.texture, 0, uintptr(unsafe.Pointer(&b)))
 		}
-		o.queued = p
-		return
+		return p
 	}
 	tr.Fail("marker-staging-full")
+	return nil
 }
 
 func (r *Renderer) finishOutput(width, height int) {
@@ -143,19 +190,35 @@ func (r *Renderer) finishOutput(width, height int) {
 		o.trace.Fail("draw-extent-changed")
 	}
 	var ref int
+	var queued *outputSample
 	if o.used {
+		if o.trace.VideoRect == [4]float64{} {
+			o.trace.VideoRect = o.projection.Video
+			o.trace.MarkerRects = o.projection.Markers
+			o.trace.SceneScale = o.scale
+		} else if o.trace.VideoRect != o.projection.Video || o.trace.MarkerRects != o.projection.Markers || o.trace.SceneScale != o.scale {
+			o.trace.ObserveGeometry("video-projection-changed", o.quad, o.projection, o.viewport, o.scale, o.firstScissor, o.scissors, o.covered)
+		}
 		ref = o.source
-		if o.queued != nil {
-			ref = -1
-		} else if o.last != o.candidate || ref == 0 {
-			o.trace.Fail("new-image-without-marker-copy")
+		if o.last != o.candidate {
+			if o.covered != 3 {
+				o.trace.ObserveGeometry("marker-outside-dirty-scissors", o.quad, o.projection, o.viewport, o.scale, o.firstScissor, o.scissors, o.covered)
+			} else {
+				o.trace.ObserveFirstGeometry(o.quad, o.projection, o.viewport, o.scale, o.scissors)
+				queued = r.queueOutput()
+			}
+			if queued != nil {
+				ref = -1
+			} else {
+				o.trace.Fail("new-image-without-marker-copy")
+			}
 		}
 	} else if o.candidate.id != 0 && o.last != o.candidate {
 		o.trace.Fail("new-image-without-video-draw")
 	}
 	o.current = o.trace.Append(ref)
-	if o.current != nil && o.queued != nil {
-		o.queued.row = o.current
+	if o.current != nil && queued != nil {
+		queued.row = o.current
 		o.last, o.source = o.candidate, o.current.Seq
 	}
 }

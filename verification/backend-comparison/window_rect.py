@@ -19,6 +19,8 @@ def window_rect(pid):
     user.GetWindowRect.argtypes = [w.HWND, c.POINTER(w.RECT)]
     user.GetClientRect.argtypes = [w.HWND, c.POINTER(w.RECT)]
     user.ClientToScreen.argtypes = [w.HWND, c.POINTER(w.POINT)]
+    user.GetDpiForWindow.argtypes = [w.HWND]
+    user.GetDpiForWindow.restype = w.UINT
     user.SetThreadDpiAwarenessContext.argtypes = [w.HANDLE]
     user.SetThreadDpiAwarenessContext.restype = w.HANDLE
     dwm.DwmGetWindowAttribute.argtypes = [w.HWND, w.DWORD, c.c_void_p, w.DWORD]
@@ -51,6 +53,7 @@ def window_rect(pid):
         if dwm.DwmGetWindowAttribute(hwnd, 9, c.byref(visible), c.sizeof(visible)) != 0:
             raise ValueError("DWM extended frame bounds unavailable")
         return {
+            "window_dpi": user.GetDpiForWindow(hwnd) or None,
             "outer_xywh_px": [outer.left, outer.top, outer.right - outer.left, outer.bottom - outer.top],
             "client_xywh_px": [origin.x, origin.y, client.right - client.left, client.bottom - client.top],
             "dwm_visible_xywh_px": [visible.left, visible.top, visible.right - visible.left, visible.bottom - visible.top],

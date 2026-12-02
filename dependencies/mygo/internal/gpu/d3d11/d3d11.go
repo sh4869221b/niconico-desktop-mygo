@@ -1109,7 +1109,7 @@ func (r *Renderer) draw(s *scene.Scene) error {
 // reports whether it drew: a frame that changed nothing draws nothing.
 func (r *Renderer) drawFrame(s *scene.Scene) (bool, error) {
 	defer r.releaseShared()
-	r.beginOutput()
+	r.beginOutput(s.Width, s.Height, s.Scale)
 	r.frame++
 	r.used = 0
 	if err := r.resize(s.Width, s.Height); err != nil {

@@ -10,7 +10,7 @@ from make_fixture import HOLD, FPS
 from verify_pair import fixture_digest, is_digest, mapping, positive_int, read_json, verified_motion
 
 
-SCHEMA = "mygo-app-output-qpc-v1"
+SCHEMA = "mygo-app-output-qpc-v2"
 LANES = ("mf", "libmpv-d3d11")
 GAP_MS = 150
 HOLD_LIMIT_MS = 350
@@ -29,18 +29,57 @@ def percentile95(values):
     return sorted(values)[math.ceil(0.95 * len(values)) - 1]
 
 
+def vector(value, length):
+    return isinstance(value, list) and len(value) == length and all(type(v) in (int, float) and math.isfinite(v) for v in value)
+
+
+def inside(bounds, outer):
+    return (outer[0] <= bounds[0] < bounds[2] <= outer[2] and
+            outer[1] <= bounds[1] < bounds[3] <= outer[3])
+
+
+def verify_geometry(trace):
+    size, surface = trace.get("draw_size_px"), trace.get("surface_size_px")
+    require(isinstance(size, list) and len(size) == 2 and all(positive_int(v) for v in size), "unknown drawing size")
+    require(surface == [1920, 1080] and all(type(v) is int for v in surface) and
+            type(trace.get("surface_dxgi_format")) is int and trace["surface_dxgi_format"] == 87,
+            "unverified fixture texture")
+    scale = trace.get("scene_scale")
+    require(type(scale) in (int, float) and 0 < scale <= 100, "invalid scene scale")
+    rect, markers = trace.get("video_rect_px"), trace.get("marker_rows_ltrb_px")
+    require(vector(rect, 4) and rect[2] > 0 and rect[3] > 0, "unknown video quad")
+    video = [rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]]
+    viewport = [0, 0, *size]
+    require(isinstance(markers, list) and len(markers) == 2 and all(vector(b, 4) and inside(b, viewport) and inside(b, video) for b in markers) and
+            markers[0][0] == markers[1][0] and markers[0][2] == markers[1][2] and markers[0][3] < markers[1][1],
+            "unverified marker projection")
+    first = mapping(trace.get("first_geometry"))
+    projection, scissors = mapping(first.get("projection")), first.get("marker_scissors_ltrb_px")
+    quad = mapping(first.get("quad"))
+    require(first.get("quad_non_finite") is not True and quad.get("clip_mask") is False and
+            all(vector(quad.get(key), 4) for key in ("rect_xywh_px", "uv_ltrb", "clip_xywh_px",
+                                                      "transform0", "transform1", "transform2")),
+            "missing or corrupt source quad")
+    uv = quad["uv_ltrb"]
+    require(-0.000001 <= uv[0] <= 240 / 1920 < 1200 / 1920 <= uv[2] <= 1.000001 and
+            -0.000001 <= uv[1] <= 972 / 1080 < 1040 / 1080 <= uv[3] <= 1.000001,
+            "source quad UV excludes marker strips")
+    require(first.get("viewport_px") == size and first.get("scene_scale") == scale and
+            projection.get("video_rect_px") == rect and projection.get("marker_rows_ltrb_px") == markers and
+            type(first.get("covered_marker_rows")) is int and first["covered_marker_rows"] == 3 and
+            isinstance(scissors, list) and len(scissors) == 2 and
+            all(vector(sc, 4) and inside(marker, sc) and inside(sc, viewport) for marker, sc in zip(markers, scissors)),
+            "unverified marker coverage by draw scissors")
+
+
 def measurements(trace, receipt, ids, hold):
     require(isinstance(trace, dict) and trace.get("schema") == SCHEMA, "wrong trace schema")
     require(trace.get("backend") in LANES and is_digest(trace.get("exe_sha256")) and
             trace.get("fixture_receipt_sha256") == receipt, "unverified backend, executable or fixture")
     require(trace.get("renderer_bound") is True and trace.get("renderer_closed") is True and
             trace.get("failure") in (None, ""), "native trace incomplete")
-    size = trace.get("draw_size_px")
-    require(isinstance(size, list) and len(size) == 2 and all(positive_int(v) for v in size), "unknown drawing size")
-    rect = trace.get("video_rect_px")
-    require(isinstance(rect, list) and len(rect) == 4 and all(type(v) in (int, float) and math.isfinite(v) for v in rect) and
-            rect[0] >= 0 and rect[1] >= 0 and 0 < rect[2] <= size[0] - rect[0] and
-            0 < rect[3] <= size[1] - rect[1], "unknown video quad")
+    require(trace.get("geometry_failures") in (None, {}), "native geometry rejection recorded")
+    verify_geometry(trace)
     hz, ending = (trace.get(k) for k in ("qpc_hz", "end_qpc_hz"))
     require(positive_int(hz) and positive_int(ending) and hz == ending and hz <= 10**10, "unverified QPC")
     require(all(uint(trace.get(k)) for k in ("qpc_pair_ticks_median", "readback_probe_ticks", "readback_probes")) and
@@ -132,7 +171,11 @@ def assess(trace, receipt, ids, hold):
     try:
         return measurements(trace, receipt, ids, hold)
     except (ValueError, OverflowError) as e:
-        return {"status": "unknown", "reason": str(e)}
+        result = {"status": "unknown", "reason": str(e)}
+        failure = mapping(trace).get("failure")
+        if isinstance(failure, str) and failure:
+            result["native_failure"] = failure
+        return result
 
 
 def luminance(frame, row, col):
@@ -204,7 +247,8 @@ def compare(traces, receipt, ids, hold, motion, manifest):
     if not all(r["status"] == "measured-app-output" for r in results):
         return {"status": "unknown", "runs": results}
     if (tuple(t["backend"] for t in traces) != LANES or
-            any(traces[0][key] != traces[1][key] for key in ("exe_sha256", "draw_size_px", "video_rect_px", "qpc_hz"))):
+            any(traces[0][key] != traces[1][key] for key in ("exe_sha256", "draw_size_px", "video_rect_px",
+                                                          "marker_rows_ltrb_px", "scene_scale", "qpc_hz"))):
         return {"status": "unknown", "reason": "backend order, executable, geometry or QPC differs", "runs": results}
     states = [verified_motion(manifest, lane, mapping(receipt)) for lane, receipt in zip(LANES, motion)]
     if len(states) != 2 or states[0] is None or states[0] is not states[1]:
@@ -218,6 +262,7 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check-controls", nargs=2, type=Path, metavar=("NORMAL", "HOLD"))
     mode.add_argument("--trace", nargs="+", type=Path)
+    mode.add_argument("--geometry", type=Path, help="show only the bounded geometry diagnostic from a local trace")
     parser.add_argument("--fixture", type=Path)
     parser.add_argument("--motion", nargs=2, type=Path, metavar=("MF", "LIBMPV"))
     args = parser.parse_args()
@@ -225,6 +270,11 @@ def main():
     try:
         if args.check_controls:
             result = check_controls(*args.check_controls, manifest)
+        elif args.geometry:
+            trace = read_json(args.geometry)
+            require(mapping(trace).get("schema") == SCHEMA, "wrong geometry trace schema")
+            fields = ("backend", "failure", "surface_size_px", "surface_dxgi_format", "draw_size_px", "scene_scale", "first_geometry", "geometry_failures")
+            result = {key: trace[key] for key in fields if key in trace}
         else:
             require(args.fixture is not None, "--fixture is required with --trace")
             receipt, hold = identify_fixture(args.fixture, manifest)

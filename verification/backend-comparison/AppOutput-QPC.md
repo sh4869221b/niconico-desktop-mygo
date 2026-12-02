@@ -1,6 +1,6 @@
 # MF と libmpv のアプリ出力を同じ QPC で比較する
 
-同じ Windows x64 診断 EXE と固定 1920×1080/60 fps の合成 HLS を使う。対象は MyGo が新しい映像を含む描画を提出し、そのスワップチェーンが Present の結果を返すまで。WGC を起動せず、既存の WGC 採用手順は別に適用する。
+同じ Windows x64 診断 EXE と固定 1920×1080/60 fps の合成 HLS を使う。対象は MyGo が新しい映像を含む描画を提出し、そのスワップチェーンが Present の結果を返すまで。WGC を起動せず、既存の WGC 採用手順は別に適用する。旧版の矩形拒否から再確認する場合は、[無注入 MF を一回実行する手順](AppOutput-Geometry.md)を先に使う。
 
 ## 同じ境界で得られる記録
 
@@ -9,7 +9,7 @@ MF と libmpv は、ともに BGRA の共有テクスチャを MyGo の D3D11 �
 - `marker` は実際の描画で参照した映像の合成 ID。`marker_source_pts_ns` はその ID の元素材上の正規化時刻（`floor(ID × 10⁹ / 60)`）。保持フレームは同じ元素材時刻を示す。エンジンの再生位置や、libmpv のフレーム目標時刻を PTS として代用しない。
 - `draw_qpc` は当該スワップチェーンへの描画命令提出後、`present_enter_qpc` / `present_return_qpc` は Present/Present1 の呼び出し前後。HRESULT と試行回数を同じ提出番号で記録する。予定描画、呼出間隔だけ、描画を含まない通知を映像更新として数えない。
 - 同じ画像バージョンの再描画、映像バッチを含まない UI 描画、新しい画像バージョンでの同じ内容 ID を区別する。通常対照での意図しない同じ内容 ID、逆順、連番欠落、欠けた／破損したマーカー、Present の再試行や `S_OK` 以外、時計や描画矩形の異常は `unknown`。
-- 記録は `diagnostics/v0111-native-qpc` と同じく OS の QPC を直接読む。古い試験の UI コールバックやライター提出だけでは映像内容を特定できないため、新しい二重マーカー照合を使う。QPC の連続2読取りの中央値、コピー提出・Map・判読を囲む CPU 経過時間の合計と回数を記録する。後者は GPU コピー、ドライバやほかの UI への影響、計測全体の増分を含まない。後日の負荷比較は同じ EXE のフラグなし対照と別に行う。
+- 記録は `diagnostics/v0111-native-qpc` と同じく OS の QPC を直接読む。古い試験の UI コールバックやライター提出だけでは映像内容を特定できないため、新しい二重マーカー照合を使う。QPC の連続2読取りの中央値、矩形検査・コピー提出・Map・判読を囲む CPU 経過時間の合計と回数を記録する。後者は GPU コピー、ドライバやほかの UI への影響、計測全体の増分を含まない。後日の負荷比較は同じ EXE のフラグなし対照と別に行う。
 
 Present の `S_OK` は API の受理を示す。Microsoft の `GetLastPresentCount` は呼出回数、`GetFrameStatistics` は最後のサンプルで、表示側の `PresentCount` と呼出回数は一致するとは限らない。複数モニターなどの制約もある。対応する flip スワップチェーンで、同じ Present を一意に照合できた対象だけなら表示側統計を別に評価できるが、この短い診断では両方式で全 ID の完了を安全に追う保証がない。`GetFrameStatisticsMedia` もフレームごとの照合保証を追加しない。指標はアプリ出力まで。DWM が選んだフレーム、物理表示、聴取音、A/V 同期は未判定。[GetLastPresentCount](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgiswapchain-getlastpresentcount) · [GetFrameStatistics](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgiswapchain-getframestatistics) · [DXGI_FRAME_STATISTICS](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/ns-dxgi-dxgi_frame_statistics) · [GetFrameStatisticsMedia](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_3/nf-dxgi1_3-idxgiswapchainmedia-getframestatisticsmedia)
 
