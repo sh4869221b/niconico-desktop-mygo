@@ -119,6 +119,7 @@ type hlsRequestObservation struct {
 	cancel   atomic.Pointer[int64]
 	stop     func() bool
 	coverage hlsCoverageMatch
+	fmp4     *hlsFMP4Response
 }
 
 func (e *hlsTerminalEvidence) stamp() int64 {
@@ -197,6 +198,7 @@ func (o *hlsRequestObservation) finish() {
 	if o.coverage.playlist != nil {
 		recordCoverage(o.coverage, &t)
 	}
+	o.finishFMP4(&t)
 	if t.CanceledNS != nil || t.ReadErrorNS != nil || t.WriteErrorNS != nil || t.ShortCopyNS != nil || t.Failure != "" {
 		if len(e.data.Anomalies) < hlsTimelineLimit {
 			e.data.Anomalies = append(e.data.Anomalies, t)
@@ -275,6 +277,9 @@ func (r hlsObservedReader) Read(p []byte) (int, error) {
 	n, err := r.Reader.Read(p)
 	t := &r.request.trace
 	t.BytesRead += int64(n)
+	if n > 0 && r.request.fmp4 != nil {
+		r.request.fmp4.parser.read(p[:n])
+	}
 	if err != nil && err != io.EOF && t.ReadErrorNS == nil {
 		t.ReadErrorNS, t.ReadError = new(r.request.owner.stamp()), hlsIOErrorClass(err)
 	}

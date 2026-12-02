@@ -11,8 +11,9 @@ const hlsCoveragePlaylists = 16
 const hlsCoverageSegments = 1024
 
 type hlsSegmentRef struct {
-	token       string // relay authorization token, never exported
-	first, last int64  // -1 for an entire resource
+	token         string // relay authorization token, never exported
+	first, last   int64  // -1 for an entire resource
+	discontinuity bool
 }
 
 type hlsCoveragePlaylist struct {
@@ -22,24 +23,27 @@ type hlsCoveragePlaylist struct {
 	attempts   int
 	completed  []int
 	conflicted bool
+	clock      *hlsFMP4
 }
 
 type hlsCoverageMatch struct {
-	playlist *hlsCoveragePlaylist
-	index    int
+	playlist  *hlsCoveragePlaylist
+	index     int
+	ambiguous bool
 }
 
 type hlsPlaylistCoverage struct {
-	PlaylistID       int         `json:"playlist_id"`
-	Track            string      `json:"track"`
-	Sequence         uint64      `json:"media_sequence"`
-	Listed           int         `json:"listed_segments"`
-	MatchedAttempts  int         `json:"matched_get_attempts"`
-	CompleteDistinct int         `json:"distinct_complete_segments"`
-	RepeatedComplete int         `json:"repeated_complete_responses"`
-	MissingIntervals [][2]uint64 `json:"without_complete_response_intervals,omitempty"`
-	IntervalOverflow bool        `json:"interval_overflow"`
-	Changed          bool        `json:"playlist_changed"`
+	PlaylistID       int             `json:"playlist_id"`
+	Track            string          `json:"track"`
+	Sequence         uint64          `json:"media_sequence"`
+	Listed           int             `json:"listed_segments"`
+	MatchedAttempts  int             `json:"matched_get_attempts"`
+	CompleteDistinct int             `json:"distinct_complete_segments"`
+	RepeatedComplete int             `json:"repeated_complete_responses"`
+	MissingIntervals [][2]uint64     `json:"without_complete_response_intervals,omitempty"`
+	IntervalOverflow bool            `json:"interval_overflow"`
+	Changed          bool            `json:"playlist_changed"`
+	Clock            *hlsFMP4Summary `json:"fmp4_clock,omitempty"`
 }
 
 // Only finite media playlists with resolvable segment entries are indexed.
@@ -51,9 +55,12 @@ func hlsCoverageRefs(body string, extent hlsPlaylistExtent, tokenize func(string
 	}
 	refs := make([]hlsSegmentRef, 0, extent.Segments)
 	var pendingRange string
+	var discontinuity bool
 	for line := range strings.SplitSeq(body, "\n") {
 		line = strings.TrimSpace(line)
 		switch {
+		case line == "#EXT-X-DISCONTINUITY":
+			discontinuity = true
 		case strings.HasPrefix(line, "#EXT-X-BYTERANGE:"):
 			if pendingRange != "" {
 				return nil
@@ -64,7 +71,8 @@ func hlsCoverageRefs(body string, extent hlsPlaylistExtent, tokenize func(string
 			}
 		case line == "" || strings.HasPrefix(line, "#"):
 		default:
-			ref := hlsSegmentRef{token: tokenize(line), first: -1, last: -1}
+			ref := hlsSegmentRef{token: tokenize(line), first: -1, last: -1, discontinuity: discontinuity}
+			discontinuity = false
 			if ref.token == "" {
 				return nil
 			}
@@ -105,11 +113,15 @@ func hlsCoverageRefs(body string, extent hlsPlaylistExtent, tokenize func(string
 	return refs
 }
 
-func (e *hlsTerminalEvidence) registerCoverage(token string, extent hlsPlaylistExtent, refs []hlsSegmentRef) {
+func (e *hlsTerminalEvidence) registerCoverage(token string, extent hlsPlaylistExtent, refs []hlsSegmentRef, plan *fmp4Plan) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if plan != nil && plan.state == "playlist-protection" {
+		e.fmp4Protected = true
+	}
 	if old := e.coverageByPlaylist[token]; old != nil {
-		if old.extent != extent || !slices.Equal(old.refs, refs) {
+		if old.extent != extent || !slices.Equal(old.refs, refs) ||
+			old.clock != nil && (plan == nil || old.clock.plan != *plan) {
 			old.conflicted = true
 			e.data.CoverageIncomplete = true
 		}
@@ -121,6 +133,9 @@ func (e *hlsTerminalEvidence) registerCoverage(token string, extent hlsPlaylistE
 	}
 	entry := &hlsCoveragePlaylist{id: len(e.coverage) + 1, extent: extent, refs: refs,
 		completed: make([]int, len(refs))}
+	if plan != nil {
+		entry.clock = &hlsFMP4{plan: *plan, segments: make([]fmp4Ordinal, len(refs))}
+	}
 	if e.coverageByPlaylist == nil {
 		e.coverageByPlaylist = make(map[string]*hlsCoveragePlaylist)
 		e.coverageByResource = make(map[string][]hlsCoverageMatch)
@@ -128,7 +143,7 @@ func (e *hlsTerminalEvidence) registerCoverage(token string, extent hlsPlaylistE
 	e.coverage = append(e.coverage, entry)
 	e.coverageByPlaylist[token] = entry
 	for i, ref := range refs {
-		e.coverageByResource[ref.token] = append(e.coverageByResource[ref.token], hlsCoverageMatch{entry, i})
+		e.coverageByResource[ref.token] = append(e.coverageByResource[ref.token], hlsCoverageMatch{playlist: entry, index: i})
 	}
 }
 
@@ -145,7 +160,7 @@ func (e *hlsTerminalEvidence) matchCoverage(method, token string, forwarded hlsB
 			// A reissued playlist changed its ordinals or resource identities.
 			// Existing responses cannot resolve which declaration this GET uses.
 			e.data.CoverageAmbiguous++
-			return hlsCoverageMatch{}
+			return hlsCoverageMatch{ambiguous: true}
 		}
 		if ref.first >= 0 && (forwarded.First == nil || *forwarded.First != ref.first ||
 			forwarded.Kind == "closed" && *forwarded.Last != ref.last) {
@@ -153,7 +168,7 @@ func (e *hlsTerminalEvidence) matchCoverage(method, token string, forwarded hlsB
 		}
 		if match.playlist != nil {
 			e.data.CoverageAmbiguous++
-			return hlsCoverageMatch{}
+			return hlsCoverageMatch{ambiguous: true}
 		}
 		match = candidate
 	}
@@ -166,36 +181,46 @@ func (e *hlsTerminalEvidence) matchCoverage(method, token string, forwarded hlsB
 }
 
 func recordCoverage(m hlsCoverageMatch, t *hlsRequestTrace) {
-	ref := m.playlist.refs[m.index]
+	if hlsResponseComplete(*t) && hlsResponseCovers(*t, m.playlist.refs[m.index]) {
+		t.SegmentComplete = true
+		m.playlist.completed[m.index]++
+	}
+}
+
+func hlsResponseComplete(t hlsRequestTrace) bool {
+	return t.CanceledNS == nil && t.Failure == "" && t.ReadErrorNS == nil && t.WriteErrorNS == nil &&
+		t.ContentLength != nil && *t.ContentLength > 0 &&
+		t.BytesRead == *t.ContentLength && t.BytesWritten == *t.ContentLength
+}
+
+func hlsResponseCovers(t hlsRequestTrace, ref hlsSegmentRef) bool {
 	length := t.ContentLength
-	if t.CanceledNS != nil || t.Failure != "" || t.ReadErrorNS != nil || t.WriteErrorNS != nil ||
-		length == nil || *length <= 0 || t.BytesRead != *length || t.BytesWritten != *length {
-		return
+	if length == nil || *length <= 0 {
+		return false
 	}
 	span := t.ReturnedRange
 	switch {
 	case ref.first >= 0:
 		if t.UpstreamStatus != http.StatusPartialContent || span == nil || span.Kind != "closed" ||
 			*span.First != ref.first || *span.Last != ref.last || *length-1 != ref.last-ref.first {
-			return
+			return false
 		}
 	case t.UpstreamStatus == http.StatusPartialContent:
 		if span == nil || span.Kind != "closed" || span.Total == nil ||
 			*span.First != 0 || *span.Total != *length || *span.Last != *length-1 {
-			return
+			return false
 		}
 	case t.UpstreamStatus != http.StatusOK || span == nil || span.Kind != "absent":
-		return
+		return false
 	}
-	t.SegmentComplete = true
-	m.playlist.completed[m.index]++
+	return true
 }
 
 func (e *hlsTerminalEvidence) playlistCoverage() []hlsPlaylistCoverage {
 	var result []hlsPlaylistCoverage
 	for _, p := range e.coverage {
 		s := hlsPlaylistCoverage{PlaylistID: p.id, Track: p.extent.Track, Sequence: p.extent.Sequence,
-			Listed: len(p.refs), MatchedAttempts: p.attempts, Changed: p.conflicted}
+			Listed: len(p.refs), MatchedAttempts: p.attempts, Changed: p.conflicted, Clock: p.fmp4Summary(e.fmp4Protected)}
 		for i, n := range p.completed {
 			if n > 0 {
 				s.CompleteDistinct++
@@ -203,16 +228,20 @@ func (e *hlsTerminalEvidence) playlistCoverage() []hlsPlaylistCoverage {
 				continue
 			}
 			ordinal := p.extent.Sequence + uint64(i)
-			last := len(s.MissingIntervals) - 1
-			if !s.IntervalOverflow && last >= 0 && s.MissingIntervals[last][1]+1 == ordinal {
-				s.MissingIntervals[last][1] = ordinal
-			} else if len(s.MissingIntervals) < hlsTimelineLimit {
-				s.MissingIntervals = append(s.MissingIntervals, [2]uint64{ordinal, ordinal})
-			} else {
-				s.IntervalOverflow = true
-			}
+			addHLSInterval(ordinal, &s.MissingIntervals, &s.IntervalOverflow)
 		}
 		result = append(result, s)
 	}
 	return result
+}
+
+func addHLSInterval(ordinal uint64, intervals *[][2]uint64, overflow *bool) {
+	last := len(*intervals) - 1
+	if !*overflow && last >= 0 && (*intervals)[last][1]+1 == ordinal {
+		(*intervals)[last][1] = ordinal
+	} else if len(*intervals) < hlsTimelineLimit {
+		*intervals = append(*intervals, [2]uint64{ordinal, ordinal})
+	} else {
+		*overflow = true
+	}
 }

@@ -43,6 +43,7 @@ type hlsTerminalSnapshot struct {
 	CoverageIncomplete bool                  `json:"coverage_registry_incomplete"`
 	CoverageAmbiguous  int                   `json:"ambiguous_segment_get_attempts"`
 	CoverageUnmapped   int                   `json:"known_resource_unmapped_get_attempts"`
+	FMP4Ambiguous      int                   `json:"ambiguous_fmp4_get_attempts,omitempty"`
 }
 
 type hlsTerminalEvidence struct {
@@ -55,6 +56,9 @@ type hlsTerminalEvidence struct {
 	coverage           []*hlsCoveragePlaylist
 	coverageByPlaylist map[string]*hlsCoveragePlaylist
 	coverageByResource map[string][]hlsCoverageMatch
+	fmp4Enabled        bool
+	fmp4Protected      bool
+	fmp4InFlight       int
 }
 
 func (e *hlsTerminalEvidence) update(fn func(*hlsTerminalSnapshot)) {

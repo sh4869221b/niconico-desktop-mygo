@@ -19,7 +19,7 @@ func TestHLSCoverageDistinguishesRepeatedAndUnverifiedResponses(t *testing.T) {
 
 	e := &hlsTerminalEvidence{}
 	for range 2 { // Re-reading the same playlist doesn't allocate a new ID.
-		e.registerCoverage("playlist-private", extent, refs)
+		e.registerCoverage("playlist-private", extent, refs, nil)
 	}
 	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1", nil)
 	attempt := func(token, requested, returned string, status int, length int64) {
@@ -58,12 +58,12 @@ func TestHLSCoverageFailsClosedForAmbiguousOrChangedDeclarations(t *testing.T) {
 	body := "#EXTM3U\n#EXTINF:2,\nsegment.cmfa\n#EXTINF:2,\nsegment.cmfa\n#EXT-X-ENDLIST\n"
 	extent := summarizeHLSMedia(body)
 	refs := hlsCoverageRefs(body, extent, func(s string) string { return s })
-	e.registerCoverage("playlist", extent, refs)
+	e.registerCoverage("playlist", extent, refs, nil)
 	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1", nil)
 	e.begin(req, "audio", "", refs[0].token).finish()
 	changed := append([]hlsSegmentRef{}, refs...)
 	changed[1].token = "different"
-	e.registerCoverage("playlist", extent, changed)
+	e.registerCoverage("playlist", extent, changed, nil)
 	e.begin(req, "audio", "", refs[0].token).finish()
 	s := e.snapshot()
 	if !s.CoverageIncomplete || s.CoverageAmbiguous != 2 || !s.Coverage[0].Changed ||

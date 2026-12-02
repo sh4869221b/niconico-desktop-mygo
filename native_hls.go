@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"regexp"
 	"strconv"
@@ -51,7 +52,8 @@ func startHLSObserved(ctx context.Context, source nativeSource, capture bool) (s
 	}
 	p := &hlsRelay{host: ln.Addr().String(), playlist: u.String(), cookies: source.delivery, client: streamClient(nil)}
 	if capture {
-		p.terminal = &hlsTerminalEvidence{origin: time.Now(), drained: make(chan struct{})}
+		p.terminal = &hlsTerminalEvidence{origin: time.Now(), drained: make(chan struct{}),
+			fmp4Enabled: os.Getenv("MYGO_COMPARE_NATIVE_FMP4") == "1"}
 	}
 	if _, err := rand.Read(p.key[:]); err != nil {
 		ln.Close()
@@ -210,15 +212,25 @@ func (p *hlsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if evidence != nil {
 			text := string(body)
 			extent = summarizeHLSMedia(text)
+			if evidence.fmp4Enabled && hlsSessionProtected(text) {
+				evidence.mu.Lock()
+				evidence.fmp4Protected = true
+				evidence.mu.Unlock()
+			}
 			if extent.Segments > 0 {
-				refs := hlsCoverageRefs(text, extent, func(ref string) string {
+				tokenize := func(ref string) string {
 					u, err := target.Parse(ref)
 					if err != nil || !deliveryURL(u) {
 						return ""
 					}
 					return p.token(u.String())
-				})
-				evidence.registerCoverage(token, extent, refs)
+				}
+				refs := hlsCoverageRefs(text, extent, tokenize)
+				var plan *fmp4Plan
+				if evidence.fmp4Enabled {
+					plan = new(hlsFMP4Plan(text, tokenize))
+				}
+				evidence.registerCoverage(token, extent, refs, plan)
 			}
 		}
 		w.Header().Set("Content-Length", strconv.Itoa(len(modified)))
@@ -249,6 +261,7 @@ func (p *hlsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var dst io.Writer = w
 		var src io.Reader = res.Body
 		if observation != nil {
+			observation.prepareFMP4(token, res)
 			dst, src = hlsObservedWriter{dst, observation}, hlsObservedReader{src, observation}
 		}
 		n, err := io.Copy(dst, src)
