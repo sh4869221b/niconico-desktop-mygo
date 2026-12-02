@@ -92,7 +92,7 @@ func frameServerTiming(samples []time.Duration) map[string]float64 {
 	return map[string]float64{"p95": frameServerMS(samples[(95*len(samples)-1)/100]), "max": frameServerMS(samples[len(samples)-1])}
 }
 
-func (m *frameServerMetrics) summary(mode, delay string) map[string]any {
+func (m *frameServerMetrics) summary(mode, delay string, startupOnly bool) map[string]any {
 	type engine struct {
 		ID                                                                            uint64
 		Success, Failed, ViewsDuringTransfers, PTSDuplicates, PTSAdvances, PTSRewinds int
@@ -163,7 +163,7 @@ func (m *frameServerMetrics) summary(mode, delay string) map[string]any {
 	for i := 1; i < len(m.viewStarts); i++ {
 		gaps = append(gaps, m.viewStarts[i].Sub(m.viewStarts[i-1]))
 	}
-	return map[string]any{"mode": mode, "delay_ms": delay, "views": len(m.viewStarts),
+	return map[string]any{"mode": mode, "delay_ms": delay, "startup_only": startupOnly, "views": len(m.viewStarts),
 		"view_gap_ms": frameServerTiming(gaps), "view_build_ms": frameServerTiming(m.viewCosts),
 		"attempts": m.attempts, "engines": engines, "input_marks": m.marks, "startup": m.startup}
 }
@@ -278,7 +278,7 @@ func TestFrameServerNativePlayer(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	out, err := json.Marshal(metrics.summary(mode, os.Getenv("MYGO_FRAME_DELAY_MS")))
+	out, err := json.Marshal(metrics.summary(mode, os.Getenv("MYGO_FRAME_DELAY_MS"), startupOnly))
 	if err != nil {
 		t.Fatal(err)
 	}

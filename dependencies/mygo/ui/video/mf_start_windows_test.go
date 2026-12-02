@@ -71,10 +71,10 @@ func TestMediaFoundationPreparesInitialPicture(t *testing.T) {
 
 func TestMediaFoundationStartRejectsStalePictureAndMovingClock(t *testing.T) {
 	at := 2 * time.Second
-	if !mfStartMatches(at, 2, 19_900_000) ||
-		mfStartMatches(at, 2, 0) ||
-		mfStartMatches(at, 2, 25_000_000) ||
-		mfStartMatches(at, 2.1, 20_000_000) {
+	if mfStartPictureRejections(at, 2, 19_900_000) != 0 ||
+		mfStartPictureRejections(at, 2, 0) != mfStartPTSBefore ||
+		mfStartPictureRejections(at, 2, 25_000_000) != mfStartPTSAfter ||
+		mfStartPictureRejections(at, 2.1, 20_000_000) != mfStartClockAfter {
 		t.Fatal("startup frame must belong to the requested paused position")
 	}
 }
@@ -84,13 +84,13 @@ func TestMediaFoundationAcceptsTargetFrameBeforeSeekNotification(t *testing.T) {
 	if start.acceptPicture(2, 0, func() bool {
 		t.Fatal("transferred a stale pre-seek frame")
 		return true
-	}) || start.phase != startSeeking {
+	}) != mfStartPTSBefore || start.phase != startSeeking {
 		t.Fatal("stale frame completed startup")
 	}
-	if start.acceptPicture(2, 20_000_000, func() bool { return false }) || start.phase != startSeeking {
+	if start.acceptPicture(2, 20_000_000, func() bool { return false }) != mfStartTransferFailed || start.phase != startSeeking {
 		t.Fatal("startup completed before a successful picture transfer")
 	}
-	if !start.acceptPicture(2, 20_000_000, func() bool { return true }) || start.phase != startReady {
+	if start.acceptPicture(2, 20_000_000, func() bool { return true }) != 0 || start.phase != startReady {
 		t.Fatal("discarded a valid target frame while the seeked notification was pending")
 	}
 	// The delayed startup notification arrives after PresentStart cleared

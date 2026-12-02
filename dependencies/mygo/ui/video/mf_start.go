@@ -41,17 +41,54 @@ func mfStartClockMatches(target time.Duration, seconds float64) bool {
 	return math.Abs(seconds-target.Seconds()) <= 0.016
 }
 
-func (s *mfStart) acceptPicture(clock float64, pts int64, transfer func() bool) bool {
-	if !mfStartMatches(s.target, clock, pts) || !transfer() {
-		return false
+// These bits are reported as aggregate counts. Keep the values stable so
+// the startup diagnostics can distinguish overlapping clock and PTS failures.
+type mfStartRejection uint32
+
+const (
+	mfStartClockNonfinite mfStartRejection = 1 << iota
+	mfStartClockBefore
+	mfStartClockAfter
+	mfStartPTSNegative
+	mfStartPTSBefore
+	mfStartPTSAfter
+	mfStartTransferFailed
+)
+
+func (s *mfStart) acceptPicture(clock float64, pts int64, transfer func() bool) mfStartRejection {
+	if rejected := mfStartPictureRejections(s.target, clock, pts); rejected != 0 {
+		return rejected
+	}
+	if !transfer() {
+		return mfStartTransferFailed
 	}
 	s.phase = startReady
-	return true
+	return 0
 }
 
-func mfStartMatches(target time.Duration, seconds float64, pts int64) bool {
-	// GetCurrentTime is the paused clock; the decoded frame can begin
-	// before it (the requested time can lie inside that frame).
+func mfStartPictureRejections(target time.Duration, seconds float64, pts int64) mfStartRejection {
+	var rejected mfStartRejection
+	switch {
+	case math.IsNaN(seconds) || math.IsInf(seconds, 0):
+		rejected |= mfStartClockNonfinite
+	case !mfStartClockMatches(target, seconds):
+		if seconds < target.Seconds() {
+			rejected |= mfStartClockBefore
+		} else {
+			rejected |= mfStartClockAfter
+		}
+	}
+	// The decoded frame can begin before the paused clock. Keep the
+	// comparison in the original units and report both sides of the gate.
 	offset := float64(pts)/10_000_000 - target.Seconds()
-	return mfStartClockMatches(target, seconds) && pts >= 0 && offset >= -0.25 && offset <= 0.10
+	if pts < 0 {
+		rejected |= mfStartPTSNegative
+	}
+	switch {
+	case offset < -0.25:
+		rejected |= mfStartPTSBefore
+	case offset > 0.10:
+		rejected |= mfStartPTSAfter
+	}
+	return rejected
 }

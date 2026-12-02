@@ -158,11 +158,11 @@ func (e *mfEngine) captureStart(s *mfStart, pts int64) bool {
 		e.traceStartup("capture_waits_for_pause", 0)
 		return false
 	}
-	if !s.acceptPicture(callGetDouble(e.engine, engineGetCurrentTime), pts, func() bool {
+	if rejected := s.acceptPicture(callGetDouble(e.engine, engineGetCurrentTime), pts, func() bool {
 		e.traceStartup("capture_candidate", 0)
 		return e.captureFrame(pts)
-	}) {
-		e.traceStartup("capture_incomplete", 0)
+	}); rejected != 0 {
+		e.traceStartup("capture_incomplete", uint32(rejected))
 		return false
 	}
 	e.mu.Lock()

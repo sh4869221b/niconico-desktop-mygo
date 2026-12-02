@@ -45,3 +45,36 @@ foreach ($mode in @('independent', 'baseline', 'independent')) {
 - [Media Foundation の初期化](https://learn.microsoft.com/en-us/windows/win32/medfound/initializing-media-foundation)
 - [シーク完了通知](https://learn.microsoft.com/en-us/windows/win32/api/mfmediaengine/nf-mfmediaengine-imfmediaengine-setcurrenttime)
 - [フレームの利用可否を確認する API](https://learn.microsoft.com/en-us/windows/win32/api/mfmediaengine/nf-mfmediaengine-imfmediaengine-onvideostreamtick)
+
+## 起動専用試験と通常表示を比較する追加診断
+
+親 `b7f3043f61df20849e798e08ab3ee5ee4da832e3` の NUCBOX 試行では、起動専用は分離 2/2、従来 1/1、通常表示は従来が初回表示に成功した。通常表示の分離試行ではシーク通知後に `tick` が 1089 件、`capture_incomplete` が 1088 件で、`capture_candidate`、共有テクスチャ作成、GPU 転送はいずれも 0 件だった。
+
+`capture_candidate` は停止中の時計と PTS の条件を通過した直後、共有テクスチャ処理の前に記録する。この試行の `capture_incomplete` は時計・PTS の判定で生じた。親の集計は時計・PTS のどの条件が外れたかを記録していない。同じ計測 EXE の `MYGO_FRAME_STARTUP_ONLY` は表示かエラーの後で自動的に閉じるための設定で、初回結果までの描画やポーリングは共通。試行の成功差はこの設定自体からは説明できない。
+
+診断版の `startup.<engine ID>.capture_incomplete` は、不成立の条件をビット和にして出現回数を数える。同じ tick で外れた条件は同じキーに含まれる。回数の合計は親の `capture_incomplete` と同じ意味を持つ。新たな時計、PTS、配信先、アカウントの値は記録しない。
+
+| ビット値 | 不成立の条件 |
+|---|---|
+| 1 | 時計が NaN または無限大 |
+| 2 | 時計が目標より 16 ms を超えて手前 |
+| 4 | 時計が目標より 16 ms を超えて先 |
+| 8 | PTS が負 |
+| 16 | PTS が目標より 250 ms を超えて手前 |
+| 32 | PTS が目標より 100 ms を超えて先 |
+| 64 | 時計・PTS を通過したが映像を取得できなかった。この場合は `capture_candidate` が記録され、映像寸法、共有面、転送の集計で次の段階を判別できる。 |
+
+たとえばキー `36` は時計と PTS が両方とも目標より先だった回数。条件が外れた理由が判別できるまで現在の許容範囲と 20 秒の初回映像期限を使う。
+
+同じ合成 HLS・同じ EXE・0 ms の転送待ちで各回を別プロセスとして通常表示を先に試す。映像が出るか製品側の初回映像エラーが表示されてから閉じる。次に起動専用を試す。出力の `startup_only` と `mode` でモードを確認し、共有する結果は `capture_incomplete` の分類件数、`capture_candidate`、`first_transfer`、表示の成否に絞る。
+
+```powershell
+# 先の手順と同じビルド、合成 HLS の URL、転送待ち 0 ms を使用
+$env:MYGO_FRAME_SERVER = 'independent'
+Remove-Item Env:MYGO_FRAME_STARTUP_ONLY -ErrorAction SilentlyContinue
+.\frame-server-startup.test.exe -test.run '^TestFrameServerNativePlayer$' -test.v -test.timeout=45s
+$env:MYGO_FRAME_STARTUP_ONLY = '1'
+.\frame-server-startup.test.exe -test.run '^TestFrameServerNativePlayer$' -test.v -test.timeout=45s
+```
+
+Cloud のヘッドレス試験は通常の `ui.Video` と非同期 Frame Server を使い、時計のみ、PTS のみ、両方を外した合成 tick で準備中のままになり、有効な tick を受けたときに映像が渡ることを検証する。Windows の時計と PTS の不成立分類は実機で採取する。
