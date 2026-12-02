@@ -36,12 +36,30 @@ func (e *mfEngine) startError(reason string) (media.Picture, bool, bool) {
 
 func (e *mfEngine) seekStart(s *mfStart) bool {
 	e.mu.Lock()
-	s.seekBefore, e.landed = e.seekEvents, false
+	target := s.beginSeek(e.seekEvents)
+	e.landed = false
 	e.mu.Unlock()
-	s.phase = startSeeking
-	hr := callSetDouble(e.engine, engineSetCurrentTime, s.target.Seconds())
+	hr := callSetDouble(e.engine, engineSetCurrentTime, target.Seconds())
+	e.traceStartup("seek_generation", s.seekGeneration)
 	e.traceStartup("restore_seek", uint32(hr))
 	return !failed(hr)
+}
+
+func (e *mfEngine) restorePrerollTarget(s *mfStart) (media.Picture, bool, bool) {
+	if !e.seekStart(s) {
+		return e.startError("Media Foundation could not restore the initial position")
+	}
+	return media.Picture{}, false, false
+}
+
+func (e *mfEngine) startSeekNotified(s *mfStart) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.seekEvents != s.seekBefore
+}
+
+func (e *mfEngine) startPausedAndIdle() bool {
+	return call(e.engine, engineIsSeeking) == 0 && call(e.engine, engineIsPaused) != 0
 }
 
 func (e *mfEngine) playPreroll(s *mfStart) bool {
@@ -85,6 +103,18 @@ func (e *mfEngine) startFrame() (media.Picture, bool, bool) {
 			return media.Picture{}, false, false
 		}
 	}
+	independent := e.experiment != nil && e.experiment.independent
+	if s.phase == startPausing {
+		if !s.prerollCanRestore(e.startPausedAndIdle()) {
+			return media.Picture{}, false, false
+		}
+		e.traceStartup("preroll_pause_confirmed", 0)
+		return e.restorePrerollTarget(s)
+	}
+	// For a repair, only use a completion observed before sampling
+	// this tick. A callback can arrive while reading the frame or clock.
+	seekCompletedBeforeTick := independent && (s.seekConfirmed ||
+		s.phase == startSeeking && e.startSeekNotified(s))
 	var pts int64
 	tick := call(e.engine, engineOnVideoStreamTick, uintptr(unsafe.Pointer(&pts)))
 	e.traceStartup("tick", uint32(tick))
@@ -101,26 +131,31 @@ func (e *mfEngine) startFrame() (media.Picture, bool, bool) {
 		}
 		// Avoid seeking to the same position if preroll produced the target
 		// picture before the clock moved. A no-op seek may never notify us.
-		if e.captureStart(s, pts) {
+		rejected := e.captureStart(s, pts)
+		if rejected == 0 {
 			return e.picture(true)
 		}
-		// Restore the target while still muted if the frame cannot be used.
-		if !e.seekStart(s) {
-			return e.startError("Media Foundation could not restore the initial position")
+		// Pause is asynchronous. Restore only after the independent
+		// engine confirms that preroll has stopped.
+		if independent && !s.prerollCanRestore(rejected != mfStartAwaitPause) {
+			e.traceStartup("preroll_pause_pending", 0)
+			return media.Picture{}, false, false
 		}
-		return media.Picture{}, false, false
+		return e.restorePrerollTarget(s)
 	}
 	// The target frame can arrive before the async seeked notification.
 	// Transfer it on this tick once the seek, clock and frame agree.
-	if fresh && !seeking && e.captureStart(s, pts) {
-		return e.picture(true)
+	rejected := mfStartAwaitPause
+	if fresh && !seeking {
+		rejected = e.captureStart(s, pts)
+		if rejected == 0 {
+			return e.picture(true)
+		}
 	}
 	if s.phase == startSeeking {
-		e.mu.Lock()
-		seeked := e.seekEvents != s.seekBefore
-		e.mu.Unlock()
+		seeked := e.startSeekNotified(s)
 		pausedAtTarget := false
-		if e.experiment != nil && e.experiment.independent && s.prerolled && !seeked && !seeking &&
+		if independent && s.prerolled && !seeked && !seeking &&
 			call(e.engine, engineIsPaused) != 0 {
 			pausedAtTarget = mfStartClockMatches(s.target, callGetDouble(e.engine, engineGetCurrentTime))
 		}
@@ -130,6 +165,15 @@ func (e *mfEngine) startFrame() (media.Picture, bool, bool) {
 		}
 		if !settled && s.prerolled {
 			return media.Picture{}, false, false
+		}
+	}
+	if independent {
+		if seekCompletedBeforeTick && rejected == mfStartClockAfter {
+			e.traceStartup("clock_ahead_after_seek", s.seekGeneration)
+		}
+		if s.shouldRealignClock(seekCompletedBeforeTick, rejected) {
+			e.traceStartup("clock_realign", s.seekGeneration)
+			return e.restorePrerollTarget(s)
 		}
 	}
 	if !s.prerolled {
@@ -153,20 +197,21 @@ func (e *mfEngine) startFrame() (media.Picture, bool, bool) {
 	return media.Picture{}, false, false
 }
 
-func (e *mfEngine) captureStart(s *mfStart, pts int64) bool {
-	if call(e.engine, engineIsSeeking) != 0 || call(e.engine, engineIsPaused) == 0 {
+func (e *mfEngine) captureStart(s *mfStart, pts int64) mfStartRejection {
+	if !e.startPausedAndIdle() {
 		e.traceStartup("capture_waits_for_pause", 0)
-		return false
+		return mfStartAwaitPause
 	}
-	if rejected := s.acceptPicture(callGetDouble(e.engine, engineGetCurrentTime), pts, func() bool {
+	rejected := s.acceptPicture(callGetDouble(e.engine, engineGetCurrentTime), pts, func() bool {
 		e.traceStartup("capture_candidate", 0)
 		return e.captureFrame(pts)
-	}); rejected != 0 {
+	})
+	if rejected != 0 {
 		e.traceStartup("capture_incomplete", uint32(rejected))
-		return false
+		return rejected
 	}
 	e.mu.Lock()
 	e.landed = false
 	e.mu.Unlock()
-	return true
+	return 0
 }

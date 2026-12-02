@@ -38,7 +38,7 @@ foreach ($mode in @('independent', 'baseline', 'independent')) {
 | 段階 | 期待する計測と停止時の見方 |
 |---|---|
 | COM と MF | 分離方式は `com` の値が 0 または 1、続けて `mf_begin` と `mf_ready`。次にエンジン ID で `set_source` が出る。 |
-| 待機とイベント | `poll_phase` は 0 がロード、1 が停止、2 がシーク、3 が先行再生。`ready_state` と `event` の 10（メタデータ）、11（データ）、17（シーク完了）、1007（フレーム送り完了）、1009（初回フレーム通知）を照合する。 |
+| 待機とイベント | `poll_phase` は 0 がロード、1 が停止、2 がシーク、3 が先行再生、5 が停止完了待ち。`ready_state` と `event` の 10（メタデータ）、11（データ）、17（シーク完了）、1007（フレーム送り完了）、1009（初回フレーム通知）を照合する。 |
 | フレーム候補 | `tick` の 0 は新規フレームあり、1 は新規フレームなし。`restore_seek` の後に `seek_observed` が出れば、通知なしの復帰条件を通った。`frame_step` はフレーム送りの HRESULT。`capture_candidate` は停止・時計・PTS の条件を満たしたフレーム。 |
 | 共有テクスチャと表示 | `missing_video_size` は転送前に映像寸法が得られなかった回数。`shared_texture` の値が 0 なら面の作成失敗、1 なら作成成功。`first_transfer` と `engines.Success` を `attempts.Width/Height` と照合し、GPU への転送とウィンドウの初回表示を分ける。 |
 
@@ -78,3 +78,24 @@ $env:MYGO_FRAME_STARTUP_ONLY = '1'
 ```
 
 Cloud のヘッドレス試験は通常の `ui.Video` と非同期 Frame Server を使い、時計のみ、PTS のみ、両方を外した合成 tick で準備中のままになり、有効な tick を受けたときに映像が渡ることを検証する。Windows の時計と PTS の不成立分類は実機で採取する。
+
+## 時計の先行が続く場合の再整合候補
+
+親 `3f60b2dc7776d304622e2b689e1cf77ee3a47b19` の NUCBOX 試行では、同じ合成 HLS の分離方式が通常表示・起動専用とも 20 秒で失敗した。通常表示の tick 1084 件に対し時計先行が 1082 件、起動専用は 1085 件中 1085 件だった。両方とも PTS 条件違反、転送候補、GPU 転送は 0 件。COM・MF 初期化と `SEEKED` は成立した。この分類で停止箇所は時計判定まで絞れた。実機で Pause が完了した順序や、再シークで時計が戻るかは未確認。
+
+旧コードでは無音の先行再生を `Pause` で止め、直後の時計でフレームを取得できないと直ちに目標へシークした。Media Foundation の `Pause` と `SetCurrentTime` は非同期で、停止直後の `GetCurrentTime` はフレーム精度にならないことがある。また、戻しシークの完了後、毎回フレームがあって PTS だけ正しいと、時計判定に落ち続けても既存のフレーム送りには進まない。[Pause と時計の仕様](https://learn.microsoft.com/en-us/windows/win32/api/mfmediaengine/nf-mfmediaengine-imfmediaengine-pause) · [シーク通知の仕様](https://learn.microsoft.com/en-us/windows/win32/api/mfmediaengine/nf-mfmediaengine-imfmediaengine-setcurrenttime)
+
+分離方式では Pause のあとに停止中かつシーク中でないことを確認してから戻しシークを発行する。さらに現在のシークの発行前に控えた通知数を使い、フレーム照会の**前に**完了を観測できた tick だけを時計再整合の判定に使う。停止状態で、フレーム PTS が適合しているのに時計だけが先行する tick が同じシークで2回続いたら、元の目標に1回だけ再シークする。通知は Media Foundation からシーク ID を伴わず到着するため、ローカル世代の記録は同一エンジン内の発行順と観測順を表す。受け入れには従来どおり時計 16 ms、PTS の範囲、転送成功を必要とし、初回期限は 20 秒。
+
+Cloud 回帰試験の位置と順序は次のとおり。33 ms は合成テスト値。
+
+| 順序 | MF を模した状態 | 期待する結果 |
+|---|---|---|
+| 1 | Pause の呼び出しが成功しても `IsPaused=0` | 戻しシークを待機 |
+| 2 | `IsPaused=1`、シーク中でない | 元の目標 0 秒または 2 秒に世代 1 を発行 |
+| 3 | 時計が目標 +33 ms、PTS は目標。照会中に `SEEKED` が到着 | 転送も再整合も行わない |
+| 4 | 照会前に `SEEKED` を観測済み。停止中に時計だけ先行する tick が同じ世代で2回続く | 同じ目標に世代 2 を発行 |
+| 5 | 世代 2 でも時計だけが先行し続ける | 転送せず追加の再整合を発行しない |
+| 6 | 照会時の時計と PTS がともに元の目標に合致 | 転送成功後に初回表示を許可 |
+
+2 秒のケースは画質切替などで保存した位置が指定される場合を模す。Windows では通常表示・起動専用を同じ合成 HLS で各3回再試行する。通常表示では初回成功後に再生中・停止中の画質切替も行い、時刻表示と停止状態を確認する。既存の試験コマンドを使い、`preroll_pause_pending`、`preroll_pause_confirmed`、`seek_generation`、`clock_ahead_after_seek`、`clock_realign`、初回の転送と表示の件数を照合する。停止完了待ちが発生した試行では `preroll_pause_pending` と `preroll_pause_confirmed` が出る。時計が戻らなければ 20 秒の失敗として扱う。実機でこの候補の再生は未確認。

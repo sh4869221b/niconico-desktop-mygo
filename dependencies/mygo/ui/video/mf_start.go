@@ -15,15 +15,34 @@ const (
 	startSeeking
 	startPreroll
 	startReady
+	startPausing
 )
 
 type mfStart struct {
-	target     time.Duration
-	phase      mfStartPhase
-	seekBefore uint64
-	prerolled  bool
-	stepped    bool
-	reseeked   bool
+	target         time.Duration
+	phase          mfStartPhase
+	seekBefore     uint64
+	prerolled      bool
+	stepped        bool
+	reseeked       bool
+	seekGeneration uint32
+	seekConfirmed  bool
+	clockAhead     bool
+	clockRealigned bool
+}
+
+func (s *mfStart) beginSeek(seekEvents uint64) time.Duration {
+	s.seekGeneration++
+	s.seekBefore, s.seekConfirmed, s.clockAhead = seekEvents, false, false
+	s.phase = startSeeking
+	return s.target
+}
+
+func (s *mfStart) prerollCanRestore(pausedAndIdle bool) bool {
+	if !pausedAndIdle {
+		s.phase = startPausing
+	}
+	return pausedAndIdle
 }
 
 // settleSeek clears the notification gate once the decoder has settled.
@@ -33,8 +52,23 @@ func (s *mfStart) settleSeek(seeking, seeked, pausedAtTarget bool) bool {
 	if seeking || !seeked && !pausedAtTarget {
 		return false
 	}
-	s.phase = startPaused
+	s.phase, s.seekConfirmed = startPaused, seeked
 	return true
+}
+
+// Wait for repeated, clock-only failures sampled after a seek completion.
+// Retry the original target once, with the regular frame acceptance gate.
+func (s *mfStart) shouldRealignClock(seekCompletedBeforeTick bool, rejected mfStartRejection) bool {
+	if !s.prerolled || s.clockRealigned || !seekCompletedBeforeTick || rejected != mfStartClockAfter {
+		s.clockAhead = false
+		return false
+	}
+	if s.clockAhead {
+		s.clockRealigned = true
+		return true
+	}
+	s.clockAhead = true
+	return false
 }
 
 func mfStartClockMatches(target time.Duration, seconds float64) bool {
@@ -53,6 +87,7 @@ const (
 	mfStartPTSBefore
 	mfStartPTSAfter
 	mfStartTransferFailed
+	mfStartAwaitPause // Internal; reported as capture_waits_for_pause.
 )
 
 func (s *mfStart) acceptPicture(clock float64, pts int64, transfer func() bool) mfStartRejection {
