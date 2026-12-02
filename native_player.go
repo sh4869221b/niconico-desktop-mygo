@@ -1,6 +1,7 @@
 package main
 
 import (
+"github.com/egoist/mygo/naturalobs"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 )
 
 type nativePlayer struct {
+naturalSource int64
 	cancel                context.CancelFunc
 	stream                *ui.VideoPlayer
 	relay                 *hlsRelay
@@ -73,6 +75,8 @@ type nativeCommentData struct {
 }
 
 func (p *playerWindow) stopNative() {
+ if p.native!=nil{naturalobs.Lifecycle(p.native.naturalSource,"source_stop")}
+if p.native!=nil{naturalobs.Break(p.native.naturalSource)}
 	if n := p.native; n != nil {
 		n.scrub.Cancel()
 		n.cancel()
@@ -91,7 +95,9 @@ func (p *playerWindow) cancelNativeScrub() {
 }
 
 func (b *browser) loadNativePlayer(p *playerWindow, route screenRoute) {
-	b.loadNativePlayerQuality(p, route, qualityAuto, nil)
+	quality:=qualityAuto
+ if naturalobs.NaturalHighStart() && route.key=="sm22327294"{quality=qualityHigh}
+ b.loadNativePlayerQuality(p,route,quality,nil)
 }
 
 func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, quality streamQuality, restore *nativeQualityState) {
@@ -99,6 +105,7 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 	ctx, cancel := context.WithCancel(context.Background())
 	n := newNativeAttempt(route, route.startTime(), false, cancel)
 	n.quality, n.qualityRestore = quality, restore
+ if naturalobs.NaturalHighStart() && route.key=="sm22327294" && restore==nil{n.pauseRequested=true}
 	if restore != nil {
 		restore.apply(n)
 	}
@@ -175,6 +182,8 @@ func newNativeAttempt(route screenRoute, at time.Duration, paused bool, cancel c
 }
 
 func (n *nativePlayer) failStream(message string) {
+ naturalobs.Lifecycle(n.naturalSource,"fail_stream")
+naturalobs.Break(n.naturalSource)
 	traceNativeFailure58(message)
 	n.scrub.Cancel()
 	if n.startAt > 0 {
@@ -264,7 +273,8 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 		p.draw(c, func(mode playbackMode) { b.recoverPlayer(p, mode) })
 		return
 	}
-	if n.displayPending {
+	if naturalobs.Enabled() && n.naturalSource==0 {n.naturalSource=naturalobs.NewID()}
+if n.displayPending {
 		b.applyNativeDisplay(n, c.Preferences().ReduceMotion)
 		n.displayPending = false
 	}
@@ -329,12 +339,14 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 		if s != nil {
 			switch decodeErr := s.Err(); {
 			case decodeErr != nil:
+ naturalobs.Lifecycle(n.naturalSource,"decoder_error")
 				message := "Windows の動画再生機能で最初の映像を準備できませんでした。"
 				if s.Ready() && !s.Preparing() {
 					message = "Windows の動画再生機能で再生が止まりました。"
 				}
 				n.failStream(nativeDecoderFailure(message, decodeErr))
 			case (s.Preparing() || !s.Ready()) && n.startExpired(c):
+ naturalobs.Lifecycle(n.naturalSource,"startup_timeout")
 				if s.Ready() {
 					n.failStream("最初の映像を取得しましたが、表示が完了しませんでした。")
 				} else {
@@ -374,7 +386,15 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 		} else {
 			current = s.Position()
 		}
-		compact := w < 780
+		if naturalobs.Enabled(){
+            naturalobs.Media(c.NaturalHost(),n.naturalSource,current.Microseconds(),n.videoID=="sm22327294",
+                confirmed,s.Playing(),s.Ready() && !s.Preparing(),s.Buffering(),n.showComments,!n.hideCommentPanel,!n.follow.manual && !n.manageNG)
+        }
+naturalobs.DiagnosticStatus(n.naturalSource,s.Paused(),s.Ended(),s.Err()!=nil)
+ naturalobs.Protocol(n.naturalSource,current.Microseconds(),confirmed,n.quality==qualityHigh,s.Rate())
+ naturalobs.DiagnosticLayout(n.naturalSource,s.Ready(),s.Preparing(),!n.showOverview && !n.showKeys && !n.manageNG && w>=780)
+ if naturalobs.Enabled(){naturalobs.NaturalBind(c.NaturalHost(),n.naturalSource,s.NaturalGeneration(),n.quality==qualityHigh)}
+ compact := w < 780
 		var body ui.Element
 		if compact {
 			body = ui.Column(c)
@@ -441,6 +461,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 	// Drawing the video first synchronizes the engine's latest state. The
 	// final frame can then record completion even if no next frame is scheduled.
 	b.recordPlaybackProgress(p, c.Now(), false)
+ diagnosticArmShortcut(c,c.NaturalHost(),n.naturalSource)
 	if !c.FocusTakesText() && !n.commentList.FocusWithin(c) {
 		if playerToggleShortcut(c, ui.KeySpace) {
 			if n.stream != nil {
@@ -524,6 +545,8 @@ func formatPlaybackDuration(d time.Duration) string {
 }
 
 func (n *nativePlayer) seek(at time.Duration, source string) {
+ naturalobs.DiagnosticSeek(n.naturalSource,at.Microseconds())
+naturalobs.Break(n.naturalSource)
 	n.scrub.Cancel()
 	if n.stream != nil {
 		traceSeek58(at, source)
@@ -533,6 +556,8 @@ func (n *nativePlayer) seek(at time.Duration, source string) {
 }
 
 func (n *nativePlayer) togglePlayback() {
+ naturalobs.Lifecycle(n.naturalSource,"playback_toggle")
+naturalobs.Break(n.naturalSource)
 	n.scrub.Cancel()
 	if n.stream != nil {
 		toggleNativePlayback(n.stream)
@@ -551,7 +576,14 @@ func drawNativeVideo(c *ui.Context, n *nativePlayer, current time.Duration) {
 	s := n.stream
 	ui.Box(c).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
 		vw, vh := s.Size()
+naturalobs.Size(n.naturalSource,vw,vh)
 		view := ui.Video(c, s).Fill().Fit(ui.Contain).Background(ui.RGB(0, 0, 0))
+ if naturalobs.Enabled() {view.DrawOver(func(_ *ui.Painter,r ui.Rect){
+  picture:=videoBounds(r,vw,vh)
+  local:=r;local.X,local.Y=0,0
+  overlay:=danmakuBounds(local,videoBounds(local,vw,vh))
+  naturalobs.Geometry(n.naturalSource,[12]float32{r.X,r.Y,r.W,r.H,picture.X,picture.Y,picture.W,picture.H,overlay.X,overlay.Y,overlay.W,overlay.H})
+ })}
 		if s.Ready() && vw > 0 && vh > 0 {
 			view.HitTest(func(x, y float32, r ui.Rect) bool {
 				picture := videoBounds(r, vw, vh)
@@ -564,14 +596,20 @@ func drawNativeVideo(c *ui.Context, n *nativePlayer, current time.Duration) {
 		if n.showComments && s.Ready() && !s.Preparing() && len(n.comments) > 0 {
 			// Use the actual laid-out video size, including during resize.
 			view.DrawOver(func(_ *ui.Painter, r ui.Rect) {
-				r.X, r.Y = 0, 0
+				picture:=videoBounds(r,vw,vh);local:=r;local.X,local.Y=0,0;overlay:=danmakuBounds(local,videoBounds(local,vw,vh))
+ naturalobs.Geometry(n.naturalSource,[12]float32{r.X,r.Y,r.W,r.H,picture.X,picture.Y,picture.W,picture.H,overlay.X,overlay.Y,overlay.W,overlay.H})
+ r.X, r.Y = 0, 0
 				if n.commentViewport != r {
 					n.commentViewport = r
 					c.Invalidate()
 				}
 			})
 			r := n.commentViewport
-			n.danmaku.draw(c, danmakuBounds(r, videoBounds(r, vw, vh)), n.comments, current.Milliseconds())
+			measureDanmaku := naturalobs.Begin(naturalobs.Danmaku,naturalobs.InPlayer())
+naturalobs.ActivityEvent(n.naturalSource,"overlay",0)
+ n.danmaku.draw(c, danmakuBounds(r, videoBounds(r, vw, vh)), n.comments, current.Milliseconds())
+measureDanmaku.End()
+naturalobs.Count(naturalobs.Overlay,naturalobs.InPlayer())
 		}
 	})
 }

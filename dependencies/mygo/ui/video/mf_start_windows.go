@@ -1,6 +1,7 @@
 //go:build windows && (amd64 || arm64)
 
 package video
+import "github.com/egoist/mygo/naturalobs"
 
 import (
 	"errors"
@@ -54,6 +55,7 @@ func (e *mfEngine) startError(reason string) (media.Picture, bool, bool) {
 }
 
 func (e *mfEngine) seekStart(s *mfStart) bool {
+ naturalobs.NaturalSeek(e.naturalGeneration,3)
 	e.mu.Lock()
 	s.seekBefore, e.landed = e.seekEvents, false
 	e.mu.Unlock()
@@ -162,6 +164,7 @@ func (e *mfEngine) captureStart(s *mfStart, pts int64) bool {
 	e.mu.Lock()
 	e.landed = false
 	e.mu.Unlock()
+ e.naturalPublished(pts)
 	return true
 }
 

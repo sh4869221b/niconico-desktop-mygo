@@ -3,6 +3,7 @@
 package d3d11
 
 import (
+"github.com/egoist/mygo/naturalobs"
 	"unsafe"
 
 	"github.com/egoist/mygo/internal/scene"
@@ -125,13 +126,19 @@ func (r *Renderer) sharedView(s *scene.Surface) uintptr {
 		v.shared[s.NativeID] = t
 	}
 	if t.lastFrame != r.frame || !v.holds(t.mutex) {
-		hr := call(t.mutex, keyedAcquireSync, 0, acquireTimeout)
+		measureReadKey := naturalobs.Begin(naturalobs.ReadKey,naturalobs.Watching(r.naturalHost))
+acquisition:=naturalobs.AcquisitionBegin(naturalobs.AcqReader,s.NativeID,0,t.mutex,keyedAcquireSync,0,acquireTimeout,r.naturalHost,r.naturalEpoch,int64(r.frame))
+ hr := call(t.mutex, keyedAcquireSync, 0, acquireTimeout)
+ acquisition.End(hr)
+measureReadKey.End()
+naturalobs.Count(naturalobs.ReaderFailed,naturalobs.Watching(r.naturalHost) && (failed(hr) || hr==waitTimeout))
 		if failed(hr) || hr == waitTimeout {
 			return 0
 		}
 		v.acquired = append(v.acquired, t.mutex)
 	}
 	t.lastFrame = r.frame
+ if t.srv!=0{naturalobs.NaturalRead(r.naturalHost,r.naturalEpoch,int64(r.frame),s.NativeID)}
 	return t.srv
 }
 
@@ -147,8 +154,11 @@ func (v *videoState) holds(mutex uintptr) bool {
 // releaseShared releases the keyed mutexes of the shared textures the
 // frame read, its draws issued.
 func (r *Renderer) releaseShared() {
+defer naturalobs.Begin(naturalobs.ReadRelease,naturalobs.Watching(r.naturalHost) && len(r.video.acquired)>0).End()
 	for _, m := range r.video.acquired {
-		call(m, keyedReleaseSync, 0)
+		release:=naturalobs.AcquisitionBegin(naturalobs.AcqReader,0,0,m,keyedReleaseSync,0,0,r.naturalHost,r.naturalEpoch,int64(r.frame))
+ hr:=call(m, keyedReleaseSync, 0)
+ release.End(hr)
 	}
 	r.video.acquired = r.video.acquired[:0]
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+"github.com/egoist/mygo/naturalobs"
 	"context"
 	"fmt"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
+ "github.com/sh4869221b/niconico-desktop-mygo/internal/preflightstop"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/settingsfile"
 )
 
@@ -109,13 +111,21 @@ type browser struct {
 }
 
 func main() {
+if err:=naturalobs.Start(os.Getenv("MYGO_NATURAL_MODE"),os.Getenv("MYGO_NATURAL_PATH"));err!=nil {fmt.Fprintln(os.Stderr,err);os.Exit(2)}
+        defer func(){if err:=naturalobs.Stop();err!=nil{fmt.Fprintln(os.Stderr,err);os.Exit(2)}}()
 	mygo.App.SetName(appName)
 	b := &browser{index: -1, showLibrary: true}
 	initial := home
 	if len(os.Args) > 1 && nicourl.ParseNavigation(os.Args[1]) != nil {
 		initial = os.Args[1]
 	}
-	mygo.App.WhenReady(func() { b.start(initial) })
+	mygo.App.WhenReady(func() {
+ b.start(initial)
+ if os.Getenv("MYGO_COMPARE_PURPOSE")=="preflight" && os.Getenv("MYGO_PREFLIGHT_CONTROL")=="stdin-v1" && os.Getenv("MYGO_NATURAL_MODE")=="phases" {
+  info, err:=os.Stdin.Stat()
+  preflightstop.Start(os.Getenv("MYGO_COMPARE_PURPOSE"),os.Getenv("MYGO_PREFLIGHT_CONTROL"),os.Getenv("MYGO_NATURAL_MODE"),err==nil && info.Mode()&os.ModeNamedPipe!=0,os.Stdin,mygo.App.Quit)
+ }
+})
 	if err := mygo.App.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -174,11 +184,13 @@ func (b *browser) start(initial string) {
 		b.startLibrarySaves(mygo.RunOnMain)
 	}
 	b.win.OnClose(func(event *mygo.CloseEvent) {
+ naturalobs.Lifecycle(0,"main_close_request")
 		if !b.requestLibraryClose() {
 			event.PreventDefault()
 		}
 	})
 	removeQuitListener := mygo.App.OnBeforeQuit(func(event *mygo.QuitEvent) {
+ if event.SessionEnding{naturalobs.Lifecycle(0,"session_end_request")}else{naturalobs.Lifecycle(0,"quit_request")}
 		if event.SessionEnding {
 			b.librarySessionEnding = true
 			return
