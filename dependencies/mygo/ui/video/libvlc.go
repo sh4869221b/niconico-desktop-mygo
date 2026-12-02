@@ -43,12 +43,14 @@ type vlcAPI struct {
 	getMute       func(uintptr) int32
 }
 
-func bindVLC(lookup func(string) (uintptr, error)) (vlcAPI, error) {
+type vlcSymbol struct {
+	name string
+	dest any
+}
+
+func bindVLC(lookup func(string) (uintptr, error), d *vlcStartup) (vlcAPI, error) {
 	var a vlcAPI
-	for _, entry := range []struct {
-		name string
-		dest any
-	}{
+	if err := bindVLCSymbols(lookup, []vlcSymbol{
 		{"get_version", &a.version}, {"new", &a.newInstance}, {"release", &a.release},
 		{"media_new_location", &a.newLocation}, {"media_release", &a.releaseMedia},
 		{"media_player_new", &a.newPlayer}, {"media_player_release", &a.releasePlayer},
@@ -60,18 +62,29 @@ func bindVLC(lookup func(string) (uintptr, error)) (vlcAPI, error) {
 		{"media_player_is_seekable", &a.seekable}, {"media_player_set_rate", &a.rate},
 		{"audio_set_volume", &a.volume}, {"audio_set_mute", &a.mute},
 		{"audio_get_volume", &a.getVolume}, {"audio_get_mute", &a.getMute},
-	} {
-		name := "libvlc_" + entry.name
-		addr, err := lookup(name)
-		if err != nil {
-			return vlcAPI{}, fmt.Errorf("LibVLC: %s: %w", name, err)
-		}
-		purego.RegisterFunc(entry.dest, addr)
+	}, true); err != nil {
+		return vlcAPI{}, err
 	}
+	d.step("version-check")
 	if version := a.version(); !strings.HasPrefix(version, "3.0.") {
 		return vlcAPI{}, fmt.Errorf("LibVLC 3.0 is required (found %s)", version)
 	}
 	return a, nil
+}
+
+func bindVLCSymbols(lookup func(string) (uintptr, error), entries []vlcSymbol, required bool) error {
+	for _, entry := range entries {
+		name := "libvlc_" + entry.name
+		addr, err := lookup(name)
+		if err != nil {
+			if required {
+				return fmt.Errorf("LibVLC: %s: %w", name, err)
+			}
+			continue
+		}
+		purego.RegisterFunc(entry.dest, addr)
+	}
+	return nil
 }
 
 const (
@@ -91,6 +104,8 @@ type vlcControls struct {
 }
 
 type vlcEngine struct {
+	diagnostic *vlcStartup
+
 	mu        sync.Mutex
 	controls  vlcControls
 	wake      func()
@@ -114,12 +129,28 @@ var vlcWorkers sync.WaitGroup
 // OpenLibVLCURL opens a URL using a locally supplied LibVLC 3.0 installation.
 // It uses the same MyGo video view as the operating system's media engine.
 func OpenLibVLCURL(url, directory string) (*ui.VideoPlayer, error) {
+	p, _, err := openLibVLCURL(url, directory, nil)
+	return p, err
+}
+
+// OpenLibVLCURLDiagnostic is for local test media. The report contains only
+// startup stages and fixed flags and is readable even when a native call stalls.
+func OpenLibVLCURLDiagnostic(url, directory string) (*ui.VideoPlayer, func() string, error) {
+	d := &vlcStartup{vlcStartupStatus: vlcStartupStatus{
+		step: "queued", mrl: "unchecked", media: "unchecked", play: "waiting", state: "unknown",
+		stats: "waiting", core: "unknown", catalog: "unchecked",
+	}}
+	return openLibVLCURL(url, directory, d)
+}
+
+func openLibVLCURL(url, directory string, d *vlcStartup) (*ui.VideoPlayer, func() string, error) {
 	if url == "" || strings.ContainsRune(url, 0) {
-		return nil, errors.New("LibVLC: invalid media URL")
+		return nil, nil, errors.New("LibVLC: invalid media URL")
 	}
 	e := &vlcEngine{
-		controls: vlcControls{paused: true, rate: 1, volume: 1},
-		status:   media.Loading, blocked: true, command: make(chan struct{}, 1), stop: make(chan struct{}),
+		diagnostic: d,
+		controls:   vlcControls{paused: true, rate: 1, volume: 1},
+		status:     media.Loading, blocked: true, command: make(chan struct{}, 1), stop: make(chan struct{}),
 	}
 	id := nextVLCID()
 	vlcSessions.Store(id, e)
@@ -127,7 +158,11 @@ func OpenLibVLCURL(url, directory string) (*ui.VideoPlayer, error) {
 		defer vlcSessions.Delete(id)
 		e.run(id, url, directory)
 	})
-	return ui.NewEngineVideoPlayer(e), nil
+	var report func() string
+	if d != nil {
+		report = e.startupSummary
+	}
+	return ui.NewEngineVideoPlayer(e), report, nil
 }
 
 // WaitLibVLC waits for native teardown after the last playback window closes.
@@ -140,13 +175,16 @@ func WaitLibVLC() {
 }
 
 func (e *vlcEngine) run(id uintptr, url, directory string) {
-	lookup, unload, err := loadVLC(directory)
+	d := e.diagnostic
+	d.step("dll-path")
+	lookup, unload, err := loadVLC(directory, d)
 	if err != nil {
 		e.fail(err)
 		return
 	}
 	defer unload()
-	a, err := bindVLC(lookup)
+	d.step("api-bind")
+	a, err := bindVLC(lookup, d)
 	if err != nil {
 		e.fail(err)
 		return
@@ -157,10 +195,15 @@ func (e *vlcEngine) run(id uintptr, url, directory string) {
 		vlcArgument("--ignore-config"), vlcArgument("--avcodec-hw=none"),
 		vlcArgument("--no-video-title-show"), vlcArgument("--no-osd"),
 	}
+	probe := d.bind(lookup)
+	if d != nil {
+		args = append(args, vlcArgument("--quiet"), vlcArgument("--stats"))
+	}
 	var pin runtime.Pinner
 	for _, arg := range args {
 		pin.Pin(arg)
 	}
+	d.step("instance-new")
 	instance := a.newInstance(int32(len(args)), &args[0])
 	pin.Unpin()
 	if instance == 0 {
@@ -168,13 +211,17 @@ func (e *vlcEngine) run(id uintptr, url, directory string) {
 		return
 	}
 	defer a.release(instance)
+	d.checkModules(probe)
 
+	d.step("media-new")
 	m := a.newLocation(instance, url)
 	if m == 0 {
 		e.fail(errors.New("LibVLC: could not open the media URL"))
 		return
 	}
 	defer a.releaseMedia(m)
+	d.verifyMRL(probe, m, url)
+	d.step("player-new")
 	player := a.newPlayer(instance)
 	if player == 0 {
 		e.fail(errors.New("LibVLC: could not create a media player"))
@@ -184,12 +231,16 @@ func (e *vlcEngine) run(id uintptr, url, directory string) {
 		a.stop(player)
 		a.releasePlayer(player)
 	}()
+	d.step("media-set")
 	a.setMedia(player, m)
+	d.verifyMedia(probe, player, m, a.releaseMedia)
+	d.step("callbacks-set")
 	cb := vlcCallbacks()
 	a.callbacks(player, cb.lock, 0, cb.display, id)
 	a.format(player, cb.setup, cb.cleanup)
 
-	p := vlcPlayback{a: a, player: player, startup: true, volume: -1, rate: 1}
+	d.step("waiting-start")
+	p := vlcPlayback{a: a, probe: probe, media: m, player: player, startup: true, volume: -1, rate: 1}
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -215,12 +266,16 @@ func vlcArgument(s string) *byte { return &append([]byte(s), 0)[0] }
 
 type vlcPlayback struct {
 	a                vlcAPI
+	probe            vlcStartupAPI
+	media            uintptr
 	player           uintptr
 	started, startup bool
 	startAfter       uint64
 	volume           int32
 	muted            bool
 	checkAudioAt     time.Time
+	nextSample       time.Time
+	sampleUntil      time.Time
 	rate             float64
 	handledSeek      uint64
 	seek             *vlcSeek
@@ -245,8 +300,16 @@ func (p *vlcPlayback) update(e *vlcEngine, now time.Time) error {
 		return nil
 	}
 
-	a, player := p.a, p.player
+	a, player, d := p.a, p.player, e.diagnostic
+	if !p.started {
+		d.step("preplay-state")
+	}
 	state := a.state(player)
+	if d != nil && p.started && (p.startup || now.Before(p.sampleUntil)) &&
+		(!now.Before(p.nextSample) || p.startup && displays > p.startAfter || state == vlcError) {
+		d.sample(p.probe, p.media, state)
+		p.nextSample = now.Add(250 * time.Millisecond)
+	}
 	if c.seek != p.handledSeek {
 		p.handledSeek = c.seek
 		p.seek = &vlcSeek{target: c.target, deadline: now.Add(18 * time.Second)}
@@ -272,6 +335,9 @@ func (p *vlcPlayback) update(e *vlcEngine, now time.Time) error {
 		volume = 0
 	}
 	if p.volume != volume || p.muted != muted || !now.Before(p.checkAudioAt) {
+		if !p.started {
+			d.step("audio-prepare")
+		}
 		mute := int32(0)
 		if muted {
 			mute = 1
@@ -287,9 +353,12 @@ func (p *vlcPlayback) update(e *vlcEngine, now time.Time) error {
 		p.volume, p.muted, p.checkAudioAt = volume, muted, now.Add(200*time.Millisecond)
 	}
 	if !p.started {
+		d.step("play")
 		if a.play(player) != 0 {
+			d.update(func(s *vlcStartupStatus) { s.play = "rejected" })
 			return errors.New("LibVLC: could not start playback")
 		}
+		d.update(func(s *vlcStartupStatus) { s.play, s.step = "accepted", "input" })
 		p.started = true
 		return nil
 	}
@@ -326,6 +395,11 @@ func (p *vlcPlayback) update(e *vlcEngine, now time.Time) error {
 		}
 	}
 	if displays > p.startAfter && p.seek == nil {
+		if d != nil && p.startup {
+			d.step("frame")
+			// VLC publishes its statistics asynchronously after the first callback.
+			p.sampleUntil = now.Add(time.Second)
+		}
 		p.startup = false
 	}
 	shouldPause := (c.paused || c.preparing) && !p.startup && p.seek == nil

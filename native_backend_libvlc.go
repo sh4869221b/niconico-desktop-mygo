@@ -16,11 +16,16 @@ import (
 
 const libvlcDirectoryEnv = "MYGO_LIBVLC_DIR"
 
-func openNativePlayback(local string) (*ui.VideoPlayer, error) {
+func openNativePlayback(local string, fixture bool) (*ui.VideoPlayer, func() string, error) {
 	if directory := os.Getenv(libvlcDirectoryEnv); directory != "" {
-		return video.OpenLibVLCURL(local, directory)
+		if fixture && os.Getenv("MYGO_LIBVLC_DIAGNOSTICS") == "1" {
+			return video.OpenLibVLCURLDiagnostic(local, directory)
+		}
+		player, err := video.OpenLibVLCURL(local, directory)
+		return player, nil, err
 	}
-	return video.OpenURL(local)
+	player, err := video.OpenURL(local)
+	return player, nil, err
 }
 
 func nativeDecoderName() string {

@@ -14,6 +14,7 @@ import (
 type nativePlayer struct {
 	cancel                context.CancelFunc
 	stream                *ui.VideoPlayer
+	startupReport         func() string
 	relay                 *hlsRelay
 	startDeadline         time.Duration
 	loadingStream         bool
@@ -167,7 +168,8 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 }
 
 func (b *browser) attachNativeStream(n *nativePlayer, local string, restore *nativeQualityState) bool {
-	s, err := openNativePlayback(local)
+	s, report, err := openNativePlayback(local, n.localFixture)
+	n.startupReport = report
 	if err != nil {
 		n.failStream(nativeDecoderFailure(nativeDecoderName()+"で配信を開けませんでした。", err))
 		return false
@@ -362,7 +364,10 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 				if s.Ready() && !s.Preparing() {
 					message = nativeDecoderName() + "で再生が止まりました。"
 				}
-				n.failStream(nativeDecoderFailure(message, decodeErr))
+				if n.startupReport == nil {
+					message = nativeDecoderFailure(message, decodeErr)
+				}
+				n.failStream(message)
 			case (s.Preparing() || !s.Ready()) && n.startExpired(c):
 				if s.Ready() {
 					n.failStream("最初の映像を取得しましたが、表示が完了しませんでした。")
@@ -371,6 +376,12 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 				}
 			}
 			s = n.stream
+		}
+		if n.startupReport != nil {
+			ui.Text(c, n.startupReport()).Role(ui.RoleStatus).Wrap()
+			if s != nil && (!s.Ready() || s.Preparing()) {
+				c.After(250 * time.Millisecond)
+			}
 		}
 		if s == nil {
 			ui.Column(c).Grow(1).FillWidth().Padding(20).Justify(ui.Center).Children(func() {
