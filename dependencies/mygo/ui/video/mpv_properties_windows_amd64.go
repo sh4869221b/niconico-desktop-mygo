@@ -5,6 +5,7 @@ package video
 import (
 	"math"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -98,6 +99,11 @@ func (e *mpvEngine) property(id uint64, p *mpvEventProperty) bool {
 	case mpvPropEOF:
 		if e.terminal != nil {
 			e.terminal.EOFKnown = p != nil && p.format == mpvFormatFlag && p.data != nil
+			if !p.flagValue() {
+				e.terminal.EOFTrueNS = nil
+			} else if !e.eof {
+				e.terminal.EOFTrueNS = new(time.Since(e.terminalOrigin).Nanoseconds())
+			}
 		}
 		e.eof = p.flagValue()
 		e.confirmSeek()

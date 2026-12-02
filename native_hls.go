@@ -51,7 +51,7 @@ func startHLSObserved(ctx context.Context, source nativeSource, capture bool) (s
 	}
 	p := &hlsRelay{host: ln.Addr().String(), playlist: u.String(), cookies: source.delivery, client: streamClient(nil)}
 	if capture {
-		p.terminal = &hlsTerminalEvidence{}
+		p.terminal = &hlsTerminalEvidence{origin: time.Now(), drained: make(chan struct{})}
 	}
 	if _, err := rand.Read(p.key[:]); err != nil {
 		ln.Close()
@@ -59,7 +59,13 @@ func startHLSObserved(ctx context.Context, source nativeSource, capture bool) (s
 	}
 	p.server = &http.Server{Handler: p, ReadHeaderTimeout: 3 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 20 * time.Second}
 	go p.server.Serve(ln)
-	context.AfterFunc(ctx, func() { p.server.Close() })
+	context.AfterFunc(ctx, func() {
+		p.terminal.observeStop()
+		p.server.Close()
+		if p.terminal != nil {
+			p.terminal.serverStopped()
+		}
+	})
 	return p.local(u), p, nil
 }
 
@@ -127,24 +133,32 @@ func (p *hlsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	evidence := p.terminal
+	var observation *hlsRequestObservation
 	if evidence != nil {
-		evidence.update(func(s *hlsTerminalSnapshot) { s.InFlight++ })
-		defer evidence.update(func(s *hlsTerminalSnapshot) {
-			s.InFlight--
-			if r.Context().Err() != nil {
-				s.Canceled++
-			}
-		})
+		track := hlsTrackClass(target.Path)
+		if playlist {
+			track = "playlist"
+		}
+		observation = evidence.begin(r, track, request.Header.Get("Range"))
+		if observation != nil {
+			defer observation.finish()
+		}
 	}
 	res, err := p.client.Do(request)
 	if err != nil {
 		if r.Context().Err() == nil {
+			if observation != nil {
+				observation.trace.Failure, observation.trace.DownstreamStatus = "upstream-transport", http.StatusBadGateway
+			}
 			evidence.update(func(s *hlsTerminalSnapshot) { s.TransportFailures++ })
 			p.fail(w, http.StatusBadGateway, "配信サーバーと通信できませんでした")
 		}
 		return
 	}
 	defer res.Body.Close()
+	if observation != nil {
+		observation.headers(res)
+	}
 	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusPartialContent {
 		evidence.update(func(s *hlsTerminalSnapshot) {
 			s.RejectedResponses++
@@ -153,6 +167,9 @@ func (p *hlsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		status := http.StatusBadGateway
 		if res.StatusCode == http.StatusForbidden {
 			status = http.StatusForbidden
+		}
+		if observation != nil {
+			observation.trace.Failure, observation.trace.DownstreamStatus = "upstream-status", status
 		}
 		resource := "配信データ"
 		if playlist {
@@ -163,6 +180,9 @@ func (p *hlsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	if playlist || strings.Contains(strings.ToLower(res.Header.Get("Content-Type")), "mpegurl") {
+		if observation != nil {
+			observation.trace.Track, observation.trace.DownstreamStatus = "playlist", http.StatusOK
+		}
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 		if r.Method == http.MethodHead {
 			return
@@ -170,18 +190,31 @@ func (p *hlsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		const maxPlaylist = 2 << 20
 		body, err := io.ReadAll(io.LimitReader(res.Body, maxPlaylist+1))
 		if err != nil || len(body) > maxPlaylist {
+			if observation != nil {
+				observation.trace.Failure, observation.trace.DownstreamStatus = "playlist-read", http.StatusBadGateway
+			}
 			evidence.update(func(s *hlsTerminalSnapshot) { s.PlaylistFailures++ })
 			p.fail(w, http.StatusBadGateway, "プレイリストを読み取れませんでした")
 			return
 		}
 		modified, err := rewriteHLS(string(body), target, p.local)
 		if err != nil {
+			if observation != nil {
+				observation.trace.Failure, observation.trace.DownstreamStatus = "playlist-rewrite", http.StatusBadGateway
+			}
 			evidence.update(func(s *hlsTerminalSnapshot) { s.PlaylistFailures++ })
 			p.fail(w, http.StatusBadGateway, "配信プレイリストの形式に対応していません")
 			return
 		}
 		w.Header().Set("Content-Length", strconv.Itoa(len(modified)))
-		if _, err := io.WriteString(w, modified); err != nil {
+		written, err := io.WriteString(w, modified)
+		if observation != nil {
+			observation.trace.BytesRead, observation.trace.BytesWritten = int64(len(body)), int64(written)
+			if err != nil {
+				observation.trace.Failure = "playlist-write"
+			}
+		}
+		if err != nil {
 			evidence.update(func(s *hlsTerminalSnapshot) { s.PlaylistFailures++ })
 		} else if evidence != nil {
 			evidence.playlist(string(body))
@@ -194,9 +227,27 @@ func (p *hlsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.WriteHeader(res.StatusCode)
+	if observation != nil {
+		observation.trace.DownstreamStatus = res.StatusCode
+	}
 	if r.Method == http.MethodGet {
-		if n, err := io.Copy(w, res.Body); err != nil || res.ContentLength > 0 && n != res.ContentLength {
+		var dst io.Writer = w
+		var src io.Reader = res.Body
+		if observation != nil {
+			dst, src = hlsObservedWriter{dst, observation}, hlsObservedReader{src, observation}
+		}
+		n, err := io.Copy(dst, src)
+		short := res.ContentLength >= 0 && n != res.ContentLength
+		if err != nil || short {
 			evidence.update(func(s *hlsTerminalSnapshot) { s.MediaCopyFailures++ })
+		}
+		if short && observation != nil {
+			observation.trace.ShortCopyNS = new(evidence.stamp())
+		}
+		if err != nil && res.ContentLength < 0 && r.Context().Err() == nil {
+			// Returning normally would finish an unknown-length downstream body
+			// successfully even though the upstream transfer was interrupted.
+			panic(http.ErrAbortHandler)
 		}
 	}
 }

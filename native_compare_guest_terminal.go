@@ -9,12 +9,17 @@ import (
 )
 
 type nativeGuestTerminal struct {
-	Observation     string               `json:"observation"`
-	PositionMS      *int64               `json:"app_observed_position_ms,omitempty"`
-	PositionTrusted bool                 `json:"app_position_confirmed"`
-	DurationMS      *int64               `json:"app_observed_duration_ms,omitempty"`
-	MPV             *video.MPVTerminal   `json:"mpv_before_shutdown,omitempty"`
-	HLS             *hlsTerminalSnapshot `json:"relay_before_shutdown,omitempty"`
+	Observation      string               `json:"observation"`
+	PositionMS       *int64               `json:"app_observed_position_ms,omitempty"`
+	PositionTrusted  bool                 `json:"app_position_confirmed"`
+	DurationMS       *int64               `json:"app_observed_duration_ms,omitempty"`
+	MPV              *video.MPVTerminal   `json:"mpv_before_shutdown,omitempty"`
+	HLS              *hlsTerminalSnapshot `json:"relay_before_shutdown,omitempty"`
+	DecisionNS       *int64               `json:"app_observation_ns,omitempty"`
+	HLSAfterShutdown *hlsTerminalSnapshot `json:"relay_after_shutdown,omitempty"`
+	MPVAfterShutdown *video.MPVTerminal   `json:"mpv_after_app_run,omitempty"`
+	relay            *hlsTerminalEvidence
+	mpvSnapshot      func() video.MPVTerminal
 }
 
 func (b *browser) enableNativeGuestTerminal(n *nativePlayer) bool {
@@ -43,14 +48,31 @@ func (g *nativeGuestRun) capturePlaybackTerminal(n *nativePlayer, observation st
 		return
 	}
 	s := &nativeGuestTerminal{Observation: observation, PositionTrusted: confirmed}
+	if n.relay != nil && n.relay.terminal != nil {
+		s.relay = n.relay.terminal
+		s.DecisionNS = new(s.relay.stamp())
+	}
 	if observation != "fail-stream" {
 		s.PositionMS, s.DurationMS = new(position.Milliseconds()), new(duration.Milliseconds())
 	}
 	if n.terminalSnapshot != nil {
+		s.mpvSnapshot = n.terminalSnapshot
 		s.MPV = new(n.terminalSnapshot())
 	}
-	if n.relay != nil {
-		s.HLS = n.relay.terminal.snapshot()
+	if s.relay != nil {
+		s.HLS = s.relay.snapshot()
 	}
 	g.terminal = s
+}
+
+func (s *nativeGuestTerminal) captureAfterAppRun() {
+	if s == nil {
+		return
+	}
+	if s.mpvSnapshot != nil {
+		s.MPVAfterShutdown = new(s.mpvSnapshot())
+	}
+	if s.relay != nil {
+		s.HLSAfterShutdown = s.relay.finalSnapshot()
+	}
 }

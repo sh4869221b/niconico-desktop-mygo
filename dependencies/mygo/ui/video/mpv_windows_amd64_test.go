@@ -15,7 +15,7 @@ import (
 )
 
 func TestMPVTerminalSeparatesEndedPropertyClosedAndEndFile(t *testing.T) {
-	e := &mpvEngine{terminal: &MPVTerminal{}, shown: -1}
+	e := &mpvEngine{terminal: &MPVTerminal{}, terminalOrigin: time.Now(), shown: -1}
 	flag := int32(1)
 	property := mpvEventProperty{format: mpvFormatFlag, data: unsafe.Pointer(&flag)}
 	e.handleEvent(&mpvEvent{id: mpvEventPropertyChange, cookie: mpvPropEOF, data: unsafe.Pointer(&property)})
@@ -24,12 +24,19 @@ func TestMPVTerminalSeparatesEndedPropertyClosedAndEndFile(t *testing.T) {
 	if state != media.Ended || !s.EOFKnown || !s.EOF || s.Closed || s.EndFileEvents != 0 {
 		t.Fatalf("property path: %v %+v", state, s)
 	}
+	if s.EOFTrueNS == nil || *s.EOFTrueNS > s.SnapshotNS || s.EndFileNS != nil {
+		t.Fatalf("EOF must have the property event's timestamp, never an inferred END_FILE: %+v", s)
+	}
+	e.handleEvent(&mpvEvent{id: mpvEventPropertyChange, cookie: mpvPropEOF, data: unsafe.Pointer(&property)})
+	if again := e.terminalSnapshot(); again.EOFTrueNS != s.EOFTrueNS {
+		t.Fatal("repeated true replaced the observed transition time")
+	}
 	flag = 0
 	e.handleEvent(&mpvEvent{id: mpvEventPropertyChange, cookie: mpvPropEOF, data: unsafe.Pointer(&property)})
 	e.closed = true
 	state, _ = e.State()
 	s = e.terminalSnapshot()
-	if state != media.Ended || !s.Closed || s.EOF || s.EndFileEvents != 0 {
+	if state != media.Ended || !s.Closed || s.EOF || s.EOFTrueNS != nil || s.EndFileEvents != 0 {
 		t.Fatalf("closed path: %v %+v", state, s)
 	}
 	e.closed = false
@@ -123,7 +130,7 @@ func TestD3D11MPVPlayback(t *testing.T) {
 
 func openTestMPV(t *testing.T, url, dll string, hardware bool) *mpvEngine {
 	t.Helper()
-	e, err := newMPVEngine(url, dll, hardware, false)
+	e, err := newMPVEngine(url, dll, hardware, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -167,7 +167,11 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 
 func (b *browser) openNativeVideo(p *playerWindow, n *nativePlayer, local, title string, restore *nativeQualityState) {
 	fixtureOutputStartup(b.nativeFixture != "", "")
-	s, diagnostic, terminal, err := openNativeVideo(local, n.beforeFailure != nil)
+	var terminalOrigin time.Time
+	if n.relay != nil && n.relay.terminal != nil {
+		terminalOrigin = n.relay.terminal.origin
+	}
+	s, diagnostic, terminal, err := openNativeVideo(local, terminalOrigin)
 	if err != nil {
 		fixtureOutputStartup(b.nativeFixture != "", "open-failed")
 		message := n.backendLabel + "で配信を開けませんでした。"

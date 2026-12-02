@@ -269,6 +269,7 @@ func (b *browser) finishNativeGuest(runErr error) error {
 	close(g.records)
 	writeErr := <-g.writesFinished
 	result := g.receipt("app-run-returned")
+	g.terminal.captureAfterAppRun()
 	result.Terminal = g.terminal
 	result.CleanAppExit, result.Reason = runErr == nil, g.reason
 	switch {

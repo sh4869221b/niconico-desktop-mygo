@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui/video"
 )
 
 func TestNativeGuestArgumentsRequireModePublicIDAndNewRunPath(t *testing.T) {
@@ -179,4 +181,23 @@ func dereferencePosition(receipt nativeGuestReceipt) int64 {
 		return -1
 	}
 	return *receipt.PositionMS
+}
+
+func TestNativeGuestTerminalPreservesDecisionBeforeTeardown(t *testing.T) {
+	hls := &hlsTerminalEvidence{origin: time.Now(), drained: make(chan struct{})}
+	state := video.MPVTerminal{EOFKnown: true, EOF: true, EOFTrueNS: new(hls.stamp())}
+	g := &nativeGuestRun{captureTerminal: true, quit: func() {}}
+	n := &nativePlayer{relay: &hlsRelay{terminal: hls}, terminalSnapshot: func() video.MPVTerminal { return state }}
+	g.endBeforeLimit(n, time.Second, time.Minute, true)
+	hls.observeStop()
+	hls.serverStopped()
+	state.Closed, state.ClosedNS = true, new(hls.stamp())
+	g.terminal.captureAfterAppRun()
+	s := g.terminal
+	if g.reason != "ended-before-limit" || s.DecisionNS == nil || *s.MPV.EOFTrueNS > *s.DecisionNS ||
+		s.MPV.EndFileEvents != 0 || s.MPV.Closed || s.HLS.Drained ||
+		!s.MPVAfterShutdown.Closed || *s.MPVAfterShutdown.ClosedNS < *s.DecisionNS ||
+		!s.HLSAfterShutdown.Drained || *s.HLSAfterShutdown.StopObservedNS < *s.DecisionNS {
+		t.Fatalf("decision and teardown evidence were conflated: %+v", s)
+	}
 }

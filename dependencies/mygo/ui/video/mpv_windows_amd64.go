@@ -42,12 +42,22 @@ func OpenD3D11MPVURL(url, dll string, hardware bool) (*ui.VideoPlayer, func() D3
 
 // OpenD3D11MPVURLObserved additionally makes an opt-in terminal snapshot available.
 func OpenD3D11MPVURLObserved(url, dll string, hardware, capture bool) (*ui.VideoPlayer, func() D3D11MPVStats, func() MPVTerminal, error) {
-	e, err := newMPVEngine(url, dll, hardware, capture)
+	var origin time.Time
+	if capture {
+		origin = time.Now()
+	}
+	return OpenD3D11MPVURLObservedAt(url, dll, hardware, origin)
+}
+
+// OpenD3D11MPVURLObservedAt uses the relay's monotonic origin for event times.
+// A zero origin disables observation.
+func OpenD3D11MPVURLObservedAt(url, dll string, hardware bool, origin time.Time) (*ui.VideoPlayer, func() D3D11MPVStats, func() MPVTerminal, error) {
+	e, err := newMPVEngine(url, dll, hardware, origin)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	var snapshot func() MPVTerminal
-	if capture {
+	if !origin.IsZero() {
 		snapshot = e.terminalSnapshot
 	}
 	return ui.NewEngineVideoPlayer(e), e.diagnostics, snapshot, nil
@@ -82,6 +92,7 @@ type mpvEngine struct {
 	err                             error
 	stats                           D3D11MPVStats
 	terminal                        *MPVTerminal
+	terminalOrigin                  time.Time
 	latest, shown                   int
 	shownSerial                     uint64
 }
@@ -110,7 +121,7 @@ var (
 	})
 )
 
-func newMPVEngine(url, dll string, hardware, capture bool) (*mpvEngine, error) {
+func newMPVEngine(url, dll string, hardware bool, origin time.Time) (*mpvEngine, error) {
 	a, err := loadMPV(dll)
 	if err != nil {
 		return nil, err
@@ -119,8 +130,8 @@ func newMPVEngine(url, dll string, hardware, capture bool) (*mpvEngine, error) {
 		clientWake: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{}),
 		renderWake: make(chan struct{}, 1), stopRender: make(chan struct{})}
 	e.stats.HardwareRequested = hardware
-	if capture {
-		e.terminal = &MPVTerminal{}
+	if !origin.IsZero() {
+		e.terminal, e.terminalOrigin = &MPVTerminal{}, origin
 	}
 	ready := false
 	defer func() {
@@ -396,6 +407,7 @@ func (e *mpvEngine) terminalSnapshot() MPVTerminal {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s := *e.terminal
+	s.SnapshotNS = time.Since(e.terminalOrigin).Nanoseconds()
 	s.EOF, s.DurationMS = e.eof, e.duration.Milliseconds()
 	s.PositionKnown, s.PositionMS = e.positionKnown, e.stats.Position.Milliseconds()
 	s.Seeking, s.SeekPending, s.Closed, s.EngineError = e.seeking, e.seekPending, e.closed, e.err != nil
@@ -443,6 +455,9 @@ func (e *mpvEngine) Close() error {
 		return nil
 	}
 	e.closed, e.wake = true, nil
+	if e.terminal != nil {
+		e.terminal.ClosedNS = new(time.Since(e.terminalOrigin).Nanoseconds())
+	}
 	e.mu.Unlock()
 	e.Pause()
 	e.handle = 0
@@ -512,6 +527,7 @@ func (e *mpvEngine) handleEvent(ev *mpvEvent) bool {
 	case mpvEventEndFile:
 		end := (*mpvEndFile)(ev.data)
 		if e.terminal != nil {
+			e.terminal.EndFileNS = new(time.Since(e.terminalOrigin).Nanoseconds())
 			if end == nil {
 				e.terminal.endFile(false, 0, 0)
 			} else {

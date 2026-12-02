@@ -2,22 +2,34 @@ package main
 
 import (
 	"math"
-	"path"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 type hlsPlaylistExtent struct {
-	Track      string `json:"track"`
-	Segments   int    `json:"segments"`
-	Sequence   uint64 `json:"media_sequence"`
-	EndList    bool   `json:"endlist"`
-	DurationOK bool   `json:"duration_valid"`
-	DurationMS int64  `json:"extinf_total_ms"`
+	Track                string `json:"track"`
+	Segments             int    `json:"segments"`
+	Sequence             uint64 `json:"media_sequence"`
+	EndList              bool   `json:"endlist"`
+	DurationOK           bool   `json:"duration_valid"`
+	DurationMS           int64  `json:"extinf_total_ms"`
+	ByteRanges           int    `json:"byterange_tags,omitempty"`
+	Discontinuities      int    `json:"discontinuities,omitempty"`
+	FirstDiscontinuityMS int64  `json:"first_discontinuity_declared_ms,omitempty"`
 }
 
 type hlsTerminalSnapshot struct {
+	SnapshotNS         int64               `json:"snapshot_ns"`
+	Requests           uint64              `json:"request_count"`
+	Active             []hlsRequestTrace   `json:"active_request_starts,omitempty"`
+	Recent             []hlsRequestTrace   `json:"recent_completed_requests,omitempty"`
+	Anomalies          []hlsRequestTrace   `json:"anomalous_requests,omitempty"`
+	ActiveOverflow     bool                `json:"active_request_overflow"`
+	AnomalyOverflow    bool                `json:"anomaly_overflow"`
+	Drained            bool                `json:"traced_requests_drained"`
+	StopObservedNS     *int64              `json:"relay_stop_observed_ns,omitempty"`
 	Playlists          []hlsPlaylistExtent `json:"distinct_media_playlists"`
 	PlaylistOverflow   bool                `json:"media_playlist_overflow"`
 	InFlight           int                 `json:"requests_in_flight"`
@@ -30,8 +42,12 @@ type hlsTerminalSnapshot struct {
 }
 
 type hlsTerminalEvidence struct {
-	mu   sync.Mutex
-	data hlsTerminalSnapshot
+	mu      sync.Mutex
+	data    hlsTerminalSnapshot
+	origin  time.Time
+	active  []hlsRequestTrace
+	stopped bool
+	drained chan struct{}
 }
 
 func (e *hlsTerminalEvidence) update(fn func(*hlsTerminalSnapshot)) {
@@ -49,6 +65,14 @@ func (e *hlsTerminalEvidence) snapshot() *hlsTerminalSnapshot {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s := e.data
+	if !e.origin.IsZero() {
+		s.SnapshotNS = e.stamp()
+	}
+	s.Active = append([]hlsRequestTrace(nil), e.active...)
+	s.Recent = append([]hlsRequestTrace(nil), s.Recent...)
+	s.Anomalies = append([]hlsRequestTrace(nil), s.Anomalies...)
+	sortHLSRequests(s.Recent)
+	sortHLSRequests(s.Anomalies)
 	s.Playlists = append([]hlsPlaylistExtent{}, s.Playlists...)
 	return &s
 }
@@ -95,17 +119,18 @@ func summarizeHLSMedia(body string) hlsPlaylistExtent {
 			pending = true
 		case line == "#EXT-X-ENDLIST":
 			s.EndList = true
+		case strings.HasPrefix(line, "#EXT-X-BYTERANGE:"):
+			s.ByteRanges++
+		case line == "#EXT-X-DISCONTINUITY":
+			if s.Discontinuities == 0 && s.DurationOK && !pending && total >= 0 && total < 1e9 {
+				s.FirstDiscontinuityMS = int64(math.Round(total * 1000))
+			}
+			s.Discontinuities++
 		case line != "" && !strings.HasPrefix(line, "#"):
 			s.Segments++
 			s.DurationOK, pending = s.DurationOK && pending, false
 			ref, _, _ := strings.Cut(line, "?")
-			kind := "unknown-or-muxed"
-			switch strings.ToLower(path.Ext(ref)) {
-			case ".cmfv":
-				kind = "video"
-			case ".cmfa", ".aac":
-				kind = "audio"
-			}
+			kind := hlsTrackClass(ref)
 			if s.Segments == 1 {
 				s.Track = kind
 			} else if s.Track != kind {
