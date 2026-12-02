@@ -242,6 +242,7 @@ func notifyEvent(this, event, param1, param2 uintptr) uintptr {
 
 // mfEngine plays a video with an IMFMediaEngine.
 type mfEngine struct {
+	output                mfOutputTrace
 	id                    uint64
 	engine, ex            uintptr // IMFMediaEngine, IMFMediaEngineEx
 	notify                uintptr // the IMFMediaEngineNotify, CoTaskMemAlloc'd
@@ -490,6 +491,7 @@ func (e *mfEngine) Frame(now time.Time) (media.Picture, bool, bool) {
 	changed := false
 	var pts int64
 	tick := call(e.engine, engineOnVideoStreamTick, uintptr(unsafe.Pointer(&pts)))
+	e.outputVideoTick(tick, pts, false)
 	fresh := tick == 0 // S_OK: a new picture
 	var step uintptr
 	var stepStamp measure58Stamp
@@ -557,6 +559,7 @@ func (e *mfEngine) captureFrame() bool {
 	var w, h uint32
 	call(e.engine, engineGetNativeVideoSize, uintptr(unsafe.Pointer(&w)), uintptr(unsafe.Pointer(&h)))
 	if w == 0 || h == 0 {
+		e.outputTransfer(0, "native-size-unavailable", 0, 0, 0)
 		return false
 	}
 	i := (e.shown + 1) % ringSize
@@ -623,17 +626,21 @@ func (e *mfEngine) transfer(i, w, h int) bool {
 	if f.tex == 0 || f.w != w || f.h != h {
 		f.release()
 		if !f.allocate(e.dev, w, h) {
+			e.outputTransfer(0, "texture-allocation-failed", 0, 0, 0)
 			return false
 		}
 	}
 	const acquireTimeout = 100 // ms: the renderer reads the texture meanwhile
-	if hr := call(f.mutex, keyedAcquireSync, 0, acquireTimeout); failed(hr) || hr == 0x102 {
+	acquire := call(f.mutex, keyedAcquireSync, 0, acquireTimeout)
+	if failed(acquire) || acquire == 0x102 {
+		e.outputTransfer(f.surface.NativeID, "texture-acquire-failed", acquire, 0, 0)
 		return false
 	}
 	rect := [4]int32{0, 0, int32(w), int32(h)}
 	border := uint32(0xff000000) // opaque black, MFARGB
 	hr := call(e.engine, engineTransferVideoFrame, f.tex, 0, uintptr(unsafe.Pointer(&rect)), uintptr(unsafe.Pointer(&border)))
-	call(f.mutex, keyedReleaseSync, 0)
+	release := call(f.mutex, keyedReleaseSync, 0)
+	e.outputTransferResult(f.surface.NativeID, acquire, hr, release)
 	return !failed(hr)
 }
 
@@ -787,6 +794,7 @@ func (e *mfEngine) Close() error {
 	if e.engine != 0 {
 		call(e.engine, engineShutdown)
 	}
+	e.closeOutput()
 	e.release()
 	return nil
 }

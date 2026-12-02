@@ -35,10 +35,11 @@ func prepareFixtureOutput(root *os.Root, args []string) ([]string, error) {
 		return nil, errors.New("fixed synthetic HLS receipt unreadable")
 	}
 	var receipt struct {
-		Schema   string `json:"schema"`
-		Size     [2]int `json:"native_size"`
-		FPS      int    `json:"frame_rate"`
-		Duration int    `json:"duration_seconds"`
+		Schema   string          `json:"schema"`
+		Size     [2]int          `json:"native_size"`
+		FPS      int             `json:"frame_rate"`
+		Duration int             `json:"duration_seconds"`
+		Hold     json.RawMessage `json:"video_hold"`
 	}
 	if json.Unmarshal(payload, &receipt) != nil || receipt.Schema != "mygo-fixed-high-fixture-v1" ||
 		receipt.Size != [2]int{compareoutput.Width, compareoutput.Height} || receipt.FPS != 60 || receipt.Duration != 30 {
@@ -56,7 +57,7 @@ func prepareFixtureOutput(root *os.Root, args []string) ([]string, error) {
 	if useNativeMPV() {
 		backend = "libmpv-d3d11"
 	}
-	if err := compareoutput.Start(backend, fmt.Sprintf("%x", sha256.Sum256(payload)), exeSHA); err != nil {
+	if err := compareoutput.Start(backend, fmt.Sprintf("%x", sha256.Sum256(payload)), exeSHA, len(receipt.Hold) == 0); err != nil {
 		out.Close()
 		return nil, err
 	}

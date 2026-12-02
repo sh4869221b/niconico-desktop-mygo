@@ -99,7 +99,9 @@ func (e *mfEngine) startFrame() (media.Picture, bool, bool) {
 		}
 	}
 	var pts int64
-	fresh := call(e.engine, engineOnVideoStreamTick, uintptr(unsafe.Pointer(&pts))) == 0
+	tick := call(e.engine, engineOnVideoStreamTick, uintptr(unsafe.Pointer(&pts)))
+	e.outputVideoTick(tick, pts, true)
+	fresh := tick == 0
 	seeking := call(e.engine, engineIsSeeking) != 0
 	if s.phase == startPreroll {
 		if !fresh || seeking {

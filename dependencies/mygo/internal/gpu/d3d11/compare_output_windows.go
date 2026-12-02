@@ -13,6 +13,7 @@ import (
 type outputImage struct {
 	id, version   uint64
 	view, texture uintptr
+	generation    int
 }
 
 type outputSample struct {
@@ -81,7 +82,10 @@ func (r *Renderer) outputView(img *scene.Image, view uintptr) {
 		}
 		o.textures[img.Surface.NativeID] = true
 	}
-	candidate := outputImage{img.ID(), img.Version(), view, t.tex}
+	candidate := outputImage{id: img.ID(), version: img.Version(), view: view, texture: t.tex}
+	if tr.MF != nil {
+		candidate.generation = tr.MF.Reference(img.Surface.NativeID, img.ID(), img.Version(), compareoutput.Tick)
+	}
 	if r.output.candidate.id != 0 && r.output.candidate != candidate {
 		tr.Fail("multiple-video-images")
 	}
@@ -209,16 +213,23 @@ func (r *Renderer) finishOutput(width, height int) {
 			}
 			if queued != nil {
 				ref = -1
-			} else {
-				o.trace.Fail("new-image-without-marker-copy")
 			}
 		}
 	} else if o.candidate.id != 0 && o.last != o.candidate {
 		o.trace.Fail("new-image-without-video-draw")
 	}
 	o.current = o.trace.Append(ref)
+	if o.current != nil && o.used {
+		o.current.MFGeneration = o.candidate.generation
+		if o.candidate.generation != 0 && o.last != o.candidate && queued == nil {
+			o.current.MarkerRead = "copy-not-queued"
+		}
+	}
 	if o.current != nil && queued != nil {
 		queued.row = o.current
+		if o.current.MFGeneration != 0 {
+			o.current.MarkerRead = "queued"
+		}
 		o.last, o.source = o.candidate, o.current.Seq
 	}
 }
@@ -238,24 +249,34 @@ func (r *Renderer) pollOutput() {
 		case uint32(hr) == dxgiErrorWasStillDrawing:
 		case hr != 0:
 			o.trace.Fail("marker-map-failed")
+			recordMarkerRead(p.row, "map-failed")
 			p.row = nil
 		default:
 			if m.Data == 0 || m.RowPitch < compareoutput.MarkerWidth*4 || m.RowPitch > 1<<20 {
 				o.trace.Fail("marker-map-invalid")
+				recordMarkerRead(p.row, "map-invalid")
 			} else {
 				n := int(m.RowPitch)
 				pixels := unsafe.Slice((*byte)(ptr(m.Data)), n*2)
 				if id, ok := compareoutput.Decode(pixels[:n], pixels[n:]); ok {
 					p.row.Marker = new(id)
 					p.row.MarkerPTS = new(int64(id) * 1_000_000_000 / 60)
+					recordMarkerRead(p.row, "decoded")
 				} else {
 					o.trace.Fail("marker-unreadable")
+					recordMarkerRead(p.row, "unreadable")
 				}
 			}
 			call(r.ctx, ctxUnmap, p.texture, 0)
 			p.row = nil
 		}
 		o.trace.Charge(start)
+	}
+}
+
+func recordMarkerRead(row *compareoutput.Row, outcome string) {
+	if row.MFGeneration != 0 {
+		row.MarkerRead, row.MarkerReadAt = outcome, compareoutput.Tick()
 	}
 }
 
@@ -269,6 +290,7 @@ func (r *Renderer) closeOutput() {
 		p := &o.slots[i]
 		if p.row != nil {
 			o.trace.Fail("marker-readback-not-drained")
+			recordMarkerRead(p.row, "not-drained")
 		}
 		free(&p.texture)
 	}

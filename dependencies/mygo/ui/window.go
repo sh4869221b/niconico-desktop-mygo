@@ -572,6 +572,7 @@ func (h *windowHost) present(s *scene.Scene) {
 		return
 	}
 	h.path = "drawn in memory"
+	outputRendererFallback()
 	damage := h.soft.Render(s)
 	m := &h.soft.Image
 	if d, ok := h.conn.Surface.(platform.DamageSurface); ok {

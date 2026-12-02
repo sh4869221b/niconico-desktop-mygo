@@ -13,15 +13,18 @@ import (
 const limit = 8192
 
 type Row struct {
-	Seq       int    `json:"seq"`
-	Ref       int    `json:"video_ref"`
-	Marker    *int   `json:"marker,omitempty"`
-	MarkerPTS *int64 `json:"marker_source_pts_ns,omitempty"`
-	Draw      int64  `json:"draw_qpc"`
-	Enter     int64  `json:"present_enter_qpc"`
-	Return    int64  `json:"present_return_qpc"`
-	HRESULT   uint32 `json:"hresult"`
-	Attempts  int    `json:"attempts"`
+	Seq          int    `json:"seq"`
+	Ref          int    `json:"video_ref"`
+	Marker       *int   `json:"marker,omitempty"`
+	MarkerPTS    *int64 `json:"marker_source_pts_ns,omitempty"`
+	Draw         int64  `json:"draw_qpc"`
+	Enter        int64  `json:"present_enter_qpc"`
+	Return       int64  `json:"present_return_qpc"`
+	HRESULT      uint32 `json:"hresult"`
+	Attempts     int    `json:"attempts"`
+	MFGeneration int    `json:"mf_generation,omitempty"`
+	MarkerRead   string `json:"marker_read,omitempty"`
+	MarkerReadAt int64  `json:"marker_read_qpc,omitempty"`
 }
 
 type Trace struct {
@@ -46,6 +49,7 @@ type Trace struct {
 	Closed           bool                        `json:"renderer_closed"`
 	Reason           string                      `json:"failure,omitempty"`
 	Rows             []Row                       `json:"rows"`
+	MF               *MFStages                   `json:"mf_stages,omitempty"`
 }
 
 var active *Trace
@@ -62,7 +66,7 @@ func query(p *syscall.LazyProc) int64 {
 	return value
 }
 
-func Start(backend, mediaSHA, exeSHA string) error {
+func Start(backend, mediaSHA, exeSHA string, mfStages bool) error {
 	if active != nil {
 		return errors.New("output trace already active")
 	}
@@ -81,6 +85,9 @@ func Start(backend, mediaSHA, exeSHA string) error {
 	slices.Sort(pairs[:])
 	active = &Trace{Schema: "mygo-app-output-qpc-v2", Backend: backend, MediaSHA: mediaSHA, ExeSHA: exeSHA,
 		Hz: hz, PairTicks: pairs[len(pairs)/2], Rows: make([]Row, 0, limit)}
+	if mfStages && backend == "mf" {
+		active.MF = newMFStages()
+	}
 	return nil
 }
 
@@ -99,6 +106,16 @@ func Finish() *Trace {
 func (t *Trace) Fail(reason string) {
 	if t.Reason == "" {
 		t.Reason = reason
+	}
+	if t.MF != nil {
+		switch reason {
+		case "marker-map-failed", "marker-map-invalid", "marker-unreadable", "marker-readback-not-drained",
+			"marker-staging-full", "marker-staging-create-failed", "marker-outside-dirty-scissors":
+			// The submission can still be matched to a generation. Only
+			// the observation of that generation's pixels is incomplete.
+		default:
+			t.MF.fail(reason)
+		}
 	}
 }
 
