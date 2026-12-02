@@ -51,6 +51,7 @@ type Trace struct {
 	Reason           string                      `json:"failure,omitempty"`
 	Rows             []Row                       `json:"rows"`
 	MF               *MFStages                   `json:"mf_stages,omitempty"`
+	MFStartup        *MFStartup                  `json:"mf_startup,omitempty"`
 }
 
 var active *Trace
@@ -103,6 +104,9 @@ func Finish() *Trace {
 	active = nil
 	if t != nil {
 		t.EndHz = query(qpf)
+		if t.MFStartup != nil {
+			t.MFStartup.Finish("closed-without-startup-outcome", Tick)
+		}
 	}
 	return t
 }

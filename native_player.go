@@ -158,8 +158,10 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 }
 
 func (b *browser) openNativeVideo(p *playerWindow, n *nativePlayer, local, title string, restore *nativeQualityState) {
+	fixtureOutputStartup(b.nativeFixture != "", "")
 	s, diagnostic, err := openNativeVideo(local)
 	if err != nil {
+		fixtureOutputStartup(b.nativeFixture != "", "open-failed")
 		message := n.backendLabel + "で配信を開けませんでした。"
 		if n.backendLabel == "libmpv" {
 			message += " " + err.Error()
@@ -360,11 +362,14 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 				if n.backendLabel == "libmpv" {
 					message += " " + decodeErr.Error()
 				}
+				fixtureOutputStartup(b.nativeFixture != "", "decoder-error")
 				n.failStream(nativeDecoderFailure(message, decodeErr))
 			case (s.Preparing() || !s.Ready()) && n.startExpired(c):
 				if s.Ready() {
+					fixtureOutputStartup(b.nativeFixture != "", "presentation-deadline")
 					n.failStream("最初の映像を取得しましたが、表示が完了しませんでした。")
 				} else {
+					fixtureOutputStartup(b.nativeFixture != "", "frame-deadline")
 					n.failStream("制限時間内に最初の映像を取得できませんでした。")
 				}
 			}

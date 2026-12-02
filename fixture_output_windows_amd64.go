@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 
@@ -19,8 +20,9 @@ func prepareFixtureOutput(root *os.Root, args []string) ([]string, error) {
 	if len(args) == 0 || args[0] != "--diagnostic-output" {
 		return args, nil
 	}
-	if !fixtureDanmakuDiagnostic || len(args) != 4 || !filepath.IsAbs(args[1]) || args[2] != "--diagnostic-danmaku-on" {
-		return nil, errors.New("usage: --libmpv-fixture <synthetic HLS directory> --diagnostic-output <new absolute JSON path> --diagnostic-danmaku-on <new absolute JSON path>")
+	startup := len(args) == 5 && args[4] == "--diagnostic-mf-startup"
+	if !fixtureDanmakuDiagnostic || (len(args) != 4 && !startup) || !filepath.IsAbs(args[1]) || args[2] != "--diagnostic-danmaku-on" {
+		return nil, errors.New("usage: --libmpv-fixture <synthetic HLS directory> --diagnostic-output <new absolute JSON path> --diagnostic-danmaku-on <new absolute JSON path> [--diagnostic-mf-startup]")
 	}
 	if os.Getenv("MYGO_UNCAPPED") != "" {
 		return nil, errors.New("output fixture requires normal paced presents")
@@ -50,17 +52,23 @@ func prepareFixtureOutput(root *os.Root, args []string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	out, err := os.OpenFile(args[1], os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return nil, errors.New("could not create the new output receipt")
-	}
 	backend := "mf"
 	if useNativeMPV() {
 		backend = "libmpv-d3d11"
 	}
+	if startup && (backend != "mf" || receipt.FPS != 30) {
+		return nil, errors.New("startup diagnostics require the fixed MF 30 fps fixture")
+	}
+	out, err := os.OpenFile(args[1], os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return nil, errors.New("could not create the new output receipt")
+	}
 	if err := compareoutput.Start(backend, fmt.Sprintf("%x", sha256.Sum256(payload)), exeSHA, receipt.FPS, len(receipt.Hold) == 0); err != nil {
 		out.Close()
 		return nil, err
+	}
+	if startup {
+		compareoutput.Active().MFStartup = compareoutput.NewMFStartup()
 	}
 	mygo.App.OnQuit(func() {
 		result := compareoutput.Finish()
@@ -72,12 +80,36 @@ func prepareFixtureOutput(root *os.Root, args []string) ([]string, error) {
 			fmt.Fprintln(os.Stderr, "could not write the output receipt")
 		}
 	})
-	return args[2:], nil
+	return args[2:4], nil
 }
 
 func fixtureOutputHideBackendDetails(fixture bool) bool {
 	trace := compareoutput.Active()
 	return fixture && trace != nil && trace.FPS == 30
+}
+
+func fixtureOutputStartup(fixture bool, outcome string) {
+	if trace := compareoutput.Active(); fixture && trace != nil && trace.MFStartup != nil {
+		if outcome == "" {
+			trace.MFStartup.Open(compareoutput.Tick())
+		} else {
+			trace.MFStartup.Finish(outcome, compareoutput.Tick)
+		}
+	}
+}
+
+func fixtureOutputHTTP(next http.Handler) http.Handler {
+	trace := compareoutput.Active()
+	if trace == nil || trace.MFStartup == nil {
+		return next
+	}
+	startup := trace.MFStartup
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			startup.Request(compareoutput.StartupRequestClass(r.URL.Path), compareoutput.Tick)
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func fixtureExeSHA() (string, error) {

@@ -2,7 +2,12 @@
 
 package main
 
-import "os"
+import (
+	"net/http"
+	"os"
+)
 
 func prepareFixtureOutput(_ *os.Root, args []string) ([]string, error) { return args, nil }
 func fixtureOutputHideBackendDetails(bool) bool                        { return false }
+func fixtureOutputStartup(bool, string)                                {}
+func fixtureOutputHTTP(next http.Handler) http.Handler                 { return next }

@@ -34,13 +34,14 @@ func (e *mfEngine) PrepareStart(at time.Duration) {
 	e.start = &mfStart{target: at}
 	e.SetMuted(e.userMuted)
 	const preloadAutomatic = 4 // MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC
-	call(e.engine, engineSetPreload, preloadAutomatic)
+	e.outputStartup("preload", call(e.engine, engineSetPreload, preloadAutomatic))
 }
 
 func (e *mfEngine) PresentStart() {
 	if e.start == nil || e.start.phase != startReady {
 		return
 	}
+	e.outputStartEnd("ui-start-presented")
 	e.start = nil
 	e.SetMuted(e.userMuted)
 }
@@ -58,7 +59,9 @@ func (e *mfEngine) seekStart(s *mfStart) bool {
 	s.seekBefore, e.landed = e.seekEvents, false
 	e.mu.Unlock()
 	s.phase = startSeeking
-	return !failed(callSetDouble(e.engine, engineSetCurrentTime, s.target.Seconds()))
+	hr := callSetDouble(e.engine, engineSetCurrentTime, s.target.Seconds())
+	e.outputStartup("seek", hr)
+	return !failed(hr)
 }
 
 func (e *mfEngine) playPreroll(s *mfStart) bool {
@@ -67,7 +70,9 @@ func (e *mfEngine) playPreroll(s *mfStart) bool {
 		return false
 	}
 	s.prerolled, s.phase = true, startPreroll
-	return !failed(call(e.engine, enginePlay))
+	hr := call(e.engine, enginePlay)
+	e.outputStartup("play-preroll", hr)
+	return !failed(hr)
 }
 
 func (e *mfEngine) startFrame() (media.Picture, bool, bool) {
@@ -77,6 +82,8 @@ func (e *mfEngine) startFrame() (media.Picture, bool, bool) {
 	}
 	const haveMetadata, haveCurrentData = 1, 2
 	ready := call(e.engine, engineGetReadyState)
+	e.outputStartup("phase", uintptr(s.phase))
+	e.outputStartup("ready-state", ready)
 	if state, _ := e.State(); state == media.Failed {
 		return media.Picture{}, false, false
 	}
@@ -102,12 +109,16 @@ func (e *mfEngine) startFrame() (media.Picture, bool, bool) {
 	tick := call(e.engine, engineOnVideoStreamTick, uintptr(unsafe.Pointer(&pts)))
 	e.outputVideoTick(tick, pts, true)
 	fresh := tick == 0
-	seeking := call(e.engine, engineIsSeeking) != 0
+	seekState := call(e.engine, engineIsSeeking)
+	e.outputStartup("tick-seeking", seekState)
+	seeking := seekState != 0
 	if s.phase == startPreroll {
 		if !fresh || seeking {
 			return media.Picture{}, false, false
 		}
-		if failed(call(e.engine, enginePause)) {
+		hr := call(e.engine, enginePause)
+		e.outputStartup("pause-preroll", hr)
+		if failed(hr) {
 			return e.startError("Media Foundation could not stop preroll")
 		}
 		// Avoid seeking to the same position if preroll produced the target
@@ -130,6 +141,9 @@ func (e *mfEngine) startFrame() (media.Picture, bool, bool) {
 		e.mu.Lock()
 		seeked := e.seekEvents != s.seekBefore
 		e.mu.Unlock()
+		if seeked {
+			e.outputStartup("seek-notification-observed", 0)
+		}
 		if seeked && !seeking {
 			s.phase = startPaused
 		} else if s.prerolled {
@@ -144,7 +158,7 @@ func (e *mfEngine) startFrame() (media.Picture, bool, bool) {
 		// Some engines need a paused frame-step after a seek. Its result
 		// still has to match both the requested clock and the frame time.
 		s.stepped = true
-		call(e.ex, engineExFrameStep, 1)
+		e.outputStartup("frame-step", call(e.ex, engineExFrameStep, 1))
 	} else if fresh && s.stepped && !s.reseeked {
 		// FrameStep can advance the clock. With the decoder now warm, seek
 		// again and require a new picture from the initial position.
@@ -157,10 +171,20 @@ func (e *mfEngine) startFrame() (media.Picture, bool, bool) {
 }
 
 func (e *mfEngine) captureStart(s *mfStart, pts int64) bool {
-	if call(e.engine, engineIsSeeking) != 0 || call(e.engine, engineIsPaused) == 0 ||
-		!s.acceptPicture(callGetDouble(e.engine, engineGetCurrentTime), pts, e.captureFrame) {
+	if call(e.engine, engineIsSeeking) != 0 {
+		e.outputStartup("capture-still-seeking", 0)
 		return false
 	}
+	if call(e.engine, engineIsPaused) == 0 {
+		e.outputStartup("capture-not-paused", 0)
+		return false
+	}
+	clock := callGetDouble(e.engine, engineGetCurrentTime)
+	e.outputStartGate(s.target.Seconds(), clock, pts)
+	if !s.acceptPicture(clock, pts, e.captureFrame) {
+		return false
+	}
+	e.outputStartup("startup-frame-accepted", 0)
 	e.mu.Lock()
 	e.landed = false
 	e.mu.Unlock()

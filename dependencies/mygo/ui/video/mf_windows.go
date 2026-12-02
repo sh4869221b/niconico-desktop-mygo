@@ -357,6 +357,7 @@ func newEngine(s source) (media.Engine, error) {
 		}
 		url := bstr(src)
 		hr := call(e.engine, engineSetSource, url)
+		e.outputStartup("set-source", hr)
 		procSysFreeString.Call(url)
 		if failed(hr) {
 			return nil, fmt.Errorf("video: cannot open %s: %#x", s.url, uint32(hr))

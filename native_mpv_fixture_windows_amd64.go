@@ -48,7 +48,7 @@ func startNativeExperiment(args []string) bool {
 	if err != nil {
 		fixtureExit(err)
 	}
-	server := &http.Server{Handler: http.FileServerFS(root.FS()), ReadHeaderTimeout: 3 * time.Second}
+	server := &http.Server{Handler: fixtureOutputHTTP(http.FileServerFS(root.FS())), ReadHeaderTimeout: 3 * time.Second}
 	go server.Serve(listener)
 	mygo.App.SetName("Niconico Desktop MyGo Libmpv Fixture")
 	mygo.App.OnQuit(func() {

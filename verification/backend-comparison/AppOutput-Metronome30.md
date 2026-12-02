@@ -59,6 +59,8 @@ python (Join-Path $kit 'analyze_output.py') --fps 30 --fixture $fixture --trace 
 
 **両方式で通常対照が `control: matched` の場合だけ**、新しい対照用出力ディレクトリと新しいプロファイルで `$fixture = $hold`、`$fixtureHash = $controls.hold_receipt` を使い、同じ MF → libmpv の一対へ進む。そこで保持が検出できれば、30 fpsの短い比較で同じ証拠を取れることを確認できる。60 fpsの原因を調べる作業は次の節の独立した分析で扱う。
 
+保持対照で MF の初回映像期限に達した場合、[固定30 fpsのMF初回映像診断](AppOutput-MF-Startup.md)で初回処理と保持検出を切り分ける。
+
 ## 60 fpsの MF 未返却を調べる
 
 既存の MF 台帳・元の無注入 HLS・その参照表が残っている端末で、再生せず次を実行する。参照表の作り方は [MF の境界ごとの診断](AppOutput-MF-Stages.md) にある。
