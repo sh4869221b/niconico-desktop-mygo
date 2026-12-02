@@ -11,7 +11,10 @@ P=Policy(.4,.7,.25,.12,.25,.005)
 def packet(ready=False,stamp=1):return dict(Version=4,Armed=True,ArmValid=True,ArmGeneration=1,PlaybackStartedAt=stamp,Ready=ready)
 class SourceContract(unittest.TestCase):
  def test_parsers_and_long_launcher_unchanged(self):
-  for n,h in PARSER_SHA256.items():self.assertEqual(hashlib.sha256((RUNTIME/n).read_bytes()).hexdigest(),h,n)
+  for name, expected in PARSER_SHA256.items():
+   # Git may check out CRLF on Windows. Compare the canonical LF source.
+   source = (RUNTIME / name).read_bytes().replace(b"\r\n", b"\n")
+   self.assertEqual(hashlib.sha256(source).hexdigest(), expected, name)
  def test_acceptance_ast_unchanged(self):
   t=ast.parse((RUNTIME/'preflight.py').read_text())
   for n,h in PREFLIGHT_AST_SHA256.items():
