@@ -4,6 +4,7 @@ package video
 
 import (
 	"math"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/internal/scene"
@@ -16,6 +17,18 @@ type mfFrameExperiment struct {
 	protected   *scene.Surface
 	seek        *mfFrameSeek
 	trace       func(frameTransfer)
+	startup     func(uint64, string, uint32)
+	firstFrame  atomic.Bool
+}
+
+func (x *mfFrameExperiment) noteStartup(id uint64, stage string, value uint32) {
+	if x != nil && x.startup != nil && !x.firstFrame.Load() {
+		x.startup(id, stage, value)
+	}
+}
+
+func (e *mfEngine) traceStartup(stage string, value uint32) {
+	e.experiment.noteStartup(e.id, stage, value)
 }
 
 type frameTransfer struct {

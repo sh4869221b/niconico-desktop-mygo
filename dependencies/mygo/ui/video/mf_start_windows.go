@@ -4,37 +4,18 @@ package video
 
 import (
 	"errors"
-	"math"
 	"time"
 	"unsafe"
 
 	"github.com/egoist/mygo/internal/media"
 )
 
-type mfStartPhase uint8
-
-const (
-	startLoad mfStartPhase = iota
-	startPaused
-	startSeeking
-	startPreroll
-	startReady
-)
-
-type mfStart struct {
-	target     time.Duration
-	phase      mfStartPhase
-	seekBefore uint64
-	prerolled  bool
-	stepped    bool
-	reseeked   bool
-}
-
 func (e *mfEngine) PrepareStart(at time.Duration) {
 	e.start = &mfStart{target: at}
 	e.SetMuted(e.userMuted)
 	const preloadAutomatic = 4 // MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC
-	call(e.engine, engineSetPreload, preloadAutomatic)
+	hr := call(e.engine, engineSetPreload, preloadAutomatic)
+	e.traceStartup("preload", uint32(hr))
 }
 
 func (e *mfEngine) PresentStart() {
@@ -58,7 +39,9 @@ func (e *mfEngine) seekStart(s *mfStart) bool {
 	s.seekBefore, e.landed = e.seekEvents, false
 	e.mu.Unlock()
 	s.phase = startSeeking
-	return !failed(callSetDouble(e.engine, engineSetCurrentTime, s.target.Seconds()))
+	hr := callSetDouble(e.engine, engineSetCurrentTime, s.target.Seconds())
+	e.traceStartup("restore_seek", uint32(hr))
+	return !failed(hr)
 }
 
 func (e *mfEngine) playPreroll(s *mfStart) bool {
@@ -67,7 +50,9 @@ func (e *mfEngine) playPreroll(s *mfStart) bool {
 		return false
 	}
 	s.prerolled, s.phase = true, startPreroll
-	return !failed(call(e.engine, enginePlay))
+	hr := call(e.engine, enginePlay)
+	e.traceStartup("preroll_play", uint32(hr))
+	return !failed(hr)
 }
 
 func (e *mfEngine) startFrame() (media.Picture, bool, bool) {
@@ -76,7 +61,9 @@ func (e *mfEngine) startFrame() (media.Picture, bool, bool) {
 		return e.picture(false)
 	}
 	const haveMetadata, haveCurrentData = 1, 2
+	e.traceStartup("poll_phase", uint32(s.phase))
 	ready := call(e.engine, engineGetReadyState)
+	e.traceStartup("ready_state", uint32(ready))
 	if state, _ := e.State(); state == media.Failed {
 		return media.Picture{}, false, false
 	}
@@ -99,13 +86,17 @@ func (e *mfEngine) startFrame() (media.Picture, bool, bool) {
 		}
 	}
 	var pts int64
-	fresh := call(e.engine, engineOnVideoStreamTick, uintptr(unsafe.Pointer(&pts))) == 0
+	tick := call(e.engine, engineOnVideoStreamTick, uintptr(unsafe.Pointer(&pts)))
+	e.traceStartup("tick", uint32(tick))
+	fresh := tick == 0
 	seeking := call(e.engine, engineIsSeeking) != 0
 	if s.phase == startPreroll {
 		if !fresh || seeking {
 			return media.Picture{}, false, false
 		}
-		if failed(call(e.engine, enginePause)) {
+		hr := call(e.engine, enginePause)
+		e.traceStartup("preroll_pause", uint32(hr))
+		if failed(hr) {
 			return e.startError("Media Foundation could not stop preroll")
 		}
 		// Avoid seeking to the same position if preroll produced the target
@@ -128,9 +119,16 @@ func (e *mfEngine) startFrame() (media.Picture, bool, bool) {
 		e.mu.Lock()
 		seeked := e.seekEvents != s.seekBefore
 		e.mu.Unlock()
-		if seeked && !seeking {
-			s.phase = startPaused
-		} else if s.prerolled {
+		pausedAtTarget := false
+		if e.experiment != nil && e.experiment.independent && s.prerolled && !seeked && !seeking &&
+			call(e.engine, engineIsPaused) != 0 {
+			pausedAtTarget = mfStartClockMatches(s.target, callGetDouble(e.engine, engineGetCurrentTime))
+		}
+		settled := s.settleSeek(seeking, seeked, pausedAtTarget)
+		if settled && !seeked {
+			e.traceStartup("seek_observed", 0)
+		}
+		if !settled && s.prerolled {
 			return media.Picture{}, false, false
 		}
 	}
@@ -142,7 +140,8 @@ func (e *mfEngine) startFrame() (media.Picture, bool, bool) {
 		// Some engines need a paused frame-step after a seek. Its result
 		// still has to match both the requested clock and the frame time.
 		s.stepped = true
-		call(e.ex, engineExFrameStep, 1)
+		hr := call(e.ex, engineExFrameStep, 1)
+		e.traceStartup("frame_step", uint32(hr))
 	} else if fresh && s.stepped && !s.reseeked {
 		// FrameStep can advance the clock. With the decoder now warm, seek
 		// again and require a new picture from the initial position.
@@ -155,28 +154,19 @@ func (e *mfEngine) startFrame() (media.Picture, bool, bool) {
 }
 
 func (e *mfEngine) captureStart(s *mfStart, pts int64) bool {
-	if call(e.engine, engineIsSeeking) != 0 || call(e.engine, engineIsPaused) == 0 ||
-		!s.acceptPicture(callGetDouble(e.engine, engineGetCurrentTime), pts, func() bool { return e.captureFrame(pts) }) {
+	if call(e.engine, engineIsSeeking) != 0 || call(e.engine, engineIsPaused) == 0 {
+		e.traceStartup("capture_waits_for_pause", 0)
+		return false
+	}
+	if !s.acceptPicture(callGetDouble(e.engine, engineGetCurrentTime), pts, func() bool {
+		e.traceStartup("capture_candidate", 0)
+		return e.captureFrame(pts)
+	}) {
+		e.traceStartup("capture_incomplete", 0)
 		return false
 	}
 	e.mu.Lock()
 	e.landed = false
 	e.mu.Unlock()
 	return true
-}
-
-func (s *mfStart) acceptPicture(clock float64, pts int64, transfer func() bool) bool {
-	if !mfStartMatches(s.target, clock, pts) || !transfer() {
-		return false
-	}
-	s.phase = startReady
-	return true
-}
-
-func mfStartMatches(target time.Duration, seconds float64, pts int64) bool {
-	// GetCurrentTime is the paused clock; the decoded frame can begin
-	// before it (the requested time can lie inside that frame).
-	nearClock := math.Abs(seconds-target.Seconds()) <= 0.016
-	offset := float64(pts)/10_000_000 - target.Seconds()
-	return nearClock && pts >= 0 && offset >= -0.25 && offset <= 0.10
 }

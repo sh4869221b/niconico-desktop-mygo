@@ -14,8 +14,8 @@ import (
 	"github.com/egoist/mygo/internal/media"
 )
 
-// FrameServerEvent describes successful or failed GPU transfers and engine
-// shutdown. A trace receiver can be called on either playback thread.
+// FrameServerEvent reports startup probes, GPU transfers and engine shutdown.
+// The trace receiver can run on either playback thread or an MF callback thread.
 type FrameServerEvent struct {
 	EngineID                             uint64
 	At                                   time.Time
@@ -23,6 +23,10 @@ type FrameServerEvent struct {
 	PTS                                  time.Duration
 	Width, Height                        int
 	OK, Closed                           bool
+	// StartupStage identifies a startup probe. StartupValue is its numeric
+	// result or Media Foundation state. These probes are not transfers.
+	StartupStage string
+	StartupValue uint32
 }
 
 var frameServerTrace atomic.Pointer[func(FrameServerEvent)]
@@ -69,6 +73,10 @@ func newEngine(s source) (media.Engine, error) {
 			}
 			(*trace)(event)
 		}
+	}, startup: func(id uint64, stage string, value uint32) {
+		if trace := frameServerTrace.Load(); trace != nil {
+			(*trace)(FrameServerEvent{EngineID: id, At: time.Now(), StartupStage: stage, StartupValue: value})
+		}
 	}}
 	if !x.independent {
 		return newDefaultMFEngine(s, x)
@@ -93,13 +101,18 @@ func newEngine(s source) (media.Engine, error) {
 		default:
 		}
 		x.stop = stop
-		if err := loadMediaFoundation(); err != nil {
-			return nil, err
-		}
-		// This thread owns the engine's COM apartment and all its native calls.
-		if hr, _, _ := procCoInitializeEx.Call(0, 0); failed(hr) { // COINIT_MULTITHREADED
+		// Establish the worker's COM apartment before starting Media Foundation.
+		hr, _, _ := procCoInitializeEx.Call(0, 0) // COINIT_MULTITHREADED
+		x.noteStartup(0, "com", uint32(hr))
+		if failed(hr) {
 			return nil, fmt.Errorf("video: CoInitializeEx: %#x", uint32(hr))
 		}
+		x.noteStartup(0, "mf_begin", 0)
+		if err := loadMediaFoundation(); err != nil {
+			procCoUninitialize.Call()
+			return nil, err
+		}
+		x.noteStartup(0, "mf_ready", 0)
 		e, err := openMFEngine(s, x)
 		if err != nil {
 			procCoUninitialize.Call()

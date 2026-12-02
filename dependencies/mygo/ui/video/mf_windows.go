@@ -373,6 +373,7 @@ func openMFEngine(s source, experiment *mfFrameExperiment) (*mfEngine, error) {
 		}
 		url := bstr(src)
 		hr := call(e.engine, engineSetSource, url)
+		e.traceStartup("set_source", uint32(hr))
 		procSysFreeString.Call(url)
 		if failed(hr) {
 			return nil, fmt.Errorf("video: cannot open %s: %#x", s.url, uint32(hr))
@@ -433,6 +434,7 @@ func (e mfPlaybackError) MediaFoundationCodes() (code, extended uint32) {
 
 // event takes an event of the engine, on a thread of Media Foundation's.
 func (e *mfEngine) event(event uint32, param1 uintptr, param2 uint32) {
+	e.traceStartup("event", event)
 	e.mu.Lock()
 	switch event {
 	case eventError:
@@ -576,8 +578,9 @@ func (e *mfEngine) captureFrame(pts int64) bool {
 		return false
 	}
 	var w, h uint32
-	call(e.engine, engineGetNativeVideoSize, uintptr(unsafe.Pointer(&w)), uintptr(unsafe.Pointer(&h)))
+	hr := call(e.engine, engineGetNativeVideoSize, uintptr(unsafe.Pointer(&w)), uintptr(unsafe.Pointer(&h)))
 	if w == 0 || h == 0 {
+		e.traceStartup("missing_video_size", uint32(hr))
 		return false
 	}
 	i := (e.shown + 1) % ringSize
@@ -588,6 +591,10 @@ func (e *mfEngine) captureFrame(pts int64) bool {
 		return false
 	}
 	e.shown, e.w, e.h = i, int(w), int(h)
+	if x != nil {
+		e.traceStartup("first_transfer", 0)
+		x.firstFrame.Store(true)
+	}
 	e.mu.Lock()
 	if x != nil && x.seek != nil {
 		x.seek = nil
@@ -651,8 +658,10 @@ func (e *mfEngine) transfer(i, w, h int, pts int64) bool {
 	if f.tex == 0 || f.w != w || f.h != h {
 		e.freeFrame(f)
 		if !e.newShared(f, w, h) {
+			e.traceStartup("shared_texture", 0)
 			return false
 		}
+		e.traceStartup("shared_texture", 1)
 	}
 	if x := e.experiment; x != nil {
 		return x.transfer(e, f, w, h, pts)

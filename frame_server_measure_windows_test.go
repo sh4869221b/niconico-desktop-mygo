@@ -54,6 +54,7 @@ type frameServerMark struct {
 type frameServerMetrics struct {
 	mu         sync.Mutex
 	transfers  []video.FrameServerEvent
+	startup    map[uint64]map[string]map[uint32]int
 	viewStarts []time.Time
 	viewCosts  []time.Duration
 	attempts   []*frameServerAttempt
@@ -64,7 +65,21 @@ type frameServerMetrics struct {
 func (m *frameServerMetrics) trace(e video.FrameServerEvent) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.transfers = append(m.transfers, e)
+	if e.StartupStage == "" {
+		m.transfers = append(m.transfers, e)
+		return
+	}
+	byEngine := m.startup[e.EngineID]
+	if byEngine == nil {
+		byEngine = make(map[string]map[uint32]int)
+		m.startup[e.EngineID] = byEngine
+	}
+	byValue := byEngine[e.StartupStage]
+	if byValue == nil {
+		byValue = make(map[uint32]int)
+		byEngine[e.StartupStage] = byValue
+	}
+	byValue[e.StartupValue]++
 }
 
 func frameServerMS(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
@@ -150,7 +165,7 @@ func (m *frameServerMetrics) summary(mode, delay string) map[string]any {
 	}
 	return map[string]any{"mode": mode, "delay_ms": delay, "views": len(m.viewStarts),
 		"view_gap_ms": frameServerTiming(gaps), "view_build_ms": frameServerTiming(m.viewCosts),
-		"attempts": m.attempts, "engines": engines, "input_marks": m.marks}
+		"attempts": m.attempts, "engines": engines, "input_marks": m.marks, "startup": m.startup}
 }
 
 func TestFrameServerNativePlayer(t *testing.T) {
@@ -171,7 +186,7 @@ func TestFrameServerNativePlayer(t *testing.T) {
 	if mode != "baseline" && mode != "independent" {
 		t.Fatal("set MYGO_FRAME_SERVER to baseline or independent")
 	}
-	var metrics frameServerMetrics
+	metrics := frameServerMetrics{startup: make(map[uint64]map[string]map[uint32]int)}
 	video.SetFrameServerTrace(metrics.trace)
 	defer video.SetFrameServerTrace(nil)
 	defer func() { frameServerFixture = nil }()
@@ -181,7 +196,9 @@ func TestFrameServerNativePlayer(t *testing.T) {
 	for second := 0; second < 1800; second += 3 {
 		rows = append(rows, timedComment{Body: fmt.Sprintf("合成コメント  %02d:%02d", second/60, second%60), VposMs: int64(second) * 1000})
 	}
+	startupOnly := os.Getenv("MYGO_FRAME_STARTUP_ONLY") == "1"
 	var attempt *frameServerAttempt
+	var startupFinished bool
 	frameServerFixture = func(b *browser, p *playerWindow, n *nativePlayer) {
 		n.loadingStream, n.recorded = false, true
 		n.stagedComments = &nativeCommentData{rows: rows, cues: makeDanmakuCues(rows)}
@@ -227,6 +244,10 @@ func TestFrameServerNativePlayer(t *testing.T) {
 					attempt.Failure = n.status
 				}
 				metrics.viewCosts = append(metrics.viewCosts, time.Since(now))
+				if startupOnly && !startupFinished && (attempt.Width > 0 || attempt.Failure != "") {
+					startupFinished = true
+					go p.win.Close()
+				}
 			})})
 		p.win.OnBlur(p.cancelNativeScrub)
 		p.win.OnClosed(func() {
@@ -262,4 +283,12 @@ func TestFrameServerNativePlayer(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("frame-server summary %s", out)
+	if len(metrics.attempts) == 0 {
+		t.Fatal("native player did not attempt to start")
+	}
+	for i, attempt := range metrics.attempts {
+		if attempt.Width == 0 || attempt.Height == 0 || attempt.Failure != "" {
+			t.Errorf("attempt %d did not present its initial picture: %s", i+1, attempt.Failure)
+		}
+	}
 }
