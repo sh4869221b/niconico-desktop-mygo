@@ -17,13 +17,14 @@ type mfFrameExperiment struct {
 	protected   *scene.Surface
 	seek        *mfFrameSeek
 	trace       func(frameTransfer)
-	startup     func(uint64, string, uint32)
+	startup     func(uint64, string, uint32, uint32)
+	clockProbe  *mfStartClockProbe
 	firstFrame  atomic.Bool
 }
 
 func (x *mfFrameExperiment) noteStartup(id uint64, stage string, value uint32) {
 	if x != nil && x.startup != nil && !x.firstFrame.Load() {
-		x.startup(id, stage, value)
+		x.startup(id, stage, value, 1)
 	}
 }
 

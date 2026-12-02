@@ -99,3 +99,20 @@ Cloud 回帰試験の位置と順序は次のとおり。33 ms は合成テス�
 | 6 | 照会時の時計と PTS がともに元の目標に合致 | 転送成功後に初回表示を許可 |
 
 2 秒のケースは画質切替などで保存した位置が指定される場合を模す。Windows では通常表示・起動専用を同じ合成 HLS で各3回再試行する。通常表示では初回成功後に再生中・停止中の画質切替も行い、時刻表示と停止状態を確認する。既存の試験コマンドを使い、`preroll_pause_pending`、`preroll_pause_confirmed`、`seek_generation`、`clock_ahead_after_seek`、`clock_realign`、初回の転送と表示の件数を照合する。停止完了待ちが発生した試行では `preroll_pause_pending` と `preroll_pause_confirmed` が出る。時計が戻らなければ 20 秒の失敗として扱う。実機でこの候補の再生は未確認。
+
+## 再シーク後も時計だけが先行する場合の集計
+
+親 `cd0985df130489346609097c52dccdfbcf90ed8f` の NUCBOX 試行では、通常 UI と起動専用がそれぞれ 2/3 回で初回表示に成功した。成功4回の初回表示は 741〜963 ms で再整合の発行はなかった。各モードの失敗回では再シークが1回完了し、その後も時計先行の拒否が1086件、転送候補は0件だった。この集計からは時計値の変化は読めない。
+
+分離方式のワーカーは、`OnVideoStreamTick` の PTS と、停止・シーク中の検査後に同じ Media Engine から読んだ `GetCurrentTime` を初回表示判定に使う。準備中に UI に渡す `Position` は要求した目標で、`ConfirmedPosition` は未確定。画質を切り替えると新しいエンジンになる。MF の `Pause` とシークは非同期で、停止後の時計はフレーム単位で正確とは限らない。`SEEKED` は完了通知で、PTS や要求 ID を運ばない。[停止時の時計](https://learn.microsoft.com/en-us/windows/win32/api/mfmediaengine/nf-mfmediaengine-imfmediaengine-getcurrenttime) · [フレーム PTS](https://learn.microsoft.com/en-us/windows/win32/api/mfmediaengine/nf-mfmediaengine-imfmediaengine-onvideostreamtick) · [Media Engine 通知](https://learn.microsoft.com/en-us/windows/win32/api/mfmediaengine/ne-mfmediaengine-mf_media_engine_event)
+
+追加診断は計測の受信側が登録されている場合にだけ動く。シーク世代ごとに既存の読取りを250 ms 間隔で抽出し、各エンジンの `startup` に分類別の件数を出す。キーはローカルシーク世代で、`0` はシーク発行前。記録は世代の終了・初回提示・終了時にまとめて行う。時計と PTS の実値は直前の比較にだけ使い、出力は件数のみ。追加の MF 呼び出し、比較用のタイマー、サンプルごとの割り当てはない。
+
+| 観測 | 診断の読み方 |
+|---|---|
+| 時計が先へ動く | `clock_forward` と `clock_backward` を `clock_pairs` と照合する。これは `GetCurrentTime` の観測値の比較で、再生音が進んだことまでは示さない。 |
+| ずれたまま固定 | `clock_unchanged_ahead_pts_ok` は、PTS が妥当で、時計だけが目標より先のまま同じ値だった比較の件数。`clock_pairs` と等しければ、その世代の比較はすべて固定先行だった。 |
+| 時計と PTS の動きが乖離 | `clock_changed_pts_fixed` と `clock_fixed_pts_changed` は、一方の値が変わりもう一方が固定だった件数。プラットフォーム内の時計の実体や、どちらの値が正しいかまでは公開 API から判別できない。 |
+| 通知境界をまたぐ | `clock_sample_across_pause_call` は tick 後に Pause を呼んだ観測。`clock_sample_crossed_notification` は tick と時計の読取りの間、`clock_pairs_split_by_notification` は連続する観測の間に通知を確認した件数。`clock_sample_before_seeked` はそのローカル世代の発行後にまだ完了通知を観測していない件数。いずれも値の比較から外す。 |
+
+`clock_samples` に比べ `clock_pairs` が少ない場合、動きを判定できる材料が不足している。別エンジンと別のローカルシーク世代は比較しない。MF の公開通知とフレーム PTS には媒体内部の世代 ID がないため、通知がまたがっていないサンプルでも内部の古いフレームや別時計を完全には除外できない。許容値、初回20秒の期限、再整合の回数に変更はない。Cloud の合成試験は分類、通知境界の除外、集計のリセット、割り当てなしを確認した。Windows 実機でこの診断の集計は未取得。

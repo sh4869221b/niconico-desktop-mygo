@@ -79,7 +79,7 @@ func (m *frameServerMetrics) trace(e video.FrameServerEvent) {
 		byValue = make(map[uint32]int)
 		byEngine[e.StartupStage] = byValue
 	}
-	byValue[e.StartupValue]++
+	byValue[e.StartupValue] += int(e.StartupCount)
 }
 
 func frameServerMS(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }

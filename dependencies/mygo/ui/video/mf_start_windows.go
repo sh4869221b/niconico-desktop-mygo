@@ -11,6 +11,7 @@ import (
 )
 
 func (e *mfEngine) PrepareStart(at time.Duration) {
+	e.flushStartClock()
 	e.start = &mfStart{target: at}
 	e.SetMuted(e.userMuted)
 	const preloadAutomatic = 4 // MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC
@@ -22,6 +23,7 @@ func (e *mfEngine) PresentStart() {
 	if e.start == nil || e.start.phase != startReady {
 		return
 	}
+	e.flushStartClock()
 	e.start = nil
 	e.SetMuted(e.userMuted)
 }
@@ -35,6 +37,7 @@ func (e *mfEngine) startError(reason string) (media.Picture, bool, bool) {
 }
 
 func (e *mfEngine) seekStart(s *mfStart) bool {
+	e.flushStartClock()
 	e.mu.Lock()
 	target := s.beginSeek(e.seekEvents)
 	e.landed = false
@@ -73,7 +76,7 @@ func (e *mfEngine) playPreroll(s *mfStart) bool {
 	return !failed(hr)
 }
 
-func (e *mfEngine) startFrame() (media.Picture, bool, bool) {
+func (e *mfEngine) startFrame(now time.Time) (media.Picture, bool, bool) {
 	s := e.start
 	if s.phase == startReady {
 		return e.picture(false)
@@ -115,6 +118,9 @@ func (e *mfEngine) startFrame() (media.Picture, bool, bool) {
 	// this tick. A callback can arrive while reading the frame or clock.
 	seekCompletedBeforeTick := independent && (s.seekConfirmed ||
 		s.phase == startSeeking && e.startSeekNotified(s))
+	if x := e.experiment; x != nil && x.clockProbe != nil && x.clockProbe.begin(now) {
+		x.clockProbe.before = e.startClockNotice()
+	}
 	var pts int64
 	tick := call(e.engine, engineOnVideoStreamTick, uintptr(unsafe.Pointer(&pts)))
 	e.traceStartup("tick", uint32(tick))
@@ -202,7 +208,11 @@ func (e *mfEngine) captureStart(s *mfStart, pts int64) mfStartRejection {
 		e.traceStartup("capture_waits_for_pause", 0)
 		return mfStartAwaitPause
 	}
-	rejected := s.acceptPicture(callGetDouble(e.engine, engineGetCurrentTime), pts, func() bool {
+	clock := callGetDouble(e.engine, engineGetCurrentTime)
+	if x := e.experiment; x != nil && x.clockProbe != nil && x.clockProbe.pending {
+		x.clockProbe.observe(s, e.startClockNotice(), clock, pts)
+	}
+	rejected := s.acceptPicture(clock, pts, func() bool {
 		e.traceStartup("capture_candidate", 0)
 		return e.captureFrame(pts)
 	})
@@ -214,4 +224,22 @@ func (e *mfEngine) captureStart(s *mfStart, pts int64) mfStartRejection {
 	e.landed = false
 	e.mu.Unlock()
 	return 0
+}
+
+func (e *mfEngine) startClockNotice() mfStartClockNotice {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return mfStartClockNotice{revision: e.clockNoticeRevision, seeked: e.seekEvents}
+}
+
+func (e *mfEngine) flushStartClock() {
+	x := e.experiment
+	if x == nil || x.clockProbe == nil || e.start == nil {
+		return
+	}
+	// A successful transfer stops the per-tick startup probes, but the
+	// measured pairs still belong in this generation's final counts.
+	x.clockProbe.flush(e.start.seekGeneration, func(stage string, generation, count uint32) {
+		x.startup(e.id, stage, generation, count)
+	})
 }

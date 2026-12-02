@@ -141,11 +141,14 @@ const (
 // Media engine events (MF_MEDIA_ENGINE_EVENT).
 const (
 	eventError          = 5
+	eventPlay           = 8
+	eventPause          = 9
 	eventLoadedMetadata = 10
 	eventLoadedData     = 11
 	eventWaiting        = 12
 	eventPlaying        = 13
 	eventCanPlay        = 14
+	eventSeeking        = 16
 	eventSeeked         = 17
 	eventEnded          = 19
 	eventDurationChange = 21
@@ -268,14 +271,15 @@ type mfEngine struct {
 	pictured, reseek bool
 	resought         int
 
-	mu         sync.Mutex
-	wake       func()
-	state      media.State
-	err        error
-	loop       bool
-	seekTo     time.Duration
-	seekSince  time.Time // a seek not landed yet, until eventSeeked
-	seekEvents uint64
+	mu                  sync.Mutex
+	wake                func()
+	state               media.State
+	err                 error
+	loop                bool
+	seekTo              time.Duration
+	seekSince           time.Time // a seek not landed yet, until eventSeeked
+	seekEvents          uint64
+	clockNoticeRevision uint64 // observed startup playback and seek notifications
 	// landed tells a seek landed (eventSeeked) with no picture since
 	// it, for Frame to step to the picture there if the engine has none.
 	landed bool
@@ -436,6 +440,12 @@ func (e mfPlaybackError) MediaFoundationCodes() (code, extended uint32) {
 func (e *mfEngine) event(event uint32, param1 uintptr, param2 uint32) {
 	e.traceStartup("event", event)
 	e.mu.Lock()
+	if x := e.experiment; x != nil && x.clockProbe != nil {
+		switch event {
+		case eventPlay, eventPause, eventPlaying, eventSeeking, eventSeeked, eventFrameStepCompleted:
+			e.clockNoticeRevision++
+		}
+	}
 	switch event {
 	case eventError:
 		e.state = media.Failed
@@ -501,7 +511,7 @@ const (
 
 func (e *mfEngine) Frame(now time.Time) (media.Picture, bool, bool) {
 	if e.start != nil {
-		return e.startFrame()
+		return e.startFrame(now)
 	}
 	if e.pausedSeek.polled(now) {
 		e.traceMeasure58PausedSeekPoll()
@@ -926,6 +936,7 @@ func (e *mfEngine) Close() error {
 	e.pausedSeek.cancel()
 	e.wake = nil
 	e.mu.Unlock()
+	e.flushStartClock()
 	if e.engine != 0 {
 		call(e.engine, engineShutdown)
 	}

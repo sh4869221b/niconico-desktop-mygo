@@ -27,6 +27,7 @@ type FrameServerEvent struct {
 	// result or Media Foundation state. These probes are not transfers.
 	StartupStage string
 	StartupValue uint32
+	StartupCount uint32 // Number of observations represented by a startup event.
 }
 
 var frameServerTrace atomic.Pointer[func(FrameServerEvent)]
@@ -73,11 +74,14 @@ func newEngine(s source) (media.Engine, error) {
 			}
 			(*trace)(event)
 		}
-	}, startup: func(id uint64, stage string, value uint32) {
+	}, startup: func(id uint64, stage string, value, count uint32) {
 		if trace := frameServerTrace.Load(); trace != nil {
-			(*trace)(FrameServerEvent{EngineID: id, At: time.Now(), StartupStage: stage, StartupValue: value})
+			(*trace)(FrameServerEvent{EngineID: id, At: time.Now(), StartupStage: stage, StartupValue: value, StartupCount: count})
 		}
 	}}
+	if frameServerTrace.Load() != nil {
+		x.clockProbe = &mfStartClockProbe{}
+	}
 	if !x.independent {
 		return newDefaultMFEngine(s, x)
 	}
