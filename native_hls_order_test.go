@@ -105,6 +105,11 @@ func TestHLSBoundary636SeparatesObservedReadFailureFromLaterCancellation(t *test
 		t.Fatalf("wrong fixture extent or request boundaries: %+v / %+v", beforeShutdown, tail)
 	}
 	first, last := tail.Anomalies[0], tail.Anomalies[1]
+	coverage := tail.Coverage[0]
+	if coverage.Track != "video" || coverage.Listed != 240 || coverage.MatchedAttempts != 0 ||
+		tail.CoverageUnmapped != 3 {
+		t.Fatalf("partial subranges cannot establish a declared segment transfer: %+v", coverage)
+	}
 	if first.Ordinal == last.Ordinal || first.Track != "video" || first.UpstreamStatus != 206 ||
 		*first.RequestedRange.First != 27787264 || *first.ReturnedRange.Last != 27787279 ||
 		first.ReadErrorNS == nil || *first.ReadErrorNS >= eofObserved || first.CanceledNS != nil ||
@@ -125,7 +130,7 @@ func TestHLSTimelineKeepsAnomaliesApartFromBoundedRequestTail(t *testing.T) {
 	req := httptest.NewRequest("GET", "http://127.0.0.1/fixture", nil)
 	req.Header.Set("Range", "bytes=0-1,4-6")
 	for i := range 3 * hlsTimelineLimit {
-		o := e.begin(req, "unknown-or-muxed", "")
+		o := e.begin(req, "unknown-or-muxed", "", "")
 		if i == 0 {
 			o.trace.Failure = "synthetic"
 			o.headers(&http.Response{StatusCode: 416, ContentLength: 0,

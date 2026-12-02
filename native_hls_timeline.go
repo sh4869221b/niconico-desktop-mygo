@@ -107,14 +107,18 @@ type hlsRequestTrace struct {
 	ReadError        string        `json:"read_error_class,omitempty"`
 	WriteError       string        `json:"write_error_class,omitempty"`
 	Failure          string        `json:"request_failure,omitempty"`
+	PlaylistID       int           `json:"playlist_id,omitempty"`
+	SegmentOrdinal   *uint64       `json:"segment_ordinal,omitempty"`
+	SegmentComplete  bool          `json:"segment_response_complete,omitempty"`
 }
 
 type hlsRequestObservation struct {
-	trace  hlsRequestTrace
-	owner  *hlsTerminalEvidence
-	ctx    context.Context
-	cancel atomic.Pointer[int64]
-	stop   func() bool
+	trace    hlsRequestTrace
+	owner    *hlsTerminalEvidence
+	ctx      context.Context
+	cancel   atomic.Pointer[int64]
+	stop     func() bool
+	coverage hlsCoverageMatch
 }
 
 func (e *hlsTerminalEvidence) stamp() int64 {
@@ -124,7 +128,7 @@ func (e *hlsTerminalEvidence) stamp() int64 {
 	return time.Since(e.origin).Nanoseconds()
 }
 
-func (e *hlsTerminalEvidence) begin(r *http.Request, track string, forwardedRange string) *hlsRequestObservation {
+func (e *hlsTerminalEvidence) begin(r *http.Request, track, forwardedRange, token string) *hlsRequestObservation {
 	e.mu.Lock()
 	if e.stopped {
 		e.mu.Unlock()
@@ -133,6 +137,12 @@ func (e *hlsTerminalEvidence) begin(r *http.Request, track string, forwardedRang
 	e.data.Requests++
 	t := hlsRequestTrace{Ordinal: e.data.Requests, Track: track, Method: r.Method, StartedNS: e.stamp(),
 		RequestedRange: hlsRequestedRange(r.Header.Get("Range")), ForwardedRange: hlsRequestedRange(forwardedRange)}
+	match := e.matchCoverage(r.Method, token, t.ForwardedRange)
+	if match.playlist != nil {
+		t.PlaylistID = match.playlist.id
+		t.SegmentOrdinal = new(match.playlist.extent.Sequence + uint64(match.index))
+		t.Track = match.playlist.extent.Track
+	}
 	e.data.InFlight++
 	if len(e.active) < hlsTimelineLimit {
 		e.active = append(e.active, t)
@@ -140,7 +150,7 @@ func (e *hlsTerminalEvidence) begin(r *http.Request, track string, forwardedRang
 		e.data.ActiveOverflow = true
 	}
 	e.mu.Unlock()
-	o := &hlsRequestObservation{trace: t, owner: e, ctx: r.Context()}
+	o := &hlsRequestObservation{trace: t, owner: e, ctx: r.Context(), coverage: match}
 	o.stop = context.AfterFunc(o.ctx, o.observeCancel)
 	return o
 }
@@ -183,6 +193,9 @@ func (o *hlsRequestObservation) finish() {
 	}
 	if t.CanceledNS != nil {
 		e.data.Canceled++
+	}
+	if o.coverage.playlist != nil {
+		recordCoverage(o.coverage, &t)
 	}
 	if t.CanceledNS != nil || t.ReadErrorNS != nil || t.WriteErrorNS != nil || t.ShortCopyNS != nil || t.Failure != "" {
 		if len(e.data.Anomalies) < hlsTimelineLimit {

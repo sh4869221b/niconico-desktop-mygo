@@ -130,7 +130,7 @@ func TestD3D11MPVPlayback(t *testing.T) {
 
 func openTestMPV(t *testing.T, url, dll string, hardware bool) *mpvEngine {
 	t.Helper()
-	e, err := newMPVEngine(url, dll, hardware, time.Time{})
+	e, err := newMPVEngine(url, dll, hardware, time.Time{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

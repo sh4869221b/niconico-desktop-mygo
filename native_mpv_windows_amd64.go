@@ -25,7 +25,9 @@ func openNativeVideo(url string, origin time.Time) (*ui.VideoPlayer, func() stri
 		s, err := video.OpenURL(url)
 		return s, nil, nil, err
 	}
-	s, stats, terminal, err := video.OpenD3D11MPVURLObservedAt(url, os.Getenv("MYGO_LIBMPV_DLL"), os.Getenv("MYGO_LIBMPV_HWDEC") != "off", origin)
+	cache := !origin.IsZero() && os.Getenv("MYGO_COMPARE_NATIVE_CACHE") == "1"
+	s, stats, terminal, err := video.OpenD3D11MPVURLObservedTimeline(url, os.Getenv("MYGO_LIBMPV_DLL"),
+		os.Getenv("MYGO_LIBMPV_HWDEC") != "off", origin, cache)
 	if err != nil {
 		return nil, nil, nil, err
 	}

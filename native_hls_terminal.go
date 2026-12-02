@@ -21,33 +21,40 @@ type hlsPlaylistExtent struct {
 }
 
 type hlsTerminalSnapshot struct {
-	SnapshotNS         int64               `json:"snapshot_ns"`
-	Requests           uint64              `json:"request_count"`
-	Active             []hlsRequestTrace   `json:"active_request_starts,omitempty"`
-	Recent             []hlsRequestTrace   `json:"recent_completed_requests,omitempty"`
-	Anomalies          []hlsRequestTrace   `json:"anomalous_requests,omitempty"`
-	ActiveOverflow     bool                `json:"active_request_overflow"`
-	AnomalyOverflow    bool                `json:"anomaly_overflow"`
-	Drained            bool                `json:"traced_requests_drained"`
-	StopObservedNS     *int64              `json:"relay_stop_observed_ns,omitempty"`
-	Playlists          []hlsPlaylistExtent `json:"distinct_media_playlists"`
-	PlaylistOverflow   bool                `json:"media_playlist_overflow"`
-	InFlight           int                 `json:"requests_in_flight"`
-	TransportFailures  int                 `json:"upstream_transport_failures"`
-	RejectedResponses  int                 `json:"upstream_rejected_responses"`
-	LastRejectedStatus int                 `json:"last_upstream_rejected_status"`
-	PlaylistFailures   int                 `json:"playlist_read_rewrite_or_write_failures"`
-	MediaCopyFailures  int                 `json:"media_copy_failures"`
-	Canceled           int                 `json:"canceled_requests"`
+	SnapshotNS         int64                 `json:"snapshot_ns"`
+	Requests           uint64                `json:"request_count"`
+	Active             []hlsRequestTrace     `json:"active_request_starts,omitempty"`
+	Recent             []hlsRequestTrace     `json:"recent_completed_requests,omitempty"`
+	Anomalies          []hlsRequestTrace     `json:"anomalous_requests,omitempty"`
+	ActiveOverflow     bool                  `json:"active_request_overflow"`
+	AnomalyOverflow    bool                  `json:"anomaly_overflow"`
+	Drained            bool                  `json:"traced_requests_drained"`
+	StopObservedNS     *int64                `json:"relay_stop_observed_ns,omitempty"`
+	Playlists          []hlsPlaylistExtent   `json:"distinct_media_playlists"`
+	PlaylistOverflow   bool                  `json:"media_playlist_overflow"`
+	InFlight           int                   `json:"requests_in_flight"`
+	TransportFailures  int                   `json:"upstream_transport_failures"`
+	RejectedResponses  int                   `json:"upstream_rejected_responses"`
+	LastRejectedStatus int                   `json:"last_upstream_rejected_status"`
+	PlaylistFailures   int                   `json:"playlist_read_rewrite_or_write_failures"`
+	MediaCopyFailures  int                   `json:"media_copy_failures"`
+	Canceled           int                   `json:"canceled_requests"`
+	Coverage           []hlsPlaylistCoverage `json:"playlist_transfer_coverage,omitempty"`
+	CoverageIncomplete bool                  `json:"coverage_registry_incomplete"`
+	CoverageAmbiguous  int                   `json:"ambiguous_segment_get_attempts"`
+	CoverageUnmapped   int                   `json:"known_resource_unmapped_get_attempts"`
 }
 
 type hlsTerminalEvidence struct {
-	mu      sync.Mutex
-	data    hlsTerminalSnapshot
-	origin  time.Time
-	active  []hlsRequestTrace
-	stopped bool
-	drained chan struct{}
+	mu                 sync.Mutex
+	data               hlsTerminalSnapshot
+	origin             time.Time
+	active             []hlsRequestTrace
+	stopped            bool
+	drained            chan struct{}
+	coverage           []*hlsCoveragePlaylist
+	coverageByPlaylist map[string]*hlsCoveragePlaylist
+	coverageByResource map[string][]hlsCoverageMatch
 }
 
 func (e *hlsTerminalEvidence) update(fn func(*hlsTerminalSnapshot)) {
@@ -74,11 +81,11 @@ func (e *hlsTerminalEvidence) snapshot() *hlsTerminalSnapshot {
 	sortHLSRequests(s.Recent)
 	sortHLSRequests(s.Anomalies)
 	s.Playlists = append([]hlsPlaylistExtent{}, s.Playlists...)
+	s.Coverage = e.playlistCoverage()
 	return &s
 }
 
-func (e *hlsTerminalEvidence) playlist(body string) {
-	extent := summarizeHLSMedia(body)
+func (e *hlsTerminalEvidence) playlist(extent hlsPlaylistExtent) {
 	if extent.Segments == 0 {
 		return
 	}

@@ -86,6 +86,12 @@ func (e *mpvEngine) property(id uint64, p *mpvEventProperty) bool {
 	case mpvPropAudioPTS:
 		value, ok := p.doubleValue()
 		e.stats.AudioPTS, e.stats.AudioClock = mpvDuration(value), ok
+		if ok && e.terminal != nil && e.terminal.Cache != nil {
+			if ms := mpvTimelineMillis(value); ms != nil {
+				e.terminal.Cache.LastAudioMS = ms
+				e.terminal.Cache.LastAudioNS = new(time.Since(e.terminalOrigin).Nanoseconds())
+			}
+		}
 		return false
 	case mpvPropAVSync:
 		value, ok := p.doubleValue()

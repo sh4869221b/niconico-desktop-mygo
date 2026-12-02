@@ -139,7 +139,7 @@ func (p *hlsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if playlist {
 			track = "playlist"
 		}
-		observation = evidence.begin(r, track, request.Header.Get("Range"))
+		observation = evidence.begin(r, track, request.Header.Get("Range"), token)
 		if observation != nil {
 			defer observation.finish()
 		}
@@ -206,6 +206,21 @@ func (p *hlsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			p.fail(w, http.StatusBadGateway, "配信プレイリストの形式に対応していません")
 			return
 		}
+		var extent hlsPlaylistExtent
+		if evidence != nil {
+			text := string(body)
+			extent = summarizeHLSMedia(text)
+			if extent.Segments > 0 {
+				refs := hlsCoverageRefs(text, extent, func(ref string) string {
+					u, err := target.Parse(ref)
+					if err != nil || !deliveryURL(u) {
+						return ""
+					}
+					return p.token(u.String())
+				})
+				evidence.registerCoverage(token, extent, refs)
+			}
+		}
 		w.Header().Set("Content-Length", strconv.Itoa(len(modified)))
 		written, err := io.WriteString(w, modified)
 		if observation != nil {
@@ -217,7 +232,7 @@ func (p *hlsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			evidence.update(func(s *hlsTerminalSnapshot) { s.PlaylistFailures++ })
 		} else if evidence != nil {
-			evidence.playlist(string(body))
+			evidence.playlist(extent)
 		}
 		return
 	}

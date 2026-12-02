@@ -53,6 +53,7 @@ type mpvEventProperty struct {
 type mpvEndFile struct{ reason, status int32 }
 
 type mpvAPI struct {
+	getPropertyAsync                                                                       uintptr
 	dll                                                                                    syscall.Handle
 	create, initialize, terminate, version, setOption, command, observe, wakeup, waitEvent uintptr
 	renderCreate, renderFree, renderWakeup, renderUpdate, render                           uintptr

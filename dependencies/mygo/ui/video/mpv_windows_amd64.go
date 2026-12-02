@@ -52,7 +52,12 @@ func OpenD3D11MPVURLObserved(url, dll string, hardware, capture bool) (*ui.Video
 // OpenD3D11MPVURLObservedAt uses the relay's monotonic origin for event times.
 // A zero origin disables observation.
 func OpenD3D11MPVURLObservedAt(url, dll string, hardware bool, origin time.Time) (*ui.VideoPlayer, func() D3D11MPVStats, func() MPVTerminal, error) {
-	e, err := newMPVEngine(url, dll, hardware, origin)
+	return OpenD3D11MPVURLObservedTimeline(url, dll, hardware, origin, false)
+}
+
+// OpenD3D11MPVURLObservedTimeline can additionally sample the demuxer's cache.
+func OpenD3D11MPVURLObservedTimeline(url, dll string, hardware bool, origin time.Time, sampleCache bool) (*ui.VideoPlayer, func() D3D11MPVStats, func() MPVTerminal, error) {
+	e, err := newMPVEngine(url, dll, hardware, origin, sampleCache)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -93,6 +98,7 @@ type mpvEngine struct {
 	stats                           D3D11MPVStats
 	terminal                        *MPVTerminal
 	terminalOrigin                  time.Time
+	cacheRequestNS                  int64
 	latest, shown                   int
 	shownSerial                     uint64
 }
@@ -121,7 +127,7 @@ var (
 	})
 )
 
-func newMPVEngine(url, dll string, hardware bool, origin time.Time) (*mpvEngine, error) {
+func newMPVEngine(url, dll string, hardware bool, origin time.Time, sampleCache bool) (*mpvEngine, error) {
 	a, err := loadMPV(dll)
 	if err != nil {
 		return nil, err
@@ -132,6 +138,10 @@ func newMPVEngine(url, dll string, hardware bool, origin time.Time) (*mpvEngine,
 	e.stats.HardwareRequested = hardware
 	if !origin.IsZero() {
 		e.terminal, e.terminalOrigin = &MPVTerminal{}, origin
+		if sampleCache {
+			e.api.getPropertyAsync, _ = syscall.GetProcAddress(e.api.dll, "mpv_get_property_async")
+			e.terminal.Cache = &MPVCacheTimeline{Unsupported: e.api.getPropertyAsync == 0}
+		}
 	}
 	ready := false
 	defer func() {
@@ -407,6 +417,10 @@ func (e *mpvEngine) terminalSnapshot() MPVTerminal {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s := *e.terminal
+	if s.Cache != nil {
+		s.Cache = new(*s.Cache)
+		s.Cache.VideoGPUWrites = e.stats.Rendered
+	}
 	s.SnapshotNS = time.Since(e.terminalOrigin).Nanoseconds()
 	s.EOF, s.DurationMS = e.eof, e.duration.Milliseconds()
 	s.PositionKnown, s.PositionMS = e.positionKnown, e.stats.Position.Milliseconds()
@@ -485,11 +499,20 @@ func (e *mpvEngine) readEvents(handle uintptr) {
 	defer mpvClients.Delete(e.id)
 	defer mpvCall(e.api.terminate, handle)
 	defer mpvCall(e.api.wakeup, handle, 0, 0)
+	var sample <-chan time.Time
+	if e.api.getPropertyAsync != 0 {
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		sample = tick.C
+	}
 	for {
 		select {
 		case <-e.stop:
 			return
 		case <-e.clientWake:
+		case <-sample:
+			e.requestCache(handle)
+			continue
 		}
 		wake := false
 		for {
@@ -519,11 +542,16 @@ func (e *mpvEngine) handleEvent(ev *mpvEvent) bool {
 	defer e.mu.Unlock()
 	switch ev.id {
 	case mpvEventPlaybackRestart:
+		if e.terminal != nil && e.terminal.Cache != nil && e.terminal.Cache.PlaybackRestartNS == nil {
+			e.terminal.Cache.PlaybackRestartNS = new(time.Since(e.terminalOrigin).Nanoseconds())
+		}
 		e.started, e.restarted = true, true
 		e.confirmSeek()
 		return true
 	case mpvEventPropertyChange:
 		return e.property(ev.cookie, (*mpvEventProperty)(ev.data))
+	case mpvEventGetPropertyReply:
+		e.cacheReply(ev)
 	case mpvEventEndFile:
 		end := (*mpvEndFile)(ev.data)
 		if e.terminal != nil {
