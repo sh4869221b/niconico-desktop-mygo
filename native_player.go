@@ -295,7 +295,9 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 	t := c.Theme()
 	w, h := c.Size()
 	b.applyPendingCommentNG(n)
-	ui.Column(c).Fill().Background(t.Surface).Children(func() {
+	root := ui.Column(c).Fill().Background(t.Surface)
+	geometry := b.captureNativeGeometry(c, n, root)
+	root.Children(func() {
 		if p.progressSaveNotice != "" {
 			ui.Text(c, p.progressSaveNotice).Wrap().Role(ui.RoleStatus)
 		}
@@ -416,7 +418,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 		body.FillWidth().Grow(1).MinHeight(0).Gap(8).Padding(0, 8).AlignItems(ui.Stretch).Children(func() {
 			ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
 				b.drawNativeVideoInfo(c, n, h, p.previousViewAt)
-				drawNativeVideo(c, n, current)
+				drawNativeVideo(c, n, current, geometry)
 			})
 			if n.hideCommentPanel {
 				return
@@ -431,7 +433,8 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 			} else {
 				panel.Width(max(246, min(340, w*0.30))).FillHeight()
 			}
-			panel.Children(func() { b.drawNativeComments(c, n, current) })
+			geometry.observeBox(panel, nativeGeometryPanel)
+			panel.Children(func() { geometry.observeBox(b.drawNativeComments(c, n, current), nativeGeometryList) })
 		})
 		ui.Scroll(c.Key("player-controls")).FillWidth().MaxHeight(h * 0.15).Shrink(0).Children(func() {
 			ui.Row(c).FillWidth().Padding(8, 12).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
@@ -582,7 +585,7 @@ func toggleNativePlayback(s *ui.VideoPlayer) {
 	}
 }
 
-func drawNativeVideo(c *ui.Context, n *nativePlayer, current time.Duration) {
+func drawNativeVideo(c *ui.Context, n *nativePlayer, current time.Duration, geometry *nativeGeometryPaint) {
 	s := n.stream
 	ui.Box(c).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
 		vw, vh := s.Size()
@@ -606,8 +609,9 @@ func drawNativeVideo(c *ui.Context, n *nativePlayer, current time.Duration) {
 				}
 			})
 			r := n.commentViewport
-			n.danmaku.draw(c, danmakuBounds(r, videoBounds(r, vw, vh)), n.comments, current.Milliseconds())
+			geometry.observeBox(n.danmaku.draw(c, danmakuBounds(r, videoBounds(r, vw, vh)), n.comments, current.Milliseconds()), nativeGeometryOverlay)
 		}
+		geometry.observeVideo(view, s)
 	})
 }
 

@@ -96,7 +96,7 @@ func (b *browser) applyPendingCommentNG(n *nativePlayer) {
 	}
 }
 
-func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Duration) {
+func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Duration) ui.Element {
 	t := c.Theme()
 	ui.Row(c).FillWidth().Wrap().Gap(5).AlignItems(ui.Center).Children(func() {
 		label := "コメント一覧"
@@ -127,7 +127,7 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 	}
 	if n.manageNG {
 		b.drawCommentNG(c, n)
-		return
+		return ui.Element{}
 	}
 	if n.commentsFailed && ui.Button(c, "コメントを再取得").Disabled(n.commentsLoading).Clicked() {
 		b.fetchNativeComments(b.player, n)
@@ -138,7 +138,7 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 			msg = "表示できるコメントはありません。"
 		}
 		ui.Text(c, msg).TextColor(t.TextMuted).Wrap()
-		return
+		return ui.Element{}
 	}
 	if n.commentNotice != "" {
 		ui.Text(c, n.commentNotice).TextColor(t.TextMuted).Wrap()
@@ -173,7 +173,7 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 	if !follow.manual {
 		group = reachedCommentGroup(at, n.allComments, n.commentRows)
 	}
-	ui.List(c, &n.commentList, len(n.commentRows), func(i int) {
+	list := ui.List(c, &n.commentList, len(n.commentRows), func(i int) {
 		row := n.allComments[n.commentRows[i]]
 		line := ui.Row(c).FillWidth().AlignItems(ui.Start).Padding(3, 4).Gap(6)
 		// The list paints the selection behind this row's content.
@@ -224,6 +224,7 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 	if n.focusCommentList && n.commentList.Focus(c) {
 		n.focusCommentList = false
 	}
+	return list
 }
 
 func reachedCommentGroup(at time.Duration, comments []timedComment, rows []int) int64 {

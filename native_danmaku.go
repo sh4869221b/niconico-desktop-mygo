@@ -218,9 +218,9 @@ func danmakuBounds(view, picture ui.Rect) ui.Rect {
 	picture.W = w
 	return picture
 }
-func (d *danmakuOverlay) draw(ctx *ui.Context, r ui.Rect, comments []danmakuCue, ms int64) {
+func (d *danmakuOverlay) draw(ctx *ui.Context, r ui.Rect, comments []danmakuCue, ms int64) ui.Element {
 	if r.W < 10 || r.H < 30 {
-		return
+		return ui.Element{}
 	}
 	resized := d.width != r.W || d.height != r.H
 	if resized {
@@ -260,12 +260,12 @@ func (d *danmakuOverlay) draw(ctx *ui.Context, r ui.Rect, comments []danmakuCue,
 		}
 	}
 	if len(d.active) == 0 {
-		return
+		return ui.Element{}
 	}
 	// The toolkit draws a single cached stroke glyph and a fill. Its width
 	// includes both sides of the outline, so double the old outward offset.
 	stroke := 2 * max(1, r.H/280)
-	ui.Box(ctx).Absolute().Left(r.X).Top(r.Y).Size(r.W, r.H).Clip().IgnoreInput(true).AccessHidden(true).Children(func() {
+	return ui.Box(ctx).Absolute().Left(r.X).Top(r.Y).Size(r.W, r.H).Clip().IgnoreInput(true).AccessHidden(true).Children(func() {
 		for i := range d.active {
 			item := &d.active[i]
 			x := (r.W - item.width) / 2
