@@ -6,6 +6,7 @@ import (
 	"unsafe"
 
 	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/mfstall"
 )
 
 // Frames of video (scene.Surface) reach the GPU as the decoder left them:
@@ -125,7 +126,9 @@ func (r *Renderer) sharedView(s *scene.Surface) uintptr {
 		v.shared[s.NativeID] = t
 	}
 	if t.lastFrame != r.frame || !v.holds(t.mutex) {
+		span := mfstall.Begin(mfstall.ReadKey, s.NativeID)
 		hr := call(t.mutex, keyedAcquireSync, 0, acquireTimeout)
+		span.End(hr)
 		if failed(hr) || hr == waitTimeout {
 			return 0
 		}

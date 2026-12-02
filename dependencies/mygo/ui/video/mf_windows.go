@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo/internal/gpu/d3d11/device"
 	"github.com/egoist/mygo/internal/media"
 	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/mfstall"
 )
 
 // On Windows, Media Foundation plays the video: an IMFMediaEngine in
@@ -253,13 +254,14 @@ type mfEngine struct {
 
 	// ring are the shared textures the engine converts pictures into:
 	// shown the one Frame last returned, -1 for none.
-	ring       [ringSize]sharedFrame
-	shown      int
-	w, h       int
-	start      *mfStart
-	userMuted  bool
-	measure58  measure58SeekState
-	pausedSeek pausedSeekFrame // UI thread only
+	ring            [ringSize]sharedFrame
+	shown           int
+	w, h            int
+	start           *mfStart
+	userMuted       bool
+	measure58       measure58SeekState
+	stallGeneration mfstall.Generation
+	pausedSeek      pausedSeekFrame // UI thread only
 	// ARM64 may need a frame step before retrying a seek that landed at the wrong time.
 	pictured, reseek bool
 	resought         int
@@ -499,7 +501,7 @@ func (e *mfEngine) Frame(now time.Time) (media.Picture, bool, bool) {
 	}
 	changed := false
 	var pts int64
-	tick := call(e.engine, engineOnVideoStreamTick, uintptr(unsafe.Pointer(&pts)))
+	tick := e.observedTick(&pts)
 	fresh := tick == 0 // S_OK: a new picture
 	var step uintptr
 	var stepStamp measure58Stamp
@@ -561,6 +563,13 @@ func (e *mfEngine) Frame(now time.Time) (media.Picture, bool, bool) {
 	}
 	e.traceMeasure58Frame(tick, pts, changed, decision, stepStamp, step)
 	return e.picture(changed)
+}
+
+func (e *mfEngine) observedTick(pts *int64) uintptr {
+	span := mfstall.Begin(mfstall.Tick, e.id)
+	hr := call(e.engine, engineOnVideoStreamTick, uintptr(unsafe.Pointer(pts)))
+	span.End(hr)
+	return hr
 }
 
 func (e *mfEngine) captureFrame() bool {
@@ -637,13 +646,25 @@ func (e *mfEngine) transfer(i, w, h int) bool {
 		}
 	}
 	const acquireTimeout = 100 // ms: the renderer reads the texture meanwhile
-	if hr := call(f.mutex, keyedAcquireSync, 0, acquireTimeout); failed(hr) || hr == 0x102 {
+	writer := mfstall.BeginWriter(e.id, f.surface.NativeID, e.stallGeneration)
+	keyHR := call(f.mutex, keyedAcquireSync, 0, acquireTimeout)
+	writer.At(mfstall.Acquired, keyHR)
+	if failed(keyHR) || keyHR == 0x102 {
+		writer.End()
 		return false
 	}
 	rect := [4]int32{0, 0, int32(w), int32(h)}
 	border := uint32(0xff000000) // opaque black, MFARGB
+	writer.At(mfstall.TransferEnter, 0)
 	hr := call(e.engine, engineTransferVideoFrame, f.tex, 0, uintptr(unsafe.Pointer(&rect)), uintptr(unsafe.Pointer(&border)))
-	call(f.mutex, keyedReleaseSync, 0)
+	writer.At(mfstall.TransferReturn, hr)
+	if e.start == nil && keyHR == 0 && hr == 0 {
+		writer.FixtureHold()
+	}
+	writer.At(mfstall.ReleaseEnter, 0)
+	releaseHR := call(f.mutex, keyedReleaseSync, 0)
+	writer.At(mfstall.ReleaseReturn, releaseHR)
+	writer.End()
 	return !failed(hr)
 }
 
@@ -680,6 +701,7 @@ func (e *mfEngine) newShared(f *sharedFrame, w, h int) bool {
 	}
 	f.w, f.h = w, h
 	f.surface = &scene.Surface{Format: scene.SurfaceBGRA, Native: handle, NativeID: lastShared.Add(1)}
+	mfstall.Begin(mfstall.NewSurface, f.surface.NativeID).End(0)
 	// The handle stays open while anything shows the surface: a renderer
 	// opens it as it first draws it.
 	runtime.AddCleanup(f.surface, func(h uintptr) { syscall.CloseHandle(syscall.Handle(h)) }, handle)
@@ -835,7 +857,10 @@ func (e *mfEngine) seekAt(d time.Duration, paused bool) {
 	e.seekTo, e.seekSince, e.landed = d, time.Now(), false
 	e.mu.Unlock()
 	started := e.beginMeasure58Seek()
+	e.stallGeneration.Bump()
+	span := mfstall.Begin(mfstall.Seek, e.id)
 	result := callSetDouble(e.engine, engineSetCurrentTime, d.Seconds())
+	span.End(result)
 	if paused && result == 0 { // S_OK acknowledges the request, not the picture.
 		e.pausedSeek.accepted(d, time.Now())
 	}
@@ -880,6 +905,9 @@ func (e *mfEngine) Close() error {
 	e.pausedSeek.cancel()
 	e.wake = nil
 	e.mu.Unlock()
+	if mfstall.Active() {
+		defer mfstall.Begin(mfstall.Close, e.id).End(0)
+	}
 	if e.engine != 0 {
 		call(e.engine, engineShutdown)
 	}

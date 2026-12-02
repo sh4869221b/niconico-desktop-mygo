@@ -27,6 +27,7 @@ import (
 	"github.com/egoist/mygo/internal/gpu/d3d11/device"
 	"github.com/egoist/mygo/internal/pacing"
 	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/mfstall"
 )
 
 var (
@@ -1982,10 +1983,15 @@ var resizeBuffersCall = func(swapChain, n, w, h, flags uintptr) uintptr {
 // presentCall calls Present, or Present1 with params when the frame drew
 // in part; tests replace it.
 var presentCall = func(swapChain, sync, flags uintptr, params *presentParameters) uintptr {
+	span := mfstall.Begin(mfstall.Present, 0)
+	var hr uintptr
 	if params != nil {
-		return call(swapChain, scPresent1, sync, flags, uintptr(unsafe.Pointer(params)))
+		hr = call(swapChain, scPresent1, sync, flags, uintptr(unsafe.Pointer(params)))
+	} else {
+		hr = call(swapChain, scPresent, sync, flags)
 	}
-	return call(swapChain, scPresent, sync, flags)
+	span.End(hr)
+	return hr
 }
 
 // FrameInfo describes the last frame for MYGO_FRAME_STATS.

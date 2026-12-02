@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/mfstall"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/video"
 )
@@ -263,6 +264,9 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 	if n == nil {
 		p.draw(c, func(mode playbackMode) { b.recoverPlayer(p, mode) })
 		return
+	}
+	if mfstall.Active() {
+		defer mfstall.Begin(mfstall.View, 0).End(0)
 	}
 	if n.displayPending {
 		b.applyNativeDisplay(n, c.Preferences().ReduceMotion)
@@ -569,6 +573,7 @@ func drawNativeVideo(c *ui.Context, n *nativePlayer, current time.Duration) {
 					n.commentViewport = r
 					c.Invalidate()
 				}
+				mfstall.Begin(mfstall.Overlay, 0).End(0)
 			})
 			r := n.commentViewport
 			n.danmaku.draw(c, danmakuBounds(r, videoBounds(r, vw, vh)), n.comments, current.Milliseconds())

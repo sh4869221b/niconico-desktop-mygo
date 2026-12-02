@@ -1,0 +1,16 @@
+//go:build !mygo_mf_stall_observer
+
+package mfstall
+
+type Span struct{}
+type Writer struct{}
+type Generation struct{}
+
+func (*Generation) Bump()                           {}
+func Active() bool                                  { return false }
+func Begin(Stage, uint64) Span                      { return Span{} }
+func (Span) End(uintptr)                            {}
+func BeginWriter(uint64, uint64, Generation) Writer { return Writer{} }
+func (*Writer) At(int, uintptr)                     {}
+func (*Writer) End()                                {}
+func (*Writer) FixtureHold()                        {}

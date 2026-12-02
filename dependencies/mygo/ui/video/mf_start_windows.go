@@ -6,9 +6,9 @@ import (
 	"errors"
 	"math"
 	"time"
-	"unsafe"
 
 	"github.com/egoist/mygo/internal/media"
+	"github.com/egoist/mygo/mfstall"
 )
 
 type mfStartPhase uint8
@@ -43,6 +43,7 @@ func (e *mfEngine) PresentStart() {
 	}
 	e.start = nil
 	e.SetMuted(e.userMuted)
+	mfstall.Begin(mfstall.FirstPresented, e.id).End(0)
 }
 
 func (e *mfEngine) startError(reason string) (media.Picture, bool, bool) {
@@ -58,7 +59,11 @@ func (e *mfEngine) seekStart(s *mfStart) bool {
 	s.seekBefore, e.landed = e.seekEvents, false
 	e.mu.Unlock()
 	s.phase = startSeeking
-	return !failed(callSetDouble(e.engine, engineSetCurrentTime, s.target.Seconds()))
+	e.stallGeneration.Bump()
+	span := mfstall.Begin(mfstall.StartupSeek, e.id)
+	hr := callSetDouble(e.engine, engineSetCurrentTime, s.target.Seconds())
+	span.End(hr)
+	return !failed(hr)
 }
 
 func (e *mfEngine) playPreroll(s *mfStart) bool {
@@ -99,7 +104,7 @@ func (e *mfEngine) startFrame() (media.Picture, bool, bool) {
 		}
 	}
 	var pts int64
-	fresh := call(e.engine, engineOnVideoStreamTick, uintptr(unsafe.Pointer(&pts))) == 0
+	fresh := e.observedTick(&pts) == 0
 	seeking := call(e.engine, engineIsSeeking) != 0
 	if s.phase == startPreroll {
 		if !fresh || seeking {
