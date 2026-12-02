@@ -28,7 +28,13 @@ jobs:
       - name: Real Windows wrapper boundary in native mode
         run: go test -mod=readonly -count=1 -v -run TestAcquisitionNativeWrapperReturnAndBoundary github.com/egoist/mygo/internal/gpu/d3d11 github.com/egoist/mygo/ui/video
       - name: Windows Python reader and strict gates
-        run: python -m unittest discover -s verification/joint-qpc/tests -v
+        shell: pwsh
+        run: |
+          $env:MYGO_TEST_NATIVE_WIRE_PATH = Join-Path $env:RUNNER_TEMP 'mygo-native-wire.json'
+          go test -mod=readonly -count=1 -v -run '^TestWriteNativeWireFixture$' github.com/egoist/mygo/naturalobs
+          if ($LASTEXITCODE) { throw 'Go fixture generation failed.' }
+          python -m unittest discover -s verification/joint-qpc/tests -v
+          if ($LASTEXITCODE) { throw 'Python gate verification failed.' }
       - name: Build-only Windows handoff
         shell: pwsh
         run: |

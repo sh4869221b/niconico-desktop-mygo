@@ -50,6 +50,10 @@ def legacy_validate(doc):
   operations[op]+=1;roles[role]+=1
   if not native_only:out.append(dict(attempt=seq,role=role,operation=op,native_qpc_ticks=str(ret-en),native_ms=float(Fraction((ret-en)*1000,f))))
  return dict(schema='mygo-qpc-summary-v1',clock='direct_QPC',frequency=str(f),attempts=len(rows),operations=operations,roles=roles,intervals=out,ready_ms=None,gpu_wait_ms=None,raw_identity_exported=False,scheduler_evidence=False,comparison_adoption_checked=False,clock_consistency_tolerance_ns=100000)
+def unused_qpc_zero(value):
+ # Go encodes int64 with the JSON string tag. Require a present, canonical zero.
+ return (type(value) is str and value == '0') or (type(value) is int and value == 0)
+
 def native_evidence(doc, *, native_only=False):
  a=doc['Acquisition'];b=a['Bridge'];rows=a['Rows'];f=integer(b['Frequency'])
  if b.get('Mode')!=('qpc-native' if native_only else 'qpc') or not b.get('Bound') or integer(b['Invalid'])!=0 or integer(b['Failures'])!=0:raise ValueError('invalid native bridge/lifetime')
@@ -67,8 +71,10 @@ def native_evidence(doc, *, native_only=False):
   if seq<=previous or not last<=en<=ret<=end:raise ValueError('nonmonotonic native sequence/QPC')
   if native_only and (previous and seq != previous + 1):
    raise ValueError('missing native attempt sequence')
-  if native_only and any(e.get(k) for k in ('GoEnterBeforeQPC','GoReturnAfterQPC','GoEnterOK','GoReturnOK')):
-   raise ValueError('native-only attempt contains a Go/QPC bracket')
+  if native_only and (
+     not all(unused_qpc_zero(e.get(k)) for k in ('GoEnterBeforeQPC','GoReturnAfterQPC'))
+     or e.get('GoEnterOK') is not False or e.get('GoReturnOK') is not False):
+   raise ValueError('native-only attempt contains an invalid or nonzero Go/QPC bracket')
   previous,last=seq,ret
   if not all(e.get(k) is True for k in ('BridgeValid','QPCEnterOK','QPCReturnOK')) or integer(e['NativeCalls'])!=1 or e.get('Nested'):raise ValueError('missing or ambiguous native boundary')
   if integer(e['TIDEnter'])!=integer(b['TID']) or integer(e['TIDReturn'])!=integer(b['TID']):raise ValueError('native TID differs from verified lifetime')
@@ -130,8 +136,11 @@ def validate_native_joint(capture):
  if b.get('Method') != 'native-qpc-v1' or integer(b['ReadFailures']) != 0:
   raise ValueError('wrong native QPC method')
  for name in ('BeginRead', 'EndRead'):
-  if any(integer(b[name][k]) != 0 for k in ('QPCBefore', 'GoNS', 'QPCAfter')) or b[name]['OK']:
-   raise ValueError('native QPC capture contains a legacy bracket')
+  bracket = b.get(name)
+  if (not isinstance(bracket, dict)
+      or not all(unused_qpc_zero(bracket.get(k)) for k in ('QPCBefore', 'GoNS', 'QPCAfter'))
+      or bracket.get('OK') is not False):
+   raise ValueError('native QPC capture contains an invalid or nonzero legacy bracket')
  native_evidence(capture, native_only=True)
  j = capture['Joint']
  hz = integer(b['Frequency'])

@@ -24,7 +24,9 @@ def capture():
         at = start + 100 + i * (end - start - 1000) // count
         rows.append(dict(Seq=i + 1, QPCEnter=at, QPCReturn=at + 100, BridgeValid=True,
                          QPCEnterOK=True, QPCReturnOK=True, NativeCalls=1, TIDEnter=2,
-                         TIDReturn=2, Operation=8 + i % 2, Role=1))
+                         TIDReturn=2, Operation=8 + i % 2, Role=1,
+                         GoEnterBeforeQPC=0, GoReturnAfterQPC=0, GoEnterOK=False,
+                         GoReturnOK=False))
     at = 196 * HZ
     events = [dict(Stream=stream, Seq=100 + i, Lo=at + i, Hi=at + i)
               for stream in range(3) for i in range(3)]
