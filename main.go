@@ -86,6 +86,7 @@ type browser struct {
 	epoch                        uint64
 	player                       *playerWindow
 	nativeFixture                string
+	observeFixtureDanmaku        func(reduceMotion, shown bool, policy string)
 	playbackRequest              uint64
 	playMode                     playbackMode
 	showPlaybackSettings         bool

@@ -20,7 +20,7 @@ func startNativeExperiment(args []string) bool {
 	if len(args) == 0 || args[0] != "--libmpv-fixture" {
 		return false
 	}
-	if len(args) != 2 {
+	if len(args) < 2 || !fixtureDanmakuDiagnostic && len(args) != 2 {
 		fixtureExit(errors.New("--libmpv-fixture <合成 HLS のディレクトリ>"))
 	}
 	root, err := os.OpenRoot(args[1])
@@ -33,6 +33,10 @@ func startNativeExperiment(args []string) bool {
 		}
 	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		fixtureExit(err)
+	}
+	danmaku, err := prepareFixtureDanmaku(args[2:])
 	if err != nil {
 		fixtureExit(err)
 	}
@@ -51,6 +55,9 @@ func startNativeExperiment(args []string) bool {
 	mygo.App.WhenReady(func() {
 		b := &browser{nativeFixture: "http://" + listener.Addr().String(), nativeVolume: defaultNativeVolume,
 			playbackPath: filepath.Join(settings, "playback.json"), historyDisabled: true}
+		if danmaku != nil {
+			danmaku(b)
+		}
 		route := routeFor("https://www.nicovideo.jp/watch/sm1")
 		b.showPlayer(route.target, route, nativePlayback, "")
 	})

@@ -287,6 +287,9 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 		b.applyNativeDisplay(n, c.Preferences().ReduceMotion)
 		n.displayPending = false
 	}
+	if fixtureDanmakuDiagnostic && b.observeFixtureDanmaku != nil {
+		b.observeFixtureDanmaku(c.Preferences().ReduceMotion, n.showComments, b.nativeDisplay.Danmaku)
+	}
 	t := c.Theme()
 	w, h := c.Size()
 	b.applyPendingCommentNG(n)
