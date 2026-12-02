@@ -48,6 +48,9 @@ func (b *browser) applyNativeAudio(s *ui.VideoPlayer) {
 }
 
 func (b *browser) saveNativeAudio() {
+	if b.nativeFixture != nil {
+		return
+	}
 	path := b.nativeAudioPath()
 	if path == "" {
 		b.nativeAudioNotice = "音量・ミュート設定の保存先を利用できません。"

@@ -49,6 +49,9 @@ func (b *browser) applyNativeDisplay(n *nativePlayer, reduceMotion bool) {
 }
 
 func (b *browser) saveNativeDisplay() {
+	if b.nativeFixture != nil {
+		return
+	}
 	data, err := json.Marshal(b.nativeDisplay)
 	if err == nil && b.nativeDisplayPath() != "" {
 		err = settingsfile.Write(b.nativeDisplayPath(), data)

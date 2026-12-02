@@ -9,7 +9,6 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/video"
 )
 
 type nativePlayer struct {
@@ -18,6 +17,7 @@ type nativePlayer struct {
 	relay                 *hlsRelay
 	startDeadline         time.Duration
 	loadingStream         bool
+	localFixture          bool
 	pauseRequested        bool
 	stagedComments        *nativeCommentData
 	comments              []danmakuCue
@@ -72,6 +72,11 @@ type nativeCommentData struct {
 	notice string
 }
 
+type nativePlaybackFixture struct {
+	playlists [3]string
+	comments  []timedComment
+}
+
 func (p *playerWindow) stopNative() {
 	if n := p.native; n != nil {
 		n.scrub.Cancel()
@@ -103,6 +108,15 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 		restore.apply(n)
 	}
 	p.native, p.target = n, route.target
+	if fixture := b.nativeFixture; fixture != nil {
+		n.loadingStream, n.recorded, n.displayPending = false, true, false
+		n.localFixture = true
+		n.stagedComments = &nativeCommentData{rows: fixture.comments, cues: makeDanmakuCues(fixture.comments)}
+		n.tagNotice = ""
+		b.attachNativeStream(n, fixture.playlists[quality], restore)
+		p.win.Invalidate()
+		return
+	}
 	p.win.SetTitle(appName + " ・ 独自プレーヤー")
 	p.win.Invalidate()
 	var session *http.Cookie
@@ -130,21 +144,7 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 			n.videoID = source.watch.Video.ID
 			if err != nil {
 				n.failStream(err.Error())
-			} else if n.stream, err = video.OpenURL(local); err != nil {
-				n.failStream("Windows の動画再生機能で配信を開けませんでした。")
-			} else {
-				b.applyNativeAudio(n.stream)
-				if restore != nil {
-					n.stream.SetVolume(restore.volume)
-					n.stream.SetMuted(restore.muted)
-				}
-				if n.stream.PrepareStart(n.startAt) {
-					n.startAt = 0
-				}
-				if n.pauseRequested {
-					n.stream.Pause()
-				}
-				n.status = ""
+			} else if b.attachNativeStream(n, local, restore) {
 				p.title = source.title
 				p.win.SetTitle(source.title + " ・ " + appName)
 			}
@@ -164,6 +164,28 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 			}
 		})
 	}()
+}
+
+func (b *browser) attachNativeStream(n *nativePlayer, local string, restore *nativeQualityState) bool {
+	s, err := openNativePlayback(local)
+	if err != nil {
+		n.failStream(nativeDecoderFailure(nativeDecoderName()+"で配信を開けませんでした。", err))
+		return false
+	}
+	n.stream = s
+	b.applyNativeAudio(s)
+	if restore != nil {
+		s.SetVolume(restore.volume)
+		s.SetMuted(restore.muted)
+	}
+	if s.PrepareStart(n.startAt) {
+		n.startAt = 0
+	}
+	if n.pauseRequested {
+		s.Pause()
+	}
+	n.status = ""
+	return true
 }
 
 func newNativeAttempt(route screenRoute, at time.Duration, paused bool, cancel context.CancelFunc) *nativePlayer {
@@ -200,6 +222,9 @@ func (n *nativePlayer) failStream(message string) {
 		n.stream = nil
 	}
 	n.status = message + " 同じモードで再試行するか、公式 WebView で開き直してください。"
+	if n.localFixture {
+		n.status = message + " ローカル HLS サーバーを確認し、再試行してください。"
+	}
 }
 
 func nativeDecoderFailure(message string, err error) string {
@@ -207,6 +232,8 @@ func nativeDecoderFailure(message string, err error) string {
 	if errors.As(err, &failure) {
 		code, extended := failure.MediaFoundationCodes()
 		message += fmt.Sprintf(" (Media Foundation %d, 0x%08X)", code, extended)
+	} else if nativeDecoderName() == "LibVLC" {
+		message += " " + err.Error()
 	}
 	return message
 }
@@ -290,7 +317,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 				if ui.Button(c, "操作キー").Checked(n.showKeys).Clicked() {
 					n.showKeys = !n.showKeys
 				}
-				if ui.Button(c, "公式 WebView で開く").Clicked() {
+				if b.nativeFixture == nil && ui.Button(c, "公式 WebView で開く").Clicked() {
 					b.openPlayerMode(p.target, webPlayback)
 				}
 				if n.stream != nil && ui.Button(c, "弾幕を表示").Checked(n.showComments).Clicked() {
@@ -307,7 +334,9 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 					b.saveNativeDisplay()
 					n.follow.positioned = false
 				}
-				p.drawSharing(c, nil)
+				if b.nativeFixture == nil {
+					p.drawSharing(c, nil)
+				}
 				if n.loadingStream {
 					label := "一時停止"
 					if n.pauseRequested {
@@ -329,9 +358,9 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 		if s != nil {
 			switch decodeErr := s.Err(); {
 			case decodeErr != nil:
-				message := "Windows の動画再生機能で最初の映像を準備できませんでした。"
+				message := nativeDecoderName() + "で最初の映像を準備できませんでした。"
 				if s.Ready() && !s.Preparing() {
-					message = "Windows の動画再生機能で再生が止まりました。"
+					message = nativeDecoderName() + "で再生が止まりました。"
 				}
 				n.failStream(nativeDecoderFailure(message, decodeErr))
 			case (s.Preparing() || !s.Ready()) && n.startExpired(c):

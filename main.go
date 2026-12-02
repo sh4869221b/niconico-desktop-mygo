@@ -23,6 +23,7 @@ const appName = "Niconico Desktop MyGo"
 var version = "dev"
 
 type browser struct {
+	nativeFixture                 *nativePlaybackFixture
 	win                           *mygo.Window
 	web                           *mygo.WebView
 	source, title, status         string
@@ -109,14 +110,26 @@ type browser struct {
 }
 
 func main() {
-	mygo.App.SetName(appName)
-	b := &browser{index: -1, showLibrary: true}
-	initial := home
-	if len(os.Args) > 1 && nicourl.ParseNavigation(os.Args[1]) != nil {
-		initial = os.Args[1]
+	fixture, err := playbackFixture(os.Args[1:])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
 	}
-	mygo.App.WhenReady(func() { b.start(initial) })
-	if err := mygo.App.Run(); err != nil {
+	if fixture != nil {
+		mygo.App.SetName(appName + " Playback Fixture")
+		mygo.App.WhenReady(fixture)
+	} else {
+		mygo.App.SetName(appName)
+		b := &browser{index: -1, showLibrary: true}
+		initial := home
+		if len(os.Args) > 1 && nicourl.ParseNavigation(os.Args[1]) != nil {
+			initial = os.Args[1]
+		}
+		mygo.App.WhenReady(func() { b.start(initial) })
+	}
+	err = mygo.App.Run()
+	waitNativePlayback()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
