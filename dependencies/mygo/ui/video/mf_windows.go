@@ -15,7 +15,6 @@ import (
 
 	"github.com/egoist/mygo/internal/gpu/d3d11/device"
 	"github.com/egoist/mygo/internal/media"
-	"github.com/egoist/mygo/internal/scene"
 )
 
 // On Windows, Media Foundation plays the video: an IMFMediaEngine in
@@ -57,7 +56,6 @@ var (
 	notifyVtbl [4]uintptr
 	engines    sync.Map // uint64 → *mfEngine
 	lastEngine atomic.Uint64
-	lastShared atomic.Uint64
 )
 
 type guid struct {
@@ -248,8 +246,7 @@ type mfEngine struct {
 	engine, ex            uintptr // IMFMediaEngine, IMFMediaEngineEx
 	notify                uintptr // the IMFMediaEngineNotify, CoTaskMemAlloc'd
 	dev, ctx, manager, mt uintptr
-	staging               uintptr // for reading a picture back (RGBA)
-	stagingW, stagingH    int
+	readback              textureReadback
 
 	// ring are the shared textures the engine converts pictures into:
 	// shown the one Frame last returned, -1 for none.
@@ -282,13 +279,6 @@ type mfEngine struct {
 	// for it again is due (pollFirst).
 	loaded, polling bool
 	closed          bool
-}
-
-// sharedFrame is a texture of the ring, and its surface.
-type sharedFrame struct {
-	tex, mutex uintptr
-	surface    *scene.Surface
-	w, h       int
 }
 
 func newEngine(s source) (media.Engine, error) {
@@ -631,8 +621,8 @@ func (e *mfEngine) pollFirst() {
 func (e *mfEngine) transfer(i, w, h int) bool {
 	f := &e.ring[i]
 	if f.tex == 0 || f.w != w || f.h != h {
-		e.freeFrame(f)
-		if !e.newShared(f, w, h) {
+		f.release()
+		if !f.allocate(e.dev, w, h) {
 			return false
 		}
 	}
@@ -647,97 +637,11 @@ func (e *mfEngine) transfer(i, w, h int) bool {
 	return !failed(hr)
 }
 
-// newShared makes f a w×h texture in BGRA that the engine converts into
-// and the window's device opens, by an NT handle, with a keyed mutex.
-func (e *mfEngine) newShared(f *sharedFrame, w, h int) bool {
-	const (
-		formatB8G8R8A8Unorm  = 87
-		usageDefault         = 0
-		bindShaderResource   = 0x8
-		bindRenderTarget     = 0x20
-		miscSharedKeyedMutex = 0x100
-		miscSharedNTHandle   = 0x800
-		sharedRead           = 0x80000000
-		sharedWrite          = 1
-	)
-	desc := texture2DDesc{Width: uint32(w), Height: uint32(h), MipLevels: 1, ArraySize: 1, Format: formatB8G8R8A8Unorm, SampleCount: 1,
-		Usage: usageDefault, BindFlags: bindShaderResource | bindRenderTarget, MiscFlags: miscSharedKeyedMutex | miscSharedNTHandle}
-	if failed(call(e.dev, devCreateTexture2D, uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&f.tex)))) {
-		f.tex = 0
-		return false
-	}
-	var res, handle uintptr
-	if failed(call(f.tex, comQueryInterface, uintptr(unsafe.Pointer(&iidIDXGIKeyedMutex)), uintptr(unsafe.Pointer(&f.mutex)))) ||
-		failed(call(f.tex, comQueryInterface, uintptr(unsafe.Pointer(&iidIDXGIResource1)), uintptr(unsafe.Pointer(&res)))) {
-		e.freeFrame(f)
-		return false
-	}
-	hr := call(res, resourceCreateSharedHandle, 0, sharedRead|sharedWrite, 0, uintptr(unsafe.Pointer(&handle)))
-	free(&res)
-	if failed(hr) {
-		e.freeFrame(f)
-		return false
-	}
-	f.w, f.h = w, h
-	f.surface = &scene.Surface{Format: scene.SurfaceBGRA, Native: handle, NativeID: lastShared.Add(1)}
-	// The handle stays open while anything shows the surface: a renderer
-	// opens it as it first draws it.
-	runtime.AddCleanup(f.surface, func(h uintptr) { syscall.CloseHandle(syscall.Handle(h)) }, handle)
-	return true
-}
-
-func (e *mfEngine) freeFrame(f *sharedFrame) {
-	free(&f.mutex)
-	free(&f.tex)
-	f.surface = nil
-}
-
-// readBack copies texture i of the ring into premultiplied RGBA, for the
-// CPU renderer, through a staging texture.
 func (e *mfEngine) readBack(i int, dst []byte) []byte {
-	f := &e.ring[i]
-	if e.closed || f.tex == 0 {
+	if e.closed {
 		return nil
 	}
-	w, h := f.w, f.h
-	if e.staging == 0 || e.stagingW != w || e.stagingH != h {
-		free(&e.staging)
-		const usageStaging, cpuAccessRead = 3, 0x20000
-		desc := texture2DDesc{Width: uint32(w), Height: uint32(h), MipLevels: 1, ArraySize: 1, Format: 87, SampleCount: 1,
-			Usage: usageStaging, CPUAccessFlags: cpuAccessRead}
-		if failed(call(e.dev, devCreateTexture2D, uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&e.staging)))) {
-			e.staging = 0
-			return nil
-		}
-		e.stagingW, e.stagingH = w, h
-	}
-	if hr := call(f.mutex, keyedAcquireSync, 0, 1000); failed(hr) || hr == 0x102 {
-		return nil
-	}
-	call(e.ctx, ctxCopyResource, e.staging, f.tex)
-	call(f.mutex, keyedReleaseSync, 0)
-	var mapped struct {
-		data               uintptr
-		rowPitch, depthPit uint32
-	}
-	const mapRead = 1
-	if failed(call(e.ctx, ctxMap, e.staging, 0, mapRead, 0, uintptr(unsafe.Pointer(&mapped)))) {
-		return nil
-	}
-	defer call(e.ctx, ctxUnmap, e.staging, 0)
-	n := 4 * w * h
-	if cap(dst) < n {
-		dst = make([]byte, n)
-	}
-	dst = dst[:n]
-	src := unsafe.Slice((*byte)(cptr(mapped.data)), int(mapped.rowPitch)*h)
-	for y := range h {
-		row, out := src[y*int(mapped.rowPitch):][:4*w], dst[4*w*y:][:4*w]
-		for x := 0; x < 4*w; x += 4 {
-			out[x], out[x+1], out[x+2], out[x+3] = row[x+2], row[x+1], row[x], 255
-		}
-	}
-	return dst
+	return e.readback.rgba(e.dev, e.ctx, &e.ring[i], dst)
 }
 
 func (e *mfEngine) Interval() time.Duration { return time.Second / 60 }
@@ -896,9 +800,9 @@ func (e *mfEngine) release() {
 		e.notify = 0
 	}
 	for i := range e.ring {
-		e.freeFrame(&e.ring[i])
+		e.ring[i].release()
 	}
-	free(&e.staging)
+	free(&e.readback.tex)
 	free(&e.manager)
 	free(&e.mt)
 	free(&e.ctx)

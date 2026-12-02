@@ -85,6 +85,7 @@ type browser struct {
 	cancel                       context.CancelFunc
 	epoch                        uint64
 	player                       *playerWindow
+	nativeFixture                string
 	playbackRequest              uint64
 	playMode                     playbackMode
 	showPlaybackSettings         bool
@@ -109,13 +110,15 @@ type browser struct {
 }
 
 func main() {
-	mygo.App.SetName(appName)
-	b := &browser{index: -1, showLibrary: true}
-	initial := home
-	if len(os.Args) > 1 && nicourl.ParseNavigation(os.Args[1]) != nil {
-		initial = os.Args[1]
+	if !startNativeExperiment(os.Args[1:]) {
+		mygo.App.SetName(appName)
+		b := &browser{index: -1, showLibrary: true}
+		initial := home
+		if len(os.Args) > 1 && nicourl.ParseNavigation(os.Args[1]) != nil {
+			initial = os.Args[1]
+		}
+		mygo.App.WhenReady(func() { b.start(initial) })
 	}
-	mygo.App.WhenReady(func() { b.start(initial) })
 	if err := mygo.App.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
