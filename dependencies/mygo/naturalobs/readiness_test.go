@@ -8,6 +8,9 @@ func beginGateTest(t *testing.T,purpose string){
  t.Helper();t.Setenv("MYGO_COMPARE_PURPOSE",purpose);t.Setenv("MYGO_COMPARE_FLAGS","7")
  t.Setenv("MYGO_READINESS_PATH",filepath.Join(t.TempDir(),"live.json"))
  if err:=Start("phases",filepath.Join(t.TempDir(),"trace.json"));err!=nil{t.Fatal(err)}
+ // Synthetic test setup can fit in one Windows clock tick. Anchor the
+ // fixture earlier so zero keeps its meaning of "no observation".
+ live.origin = live.origin.Add(-time.Second)
  t.Cleanup(func(){_ = Stop()});BindPump()
 }
 func preparedPaused(){
