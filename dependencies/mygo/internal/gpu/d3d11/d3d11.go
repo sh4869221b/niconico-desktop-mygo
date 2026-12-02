@@ -284,6 +284,7 @@ type canvasTexture struct {
 
 // Renderer draws scenes into a window.
 type Renderer struct {
+	output outputTrace
 	// A startup video is silent until the renderer presents this image.
 	startImage                       uint64
 	startImageDrawn, startImageShown bool
@@ -834,6 +835,7 @@ func (r *Renderer) Release() {
 	}
 	r.pending, r.refreshing, r.wake, r.unpresented = false, false, nil, false
 	r.gaveUp = false
+	r.closeOutput()
 	r.lat.release()
 	r.cost.release()
 	r.b.Release()
@@ -1107,6 +1109,7 @@ func (r *Renderer) draw(s *scene.Scene) error {
 // reports whether it drew: a frame that changed nothing draws nothing.
 func (r *Renderer) drawFrame(s *scene.Scene) (bool, error) {
 	defer r.releaseShared()
+	r.beginOutput()
 	r.frame++
 	r.used = 0
 	if err := r.resize(s.Width, s.Height); err != nil {
@@ -1163,6 +1166,7 @@ func (r *Renderer) drawFrame(s *scene.Scene) (bool, error) {
 	if err := r.drawBuilt(built, &r.b, r.rtv, part); err != nil {
 		return false, err
 	}
+	r.finishOutput(s.Width, s.Height)
 	if r.ctx1 != 0 {
 		r.diff.Remember(s)
 		r.pipelines.Remember()
@@ -1387,6 +1391,9 @@ func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, rtv uintptr, part *
 				call(ctx, ctxRSSetScissorRects, 1, uintptr(unsafe.Pointer(&sc)))
 			}
 			call(ctx, ctxDrawInstanced, 4, uintptr(bt.Count), 0, uintptr(bt.Start))
+			if rtv == r.rtv {
+				r.outputDraw(bt, b.Instances, sc)
+			}
 		}
 	}
 	if shaders {
@@ -1924,12 +1931,12 @@ func (r *Renderer) present(sync uintptr) error {
 func (r *Renderer) show(sync uintptr) error {
 	params := r.presentParams()
 	flags := r.presentFlags(sync)
-	hr := presentCall(r.swapChain, sync, flags, params)
+	hr := r.outputPresent(sync, flags, params)
 	if flags&presentDoNotWait != 0 && uint32(hr) == dxgiErrorInvalidCall {
 		// A swap chain that takes no DXGI_PRESENT_DO_NOT_WAIT presents
 		// as without it, from now on.
 		r.noWaitRefused = true
-		hr = presentCall(r.swapChain, sync, flags&^presentDoNotWait, params)
+		hr = r.outputPresent(sync, flags&^presentDoNotWait, params)
 	}
 	if uint32(hr) == dxgiErrorWasStillDrawing {
 		return errStillDrawing

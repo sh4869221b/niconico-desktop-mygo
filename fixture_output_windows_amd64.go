@@ -1,0 +1,91 @@
+//go:build mygo_experiment_mpv && mygo_compare_output
+
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/compareoutput"
+)
+
+func prepareFixtureOutput(root *os.Root, args []string) ([]string, error) {
+	if len(args) == 0 || args[0] != "--diagnostic-output" {
+		return args, nil
+	}
+	if !fixtureDanmakuDiagnostic || len(args) != 4 || !filepath.IsAbs(args[1]) || args[2] != "--diagnostic-danmaku-on" {
+		return nil, errors.New("usage: --libmpv-fixture <synthetic HLS directory> --diagnostic-output <new absolute JSON path> --diagnostic-danmaku-on <new absolute JSON path>")
+	}
+	if os.Getenv("MYGO_UNCAPPED") != "" {
+		return nil, errors.New("output fixture requires normal paced presents")
+	}
+	f, err := root.Open("fixture-sha256.json")
+	if err != nil {
+		return nil, errors.New("fixed synthetic HLS receipt required")
+	}
+	payload, err := io.ReadAll(io.LimitReader(f, 32769))
+	f.Close()
+	if err != nil || len(payload) > 32768 {
+		return nil, errors.New("fixed synthetic HLS receipt unreadable")
+	}
+	var receipt struct {
+		Schema   string `json:"schema"`
+		Size     [2]int `json:"native_size"`
+		FPS      int    `json:"frame_rate"`
+		Duration int    `json:"duration_seconds"`
+	}
+	if json.Unmarshal(payload, &receipt) != nil || receipt.Schema != "mygo-fixed-high-fixture-v1" ||
+		receipt.Size != [2]int{compareoutput.Width, compareoutput.Height} || receipt.FPS != 60 || receipt.Duration != 30 {
+		return nil, errors.New("unexpected fixed synthetic HLS receipt")
+	}
+	exeSHA, err := fixtureExeSHA()
+	if err != nil {
+		return nil, err
+	}
+	out, err := os.OpenFile(args[1], os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return nil, errors.New("could not create the new output receipt")
+	}
+	backend := "mf"
+	if useNativeMPV() {
+		backend = "libmpv-d3d11"
+	}
+	if err := compareoutput.Start(backend, fmt.Sprintf("%x", sha256.Sum256(payload)), exeSHA); err != nil {
+		out.Close()
+		return nil, err
+	}
+	mygo.App.OnQuit(func() {
+		result := compareoutput.Finish()
+		err := json.NewEncoder(out).Encode(result)
+		if closeErr := out.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "could not write the output receipt")
+		}
+	})
+	return args[2:], nil
+}
+
+func fixtureExeSHA() (string, error) {
+	path, err := os.Executable()
+	if err != nil {
+		return "", errors.New("diagnostic executable identity unavailable")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", errors.New("diagnostic executable identity unavailable")
+	}
+	defer f.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, f); err != nil {
+		return "", errors.New("diagnostic executable identity unavailable")
+	}
+	return fmt.Sprintf("%x", hash.Sum(nil)), nil
+}

@@ -317,6 +317,7 @@ var errAside = errors.New("d3d11: the buffers resize on another thread")
 // maxHeld, as it would without DXGI_PRESENT_DO_NOT_WAIT, waiting as long
 // as DXGI has it wait, on another goroutine (goAside).
 func (r *Renderer) presentAside() {
+	r.untrackedPresent()
 	sc, flags, params := r.swapChain, r.presentFlags(0)&^presentDoNotWait, r.presentParams()
 	r.goAside("Present", func() uintptr { return presentCall(sc, 0, flags, params) }, func(hr uintptr) error {
 		if failed(hr) {

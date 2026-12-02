@@ -51,7 +51,9 @@ type videoState struct {
 // luma, for NV12 in memory, whose chroma chromaView returns.
 func (r *Renderer) surfaceView(img *scene.Image, s *scene.Surface) uintptr {
 	if s.Native != 0 {
-		return r.sharedView(s)
+		view := r.sharedView(s)
+		r.outputView(img, view)
+		return view
 	}
 	t := r.images[img.ID()]
 	cw, ch := (img.W+1)/2, (img.H+1)/2

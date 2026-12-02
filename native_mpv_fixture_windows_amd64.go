@@ -32,11 +32,15 @@ func startNativeExperiment(args []string) bool {
 			fixtureExit(err)
 		}
 	}
+	flags, err := prepareFixtureOutput(root, args[2:])
+	if err != nil {
+		fixtureExit(err)
+	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		fixtureExit(err)
 	}
-	danmaku, err := prepareFixtureDanmaku(args[2:])
+	danmaku, err := prepareFixtureDanmaku(flags)
 	if err != nil {
 		fixtureExit(err)
 	}
