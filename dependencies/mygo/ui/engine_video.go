@@ -208,6 +208,10 @@ func (v *videoEngine) advance(c *context, p *VideoPlayer) {
 				v.state = media.Ready
 			}
 		}
+	} else if v.ready && p.bitmap.w > 0 {
+		if e, ok := v.e.(interface{ DiscardPictureOnSeek() bool }); ok && e.DiscardPictureOnSeek() {
+			p.bitmap = &Bitmap{img: scene.NewImageRGBA(0, 0, nil)}
+		}
 	}
 	// Interval only once loaded: an engine may learn the video's rate as
 	// it loads, which AVFoundation would wait for on the main thread.

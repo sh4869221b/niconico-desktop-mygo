@@ -65,6 +65,27 @@ type nativePlayer struct {
 
 const defaultNativeVolume = 80
 const nativeStartTimeout = 20 * time.Second
+const experimentalNativeBackend = "FFmpeg / WASAPI"
+
+var (
+	openNativeVideo     = video.OpenURL
+	nativeVideoBackend  = "Windows の動画再生機能"
+	resolveNativeStream = resolveNativeRelay
+)
+
+func resolveNativeRelay(ctx context.Context, route screenRoute, session *http.Cookie, quality streamQuality) (nativeSource, string, *hlsRelay, error) {
+	req, cancel := context.WithTimeout(ctx, 25*time.Second)
+	source, err := nativeStreamQuality(req, route.key, session, quality)
+	cancel()
+	if err != nil {
+		return source, "", nil, err
+	}
+	local, relay, err := startHLS(ctx, source)
+	if err != nil {
+		err = errors.New("配信のローカル中継を開始できませんでした。")
+	}
+	return source, local, relay, err
+}
 
 type nativeCommentData struct {
 	rows   []timedComment
@@ -110,18 +131,9 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 		session, _ = readPlaybackCookie(b.session.Cookies.List, time.Now())
 	}
 	active := func() bool { return !b.closed && b.player == p && p.native == n }
+	resolve := resolveNativeStream
 	go func() {
-		req, cancelReq := context.WithTimeout(ctx, 25*time.Second)
-		source, err := nativeStreamQuality(req, route.key, session, quality)
-		cancelReq()
-		local := ""
-		var relay *hlsRelay
-		if err == nil {
-			local, relay, err = startHLS(ctx, source)
-			if err != nil {
-				err = errors.New("配信のローカル中継を開始できませんでした。")
-			}
-		}
+		source, local, relay, err := resolve(ctx, route, session, quality)
 		mygo.RunOnMain(func() {
 			if !active() {
 				return
@@ -130,8 +142,12 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 			n.videoID = source.watch.Video.ID
 			if err != nil {
 				n.failStream(err.Error())
-			} else if n.stream, err = video.OpenURL(local); err != nil {
-				n.failStream("Windows の動画再生機能で配信を開けませんでした。")
+			} else if n.stream, err = openNativeVideo(local); err != nil {
+				message := nativeVideoBackend + "で配信を開けませんでした。"
+				if nativeVideoBackend == experimentalNativeBackend {
+					message += " " + err.Error()
+				}
+				n.failStream(message)
 			} else {
 				b.applyNativeAudio(n.stream)
 				if restore != nil {
@@ -200,6 +216,14 @@ func (n *nativePlayer) failStream(message string) {
 		n.stream = nil
 	}
 	n.status = message + " 同じモードで再試行するか、公式 WebView で開き直してください。"
+}
+
+func nativeBackendFailure(message string, err error) string {
+	message = nativeVideoBackend + message
+	if nativeVideoBackend == experimentalNativeBackend {
+		return message + " " + err.Error()
+	}
+	return nativeDecoderFailure(message, err)
 }
 
 func nativeDecoderFailure(message string, err error) string {
@@ -329,11 +353,11 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 		if s != nil {
 			switch decodeErr := s.Err(); {
 			case decodeErr != nil:
-				message := "Windows の動画再生機能で最初の映像を準備できませんでした。"
+				message := "で最初の映像を準備できませんでした。"
 				if s.Ready() && !s.Preparing() {
-					message = "Windows の動画再生機能で再生が止まりました。"
+					message = "で再生が止まりました。"
 				}
-				n.failStream(nativeDecoderFailure(message, decodeErr))
+				n.failStream(nativeBackendFailure(message, decodeErr))
 			case (s.Preparing() || !s.Ready()) && n.startExpired(c):
 				if s.Ready() {
 					n.failStream("最初の映像を取得しましたが、表示が完了しませんでした。")
