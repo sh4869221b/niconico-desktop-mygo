@@ -1,0 +1,265 @@
+//go:build (amd64 || arm64) && mygo_frameserver && !mygo_measure58 && !mygo_measure60
+
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/video"
+)
+
+var frameServerRun = make(chan chan error)
+
+func TestMain(m *testing.M) {
+	finished := make(chan int, 1)
+	go func() { finished <- m.Run() }()
+	select {
+	case result := <-frameServerRun:
+		result <- mygo.App.Run()
+		os.Exit(<-finished)
+	case code := <-finished:
+		os.Exit(code)
+	}
+}
+
+type frameServerAttempt struct {
+	Quality          streamQuality
+	RequestedSec     float64
+	RequestedPaused  bool
+	ReadyMS          float64
+	FirstPositionSec float64
+	Width, Height    int
+	Paused           bool
+	Failure          string
+	begun            time.Time
+}
+
+type frameServerMark struct {
+	AtMS        float64
+	PositionSec float64
+	Paused      bool
+	Ready       bool
+}
+
+type frameServerMetrics struct {
+	mu         sync.Mutex
+	transfers  []video.FrameServerEvent
+	viewStarts []time.Time
+	viewCosts  []time.Duration
+	attempts   []*frameServerAttempt
+	marks      []frameServerMark
+	closedAt   time.Time
+}
+
+func (m *frameServerMetrics) trace(e video.FrameServerEvent) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.transfers = append(m.transfers, e)
+}
+
+func frameServerMS(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
+
+func frameServerTiming(samples []time.Duration) map[string]float64 {
+	if len(samples) == 0 {
+		return nil
+	}
+	slices.Sort(samples)
+	return map[string]float64{"p95": frameServerMS(samples[(95*len(samples)-1)/100]), "max": frameServerMS(samples[len(samples)-1])}
+}
+
+func (m *frameServerMetrics) summary(mode, delay string) map[string]any {
+	type engine struct {
+		ID                                                                            uint64
+		Success, Failed, ViewsDuringTransfers, PTSDuplicates, PTSAdvances, PTSRewinds int
+		FirstPTSSec, LastPTSSec                                                       float64
+		Width, Height                                                                 int
+		Closed, ClosedBeforeNextTransfer                                              bool
+		ShutdownAfterWindowMS                                                         *float64
+		TransferMS, NativeTransferMS, KeyedMutexMS                                    map[string]float64
+		total, native, mutex                                                          []time.Duration
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var engines []*engine
+	byID := map[uint64]*engine{}
+	for _, e := range m.transfers {
+		g := byID[e.EngineID]
+		if g == nil {
+			if len(engines) > 0 {
+				previous := engines[len(engines)-1]
+				previous.ClosedBeforeNextTransfer = previous.Closed
+			}
+			g = &engine{ID: e.EngineID}
+			byID[e.EngineID] = g
+			engines = append(engines, g)
+		}
+		if e.Closed {
+			g.Closed = true
+			if !m.closedAt.IsZero() && !e.At.Before(m.closedAt) {
+				ms := frameServerMS(e.At.Sub(m.closedAt))
+				g.ShutdownAfterWindowMS = &ms
+			}
+			continue
+		}
+		g.total = append(g.total, e.Elapsed)
+		g.mutex = append(g.mutex, e.MutexElapsed)
+		if e.NativeElapsed > 0 {
+			g.native = append(g.native, e.NativeElapsed)
+		}
+		g.Width, g.Height = e.Width, e.Height
+		before, _ := slices.BinarySearchFunc(m.viewStarts, e.At.Add(-e.Elapsed), time.Time.Compare)
+		after, _ := slices.BinarySearchFunc(m.viewStarts, e.At, time.Time.Compare)
+		if after > before {
+			g.ViewsDuringTransfers += after - before
+		}
+		if !e.OK {
+			g.Failed++
+			continue
+		}
+		if g.Success == 0 {
+			g.FirstPTSSec = e.PTS.Seconds()
+		} else {
+			switch {
+			case e.PTS.Seconds() == g.LastPTSSec:
+				g.PTSDuplicates++
+			case e.PTS.Seconds() < g.LastPTSSec:
+				g.PTSRewinds++
+			default:
+				g.PTSAdvances++
+			}
+		}
+		g.Success++
+		g.LastPTSSec = e.PTS.Seconds()
+	}
+	for _, e := range engines {
+		e.TransferMS, e.NativeTransferMS, e.KeyedMutexMS = frameServerTiming(e.total), frameServerTiming(e.native), frameServerTiming(e.mutex)
+	}
+	var gaps []time.Duration
+	for i := 1; i < len(m.viewStarts); i++ {
+		gaps = append(gaps, m.viewStarts[i].Sub(m.viewStarts[i-1]))
+	}
+	return map[string]any{"mode": mode, "delay_ms": delay, "views": len(m.viewStarts),
+		"view_gap_ms": frameServerTiming(gaps), "view_build_ms": frameServerTiming(m.viewCosts),
+		"attempts": m.attempts, "engines": engines, "input_marks": m.marks}
+}
+
+func TestFrameServerNativePlayer(t *testing.T) {
+	low, high := os.Getenv("MYGO_FRAME_LOW_URL"), os.Getenv("MYGO_FRAME_HIGH_URL")
+	if low == "" && high == "" {
+		t.Skip("set MYGO_FRAME_LOW_URL and MYGO_FRAME_HIGH_URL to synthetic loopback media")
+	}
+	for _, raw := range []string{low, high} {
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			t.Fatal("fixture URLs must use http://127.0.0.1:<port>/")
+		}
+	}
+	if low == high {
+		t.Fatal("use two resolutions for the fixture")
+	}
+	mode := os.Getenv("MYGO_FRAME_SERVER")
+	if mode != "baseline" && mode != "independent" {
+		t.Fatal("set MYGO_FRAME_SERVER to baseline or independent")
+	}
+	var metrics frameServerMetrics
+	video.SetFrameServerTrace(metrics.trace)
+	defer video.SetFrameServerTrace(nil)
+	defer func() { frameServerFixture = nil }()
+
+	profile := filepath.Join(t.TempDir(), "playback.json")
+	rows := make([]timedComment, 0, 600)
+	for second := 0; second < 1800; second += 3 {
+		rows = append(rows, timedComment{Body: fmt.Sprintf("合成コメント  %02d:%02d", second/60, second%60), VposMs: int64(second) * 1000})
+	}
+	var attempt *frameServerAttempt
+	frameServerFixture = func(b *browser, p *playerWindow, n *nativePlayer) {
+		n.loadingStream, n.recorded = false, true
+		n.stagedComments = &nativeCommentData{rows: rows, cues: makeDanmakuCues(rows)}
+		attempt = &frameServerAttempt{Quality: n.quality, RequestedSec: n.startAt.Seconds(), RequestedPaused: n.pauseRequested, begun: time.Now()}
+		metrics.attempts = append(metrics.attempts, attempt)
+		local := high
+		if n.quality == qualityEconomy {
+			local = low
+		}
+		_ = b.openNativeStream(p, n, local, "Frame Server synthetic fixture")
+		p.win.Invalidate()
+	}
+
+	mygo.App.SetName("MyGo Frame Server experiment")
+	mygo.App.WhenReady(func() {
+		p := &playerWindow{}
+		b := &browser{player: p, playbackPath: profile, nativeVolume: 40, nativeDisplay: nativeDisplayPreferences{Danmaku: "show"}}
+		p.win = mygo.NewWindow(mygo.WindowOptions{Title: "Frame Server synthetic fixture", Width: 1000, Height: 700,
+			Content: ui.View(func(c *ui.Context) {
+				if p.native == nil {
+					return
+				}
+				now := time.Now()
+				metrics.viewStarts = append(metrics.viewStarts, now)
+				n := p.native
+				// For these A/B trials both modes receive the same UI heartbeat.
+				c.After(time.Second / 60)
+				if s := n.stream; s != nil {
+					ready := s.Ready() && !s.Preparing()
+					if ready && attempt.Width == 0 {
+						attempt.ReadyMS = frameServerMS(now.Sub(attempt.begun))
+						attempt.FirstPositionSec = s.Position().Seconds()
+						attempt.Width, attempt.Height = s.Size()
+						attempt.Paused = s.Paused()
+					}
+					if c.Shortcut(0, ui.KeyF8) && !c.ShortcutRepeated() {
+						metrics.marks = append(metrics.marks, frameServerMark{AtMS: frameServerMS(now.Sub(metrics.viewStarts[0])),
+							PositionSec: s.Position().Seconds(), Paused: s.Paused(), Ready: ready})
+					}
+				}
+				b.drawPlayer(p, c)
+				if n.stream == nil && n.status != "" {
+					attempt.Failure = n.status
+				}
+				metrics.viewCosts = append(metrics.viewCosts, time.Since(now))
+			})})
+		p.win.OnBlur(p.cancelNativeScrub)
+		p.win.OnClosed(func() {
+			metrics.closedAt = time.Now()
+			p.stopNative()
+			mygo.App.Quit()
+		})
+		b.loadNativePlayerQuality(p, screenRoute{}, qualityAuto, nil)
+	})
+	result := make(chan error)
+	frameServerRun <- result
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	// Shutdown does not run on the UI thread in independent mode.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		metrics.mu.Lock()
+		closed := 0
+		for _, e := range metrics.transfers {
+			if e.Closed {
+				closed++
+			}
+		}
+		metrics.mu.Unlock()
+		if closed >= len(metrics.attempts) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	out, err := json.Marshal(metrics.summary(mode, os.Getenv("MYGO_FRAME_DELAY_MS")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("frame-server summary %s", out)
+}

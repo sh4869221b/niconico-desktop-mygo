@@ -30,6 +30,7 @@ import (
 // window.
 
 const ringSize = 3
+const videoAcquireTimeout = 100 // ms: the renderer reads the texture meanwhile
 
 var (
 	mfOnce sync.Once
@@ -45,6 +46,7 @@ var (
 	procMFCreateAttributes           = mfplat.NewProc("MFCreateAttributes")
 	procMFCreateMFByteStreamOnStream = mfplat.NewProc("MFCreateMFByteStreamOnStream")
 	procCoInitializeEx               = ole32.NewProc("CoInitializeEx")
+	procCoUninitialize               = ole32.NewProc("CoUninitialize")
 	procCoCreateInstance             = ole32.NewProc("CoCreateInstance")
 	procCoTaskMemAlloc               = ole32.NewProc("CoTaskMemAlloc")
 	procCoTaskMemFree                = ole32.NewProc("CoTaskMemFree")
@@ -258,8 +260,10 @@ type mfEngine struct {
 	w, h       int
 	start      *mfStart
 	userMuted  bool
+	frameRate  float64
 	measure58  measure58SeekState
-	pausedSeek pausedSeekFrame // UI thread only
+	pausedSeek pausedSeekFrame // on the engine owner
+	experiment *mfFrameExperiment
 	// ARM64 may need a frame step before retrying a seek that landed at the wrong time.
 	pictured, reseek bool
 	resought         int
@@ -291,7 +295,7 @@ type sharedFrame struct {
 	w, h       int
 }
 
-func newEngine(s source) (media.Engine, error) {
+func newDefaultMFEngine(s source, experiment *mfFrameExperiment) (media.Engine, error) {
 	if err := loadMediaFoundation(); err != nil {
 		return nil, err
 	}
@@ -300,8 +304,11 @@ func newEngine(s source) (media.Engine, error) {
 	// COM, for CoCreateInstance on this thread: the app's thread may
 	// have it already, in its own mode, which serves.
 	procCoInitializeEx.Call(0, 2) // COINIT_APARTMENTTHREADED
+	return openMFEngine(s, experiment)
+}
 
-	e := &mfEngine{id: lastEngine.Add(1), shown: -1}
+func openMFEngine(s source, experiment *mfFrameExperiment) (*mfEngine, error) {
+	e := &mfEngine{id: lastEngine.Add(1), shown: -1, experiment: experiment, frameRate: 1}
 	ok := false
 	defer func() {
 		if !ok {
@@ -554,7 +561,7 @@ func (e *mfEngine) Frame(now time.Time) (media.Picture, bool, bool) {
 		}
 	} else if fresh {
 		e.pictured = true
-		changed = e.captureFrame()
+		changed = e.captureFrame(pts)
 		if changed {
 			e.pausedSeek.transferred(pts)
 		}
@@ -563,18 +570,29 @@ func (e *mfEngine) Frame(now time.Time) (media.Picture, bool, bool) {
 	return e.picture(changed)
 }
 
-func (e *mfEngine) captureFrame() bool {
+func (e *mfEngine) captureFrame(pts int64) bool {
+	x := e.experiment
+	if x != nil && x.seek != nil && !x.seek.matches(e, pts) {
+		return false
+	}
 	var w, h uint32
 	call(e.engine, engineGetNativeVideoSize, uintptr(unsafe.Pointer(&w)), uintptr(unsafe.Pointer(&h)))
 	if w == 0 || h == 0 {
 		return false
 	}
 	i := (e.shown + 1) % ringSize
-	if !e.transfer(i, int(w), int(h)) {
+	if x != nil && x.protected != nil && e.ring[i].surface == x.protected {
+		i = (i + 1) % ringSize
+	}
+	if !e.transfer(i, int(w), int(h), pts) {
 		return false
 	}
 	e.shown, e.w, e.h = i, int(w), int(h)
 	e.mu.Lock()
+	if x != nil && x.seek != nil {
+		x.seek = nil
+		e.seekSince, e.landed = time.Time{}, false
+	}
 	if e.state == media.Loading {
 		e.state = media.Ready
 	}
@@ -628,7 +646,7 @@ func (e *mfEngine) pollFirst() {
 
 // transfer converts the picture due into texture i of the ring, which it
 // makes, or makes again at another size, under its keyed mutex.
-func (e *mfEngine) transfer(i, w, h int) bool {
+func (e *mfEngine) transfer(i, w, h int, pts int64) bool {
 	f := &e.ring[i]
 	if f.tex == 0 || f.w != w || f.h != h {
 		e.freeFrame(f)
@@ -636,15 +654,20 @@ func (e *mfEngine) transfer(i, w, h int) bool {
 			return false
 		}
 	}
-	const acquireTimeout = 100 // ms: the renderer reads the texture meanwhile
-	if hr := call(f.mutex, keyedAcquireSync, 0, acquireTimeout); failed(hr) || hr == 0x102 {
+	if x := e.experiment; x != nil {
+		return x.transfer(e, f, w, h, pts)
+	}
+	if hr := call(f.mutex, keyedAcquireSync, 0, videoAcquireTimeout); failed(hr) || hr == 0x102 {
 		return false
 	}
+	defer call(f.mutex, keyedReleaseSync, 0)
+	return !failed(e.transferToTexture(f, w, h))
+}
+
+func (e *mfEngine) transferToTexture(f *sharedFrame, w, h int) uintptr {
 	rect := [4]int32{0, 0, int32(w), int32(h)}
 	border := uint32(0xff000000) // opaque black, MFARGB
-	hr := call(e.engine, engineTransferVideoFrame, f.tex, 0, uintptr(unsafe.Pointer(&rect)), uintptr(unsafe.Pointer(&border)))
-	call(f.mutex, keyedReleaseSync, 0)
-	return !failed(hr)
+	return call(e.engine, engineTransferVideoFrame, f.tex, 0, uintptr(unsafe.Pointer(&rect)), uintptr(unsafe.Pointer(&border)))
 }
 
 // newShared makes f a w×h texture in BGRA that the engine converts into
@@ -778,7 +801,8 @@ func (e *mfEngine) Position() time.Duration {
 
 func (e *mfEngine) ConfirmedPosition() (time.Duration, bool) {
 	e.mu.Lock()
-	pending := e.closed || e.state == media.Failed || !e.seekSince.IsZero()
+	pending := e.closed || e.state == media.Failed || !e.seekSince.IsZero() ||
+		e.experiment != nil && e.experiment.seek != nil
 	e.mu.Unlock()
 	if pending || e.start != nil || call(e.engine, engineIsSeeking) != 0 {
 		return 0, false
@@ -792,6 +816,9 @@ func (e *mfEngine) ConfirmedPosition() (time.Duration, bool) {
 
 func (e *mfEngine) Play() {
 	e.reseek = false
+	if x := e.experiment; x != nil && x.seek != nil {
+		x.seek.paused = false
+	}
 	e.pausedSeek.cancel()
 	e.mu.Lock()
 	if e.state == media.Ended {
@@ -822,6 +849,9 @@ func (e *mfEngine) PausedSeekFrameDelay(now time.Time) time.Duration {
 func (e *mfEngine) seek(d time.Duration, paused bool) {
 	e.reseek, e.resought = false, 0
 	e.pausedSeek.cancel()
+	if x := e.experiment; x != nil && x.independent {
+		x.seek = &mfFrameSeek{target: d, issued: time.Now(), paused: paused}
+	}
 	e.seekAt(d, paused)
 }
 
@@ -836,6 +866,12 @@ func (e *mfEngine) seekAt(d time.Duration, paused bool) {
 	e.mu.Unlock()
 	started := e.beginMeasure58Seek()
 	result := callSetDouble(e.engine, engineSetCurrentTime, d.Seconds())
+	if failed(result) && e.experiment != nil && e.experiment.seek != nil {
+		e.experiment.seek = nil
+		e.mu.Lock()
+		e.seekSince = time.Time{}
+		e.mu.Unlock()
+	}
 	if paused && result == 0 { // S_OK acknowledges the request, not the picture.
 		e.pausedSeek.accepted(d, time.Now())
 	}
@@ -850,6 +886,7 @@ func (e *mfEngine) SetLoop(loop bool) {
 }
 
 func (e *mfEngine) SetRate(r float64) {
+	e.frameRate = r
 	callSetDouble(e.engine, engineSetDefaultRate, r)
 	callSetDouble(e.engine, engineSetPlaybackRate, r)
 }
@@ -884,6 +921,9 @@ func (e *mfEngine) Close() error {
 		call(e.engine, engineShutdown)
 	}
 	e.release()
+	if e.experiment != nil {
+		e.experiment.closed(e.id)
+	}
 	return nil
 }
 

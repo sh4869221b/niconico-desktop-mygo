@@ -156,7 +156,7 @@ func (e *mfEngine) startFrame() (media.Picture, bool, bool) {
 
 func (e *mfEngine) captureStart(s *mfStart, pts int64) bool {
 	if call(e.engine, engineIsSeeking) != 0 || call(e.engine, engineIsPaused) == 0 ||
-		!s.acceptPicture(callGetDouble(e.engine, engineGetCurrentTime), pts, e.captureFrame) {
+		!s.acceptPicture(callGetDouble(e.engine, engineGetCurrentTime), pts, func() bool { return e.captureFrame(pts) }) {
 		return false
 	}
 	e.mu.Lock()

@@ -105,6 +105,9 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 	p.native, p.target = n, route.target
 	p.win.SetTitle(appName + " ・ 独自プレーヤー")
 	p.win.Invalidate()
+	if loadFrameServerFixture(b, p, n) {
+		return
+	}
 	var session *http.Cookie
 	if b.session != nil {
 		session, _ = readPlaybackCookie(b.session.Cookies.List, time.Now())
@@ -130,23 +133,8 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 			n.videoID = source.watch.Video.ID
 			if err != nil {
 				n.failStream(err.Error())
-			} else if n.stream, err = video.OpenURL(local); err != nil {
-				n.failStream("Windows の動画再生機能で配信を開けませんでした。")
 			} else {
-				b.applyNativeAudio(n.stream)
-				if restore != nil {
-					n.stream.SetVolume(restore.volume)
-					n.stream.SetMuted(restore.muted)
-				}
-				if n.stream.PrepareStart(n.startAt) {
-					n.startAt = 0
-				}
-				if n.pauseRequested {
-					n.stream.Pause()
-				}
-				n.status = ""
-				p.title = source.title
-				p.win.SetTitle(source.title + " ・ " + appName)
+				err = b.openNativeStream(p, n, local, source.title)
 			}
 			p.win.Invalidate()
 		})
@@ -164,6 +152,29 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 			}
 		})
 	}()
+}
+
+func (b *browser) openNativeStream(p *playerWindow, n *nativePlayer, local, title string) error {
+	stream, err := video.OpenURL(local)
+	if err != nil {
+		n.failStream("Windows の動画再生機能で配信を開けませんでした。")
+		return err
+	}
+	n.stream = stream
+	b.applyNativeAudio(stream)
+	if restore := n.qualityRestore; restore != nil {
+		stream.SetVolume(restore.volume)
+		stream.SetMuted(restore.muted)
+	}
+	if stream.PrepareStart(n.startAt) {
+		n.startAt = 0
+	}
+	if n.pauseRequested {
+		stream.Pause()
+	}
+	n.status, p.title = "", title
+	p.win.SetTitle(title + " ・ " + appName)
+	return nil
 }
 
 func newNativeAttempt(route screenRoute, at time.Duration, paused bool, cancel context.CancelFunc) *nativePlayer {
