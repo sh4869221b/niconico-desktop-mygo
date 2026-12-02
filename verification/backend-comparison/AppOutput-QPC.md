@@ -26,7 +26,7 @@ $hold = Join-Path $out 'hls-hold'
 $exe = Join-Path $out 'MyGo-output.exe'
 $env:CGO_ENABLED = '0'
 $env:GOARCH = 'amd64'
-go build -mod=readonly -trimpath -tags 'mygo_experiment_mpv,mygo_compare_danmaku,mygo_compare_output' -o $exe .
+go build -mod=readonly -trimpath -tags 'mygo_experiment_mpv,mygo_compare_danmaku,mygo_compare_output' -ldflags=-H=windowsgui -o $exe .
 if ($LASTEXITCODE) { throw 'Build failed' }
 $exeHash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
 python (Join-Path $kit 'make_fixture.py') $normal
