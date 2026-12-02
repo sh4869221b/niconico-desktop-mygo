@@ -466,7 +466,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 				}
 			})
 		})
-		if n.backendDiagnostic != nil && !fixtureOutputHideBackendDetails(b.nativeFixture != "") {
+		if n.backendDiagnostic != nil && !b.nativeComparisonUI && !fixtureOutputHideBackendDetails(b.nativeFixture != "") {
 			ui.Text(c, n.backendDiagnostic()).FontSize(11).Wrap()
 		}
 		if b.nativeAudioNotice != "" {

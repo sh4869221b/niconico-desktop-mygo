@@ -86,6 +86,7 @@ type browser struct {
 	epoch                        uint64
 	player                       *playerWindow
 	nativeFixture                string
+	nativeComparisonUI           bool
 	observeFixtureDanmaku        func(reduceMotion, shown bool, policy string)
 	playbackRequest              uint64
 	playMode                     playbackMode
@@ -113,7 +114,7 @@ type browser struct {
 func main() {
 	if !startNativeExperiment(os.Args[1:]) {
 		mygo.App.SetName(appName)
-		b := &browser{index: -1, showLibrary: true}
+		b := &browser{index: -1, showLibrary: true, nativeComparisonUI: nativeComparisonUIEnabled()}
 		initial := home
 		if len(os.Args) > 1 && nicourl.ParseNavigation(os.Args[1]) != nil {
 			initial = os.Args[1]
