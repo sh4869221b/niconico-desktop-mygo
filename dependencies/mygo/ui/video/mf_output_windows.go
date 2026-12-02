@@ -17,6 +17,17 @@ func (e *mfEngine) outputVideoTick(hr uintptr, pts int64, startup bool) {
 	}
 }
 
+func (e *mfEngine) outputMediaClock() {
+	tr := compareoutput.Active()
+	if tr == nil || tr.MF == nil || tr.MF.Reason != "" || tr.MF.Clock == nil || tr.MF.Clock.Reason != "" {
+		return
+	}
+	enter := compareoutput.Tick()
+	seconds := callGetDouble(e.engine, engineGetCurrentTime)
+	returned := compareoutput.Tick()
+	tr.MF.SampleClock(e.output.tick, enter, returned, seconds)
+}
+
 func (e *mfEngine) outputTransfer(texture uint64, stage string, acquire, transfer, release uintptr) {
 	tr := compareoutput.Active()
 	if tr == nil {

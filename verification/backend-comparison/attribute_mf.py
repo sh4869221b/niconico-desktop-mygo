@@ -1,4 +1,4 @@
-"""Locate fixed unheld synthetic IDs at Media Foundation application boundaries."""
+"""Locate fixed synthetic presentation slots at Media Foundation application boundaries."""
 
 import argparse
 from bisect import bisect_left
@@ -9,9 +9,10 @@ from pathlib import Path
 from statistics import median_low
 import subprocess
 
-from analyze_output import SCHEMA, assess, identify_fixture, require, uint, verify_geometry
+from analyze_output import GAP_MS, HOLD_LIMIT_MS, SCHEMA, assess, identify_fixture, manifest_for_fps, require, uint, verify_geometry
 from fixture_frames import presentation_timestamps, read_markers
-from make_fixture import DURATION, FPS
+from make_fixture import DURATION, FPS, hold_frames
+from mf_stage_clock import observations
 from verify_pair import is_digest, mapping, positive_int, read_json
 
 
@@ -27,20 +28,32 @@ LOCAL_READ_FAILURES = ("marker-map-failed", "marker-map-invalid", "marker-unread
                        "marker-staging-full", "marker-staging-create-failed", "marker-outside-dirty-scissors")
 
 
-def make_reference(root, receipt):
+def markers_for_slots(fps, hold):
+    treatment = hold_frames(fps)
+    return [treatment["replacement"] if hold and treatment["first"] <= i <= treatment["last"] else i
+            for i in range(DURATION * fps)]
+
+
+def make_reference(root, receipt, fps=FPS, hold=False):
     playlist = root / "high/index.m3u8"
-    timestamps = presentation_timestamps(playlist, FPS, DURATION)
-    require(read_markers(playlist, ID_COUNT) == list(range(ID_COUNT)), "reference marker IDs diverge from presentation order")
-    return {"schema": REFERENCE, "fixture_receipt_sha256": receipt, "validated_marker_count": ID_COUNT,
-            "relative_pts_100ns": [round((t - timestamps[0]) * 10_000_000) for t in timestamps]}
+    timestamps = presentation_timestamps(playlist, fps, DURATION)
+    markers = read_markers(playlist, DURATION * fps)
+    require(markers == markers_for_slots(fps, hold), "reference marker IDs diverge from presentation order")
+    return {"schema": REFERENCE, "fixture_receipt_sha256": receipt, "validated_marker_count": len(markers),
+            "relative_pts_100ns": [round((t - timestamps[0]) * 10_000_000) for t in timestamps],
+            "fixture_fps": fps, "video_hold": hold, "slot_marker_ids": markers}
 
 
-def reference_pts(reference, receipt):
+def reference_pts(reference, receipt, fps, hold, markers):
     require(reference.get("schema") == REFERENCE and reference.get("fixture_receipt_sha256") == receipt and
-            reference.get("validated_marker_count") == ID_COUNT, "reference identity or coverage unverified")
+            reference.get("validated_marker_count") == len(markers), "reference identity or coverage unverified")
+    if fps != FPS or hold or any(key in reference for key in ("fixture_fps", "video_hold", "slot_marker_ids")):
+        require(type(reference.get("fixture_fps")) is int and reference["fixture_fps"] == fps and
+                reference.get("video_hold") is hold and reference.get("slot_marker_ids") == markers,
+                "reference does not prove slot-to-marker mapping for this fixture")
     pts = reference.get("relative_pts_100ns")
-    require(isinstance(pts, list) and len(pts) == ID_COUNT and
-            all(uint(t) and t == round(Fraction(i * 10_000_000, FPS)) for i, t in enumerate(pts)),
+    require(isinstance(pts, list) and len(pts) == len(markers) and
+            all(uint(t) and t == round(Fraction(i * 10_000_000, fps)) for i, t in enumerate(pts)),
             "invalid reference PTS table")
     return pts
 
@@ -81,7 +94,7 @@ def ticks_and_generations(trace):
     return ticks, generations
 
 
-def draw_rows(trace, generations):
+def draw_rows(trace, generations, fps):
     rows = trace.get("rows")
     require(isinstance(rows, list) and 1 <= len(rows) <= TICK_LIMIT and all(isinstance(row, dict) for row in rows),
             "draw ledger unverified")
@@ -112,8 +125,8 @@ def draw_rows(trace, generations):
         elif ref == seq:
             require(outcome in READ_OUTCOMES and positive_int(read_q) and q <= read_q, "marker result missing")
             if outcome == "decoded":
-                require(uint(marker) and marker < ID_COUNT and
-                        type(marker_pts) is int and marker_pts == marker * 10**9 // FPS, "unverified paired marker")
+                require(uint(marker) and marker < DURATION * fps and
+                        type(marker_pts) is int and marker_pts == marker * 10**9 // fps, "unverified paired marker")
                 require(gen not in paired, "generation sampled twice")
                 paired[gen] = marker
             else:
@@ -125,12 +138,12 @@ def draw_rows(trace, generations):
     return by_generation, paired
 
 
-def anchor(ticks, generations, paired, pts, interval):
+def anchor(ticks, generations, paired, pts, interval, markers, ambiguous_marker, fps):
     first, last = interval
     candidates = [(i, generations[g]["pts_100ns"] - pts[i], generations[g]["tick_return_qpc"])
-                  for g, i in paired.items() if not generations[g].get("startup", False)]
-    left = [row for row in candidates if first - 360 <= row[0] < first]
-    right = [row for row in candidates if last < row[0] <= last + 360]
+                  for g, i in paired.items() if i != ambiguous_marker and not generations[g].get("startup", False)]
+    left = [row for row in candidates if first - 6 * fps <= row[0] < first]
+    right = [row for row in candidates if last < row[0] <= last + 6 * fps]
     require(len({r[0] for r in left}) >= ANCHORS_PER_SIDE and len({r[0] for r in right}) >= ANCHORS_PER_SIDE,
             "insufficient independent PTS/marker anchors surrounding interval")
     offset = median_low([row[1] for row in left + right])
@@ -151,7 +164,7 @@ def anchor(ticks, generations, paired, pts, interval):
                 "unmapped, repeated or reversed MF PTS inside bracket")
         last_id = match
         gen = row.get("generation", 0)
-        require(gen not in paired or paired[gen] == match, "generation marker disagrees with mapped MF PTS")
+        require(gen not in paired or paired[gen] == markers[match], "generation marker disagrees with mapped MF PTS")
         ordered[match] = row
     require(min(ordered) < first and max(ordered) > last, "MF tick bracket does not cover measurement interval")
     return bracket, ordered, (len(left), len(right))
@@ -175,12 +188,12 @@ def locus(tick, draws, marker):
     return "observed-at-app-output"
 
 
-def verified_boundaries(trace, reference, receipt, interval):
+def verified_boundaries(trace, reference, receipt, interval, fps=FPS, hold=False):
     require(trace.get("schema") == SCHEMA and trace.get("backend") == "mf" and
             trace.get("fixture_receipt_sha256") == receipt and is_digest(trace.get("exe_sha256")),
             "MF synthetic trace identity unverified")
     rate = trace.get("fixture_fps", FPS)
-    require(type(rate) is int and rate == FPS, "MF attribution requires the existing 60 fps fixture")
+    require(type(rate) is int and rate == fps and (fps == 30 or fps == FPS and not hold), "wrong MF fixture cadence or treatment")
     hz = trace.get("qpc_hz")
     require(positive_int(hz) and type(trace.get("end_qpc_hz")) is int and
             hz == trace["end_qpc_hz"] and hz <= 10**10, "invalid trace clock")
@@ -189,18 +202,68 @@ def verified_boundaries(trace, reference, receipt, interval):
     failures = mapping(trace.get("geometry_failures"))
     require(set(failures) <= {"marker-outside-dirty-scissors"}, "renderer geometry failed outside a marker copy")
     verify_geometry(trace)
-    pts = reference_pts(reference, receipt)
+    markers = markers_for_slots(fps, hold)
+    pts = reference_pts(reference, receipt, fps, hold, markers)
     ticks, generations = ticks_and_generations(trace)
-    by_generation, paired = draw_rows(trace, generations)
-    bracket, matched, anchors = anchor(ticks, generations, paired, pts, interval)
+    by_generation, paired = draw_rows(trace, generations, fps)
+    ambiguous_marker = hold_frames(fps)["replacement"] if hold else None
+    bracket, matched, anchors = anchor(ticks, generations, paired, pts, interval, markers, ambiguous_marker, fps)
     return hz, pts, by_generation, paired, bracket, matched, anchors
 
 
-def analyze(trace, reference, receipt, interval):
-    hz, _, by_generation, paired, bracket, matched, anchors = verified_boundaries(trace, reference, receipt, interval)
+def hold_observations(treatment, matched, by_generation, rows, hz):
+    first, last, marker = (treatment[key] for key in ("first", "last", "replacement"))
+    result = {"programmed_slots_inclusive": [first, last], "held_marker": marker,
+              "repeat_slots_returned": [slot for slot in range(first, last + 1) if slot in matched],
+              "marker_boundary": {"status": "unknown"}}
+    # Use the first confirmed occurrence of the held content, matching the
+    # original output metric. Its presentation slot can be a repeated slot.
+    endpoints = []
+    for slots, content in ((range(marker, last + 1), marker), ([last + 1], last + 1)):
+        candidates = [(slot, row) for slot in slots
+                      for row in by_generation.get(matched.get(slot, {}).get("generation"), ())
+                      if row.get("marker") == content and row["attempts"] == 1 and row["hresult"] == 0]
+        if not candidates:
+            return result
+        endpoints.append(min(candidates, key=lambda pair: pair[1]["seq"]))
+    (slot_a, row_a), (slot_b, row_b) = endpoints
+    present_a, present_b = row_a["present_return_qpc"], row_b["present_return_qpc"]
+    if present_a < present_b:
+        between = rows[row_a["seq"]:row_b["seq"]-1]
+        if any(row["attempts"] != 1 or row["hresult"] != 0 or row.get("marker") not in (None, marker) or
+               row.get("marker_read", "") not in ("", "decoded") for row in between):
+            return result
+        gap = (present_b - present_a) * 1000 / hz
+        result["marker_boundary"] = {"status": "measured", "from": marker, "to": last + 1,
+                                     "presentation_slots": [slot_a, slot_b], "present_return_ms": gap,
+                                     "inside_timing_band": GAP_MS <= gap <= HOLD_LIMIT_MS}
+    return result
+
+
+def neighboring_polls(missing, matched, bracket, hz):
+    ordered = list(matched)
+    first_seq = bracket[0]["seq"]
+    nearest = {}
+    for slot in missing:
+        i = bisect_left(ordered, slot)
+        left, right = ordered[i-1], ordered[i]
+        lo, hi = matched[left]["seq"], matched[right]["seq"]
+        polls = bracket[lo-first_seq:hi-first_seq+1]
+        worst = max(b["tick_return_qpc"] - a["tick_return_qpc"] for a, b in zip(polls, polls[1:]))
+        nearest[slot] = {"returned_slots_before_after": [left, right], "poll_seq_before_after": [lo, hi],
+                         "max_adjacent_poll_gap_ms": worst * 1000 / hz,
+                         "intervening_s_false": sum(row["tick_hresult"] == 1 for row in polls[1:-1])}
+    return nearest
+
+
+def analyze(trace, reference, receipt, interval, fps=FPS, hold=False):
+    hz, _, by_generation, paired, bracket, matched, anchors = verified_boundaries(trace, reference, receipt, interval, fps, hold)
+    treatment = hold_frames(fps)
     totals, missing, detail = Counter(), defaultdict(list), Counter()
     first, last = interval
     for i in range(first, last + 1):
+        if hold and treatment["first"] <= i <= treatment["last"]:
+            continue
         tick = matched.get(i, {})
         gen = tick.get("generation", 0)
         draws = by_generation[gen]
@@ -212,8 +275,8 @@ def analyze(trace, reference, receipt, interval):
                 if label:
                     detail[label] += 1
     max_poll_gap = max(b["tick_return_qpc"] - a["tick_return_qpc"] for a, b in zip(bracket, bracket[1:]))
-    decision = assess(trace, receipt, interval, False)
-    return {
+    decision = assess(trace, receipt, interval, hold, fps)
+    result = {
         "status": "attributed-at-application-boundaries", "interval_ids_inclusive": list(interval),
         "app_output_admission": decision["status"], "app_output_control": decision.get("control", "unknown"),
         "counts": dict(totals), "missing_ids_by_first_unproven_boundary": dict(missing),
@@ -223,11 +286,18 @@ def analyze(trace, reference, receipt, interval):
         "bracket_tick_s_false": sum(row["tick_hresult"] == 1 for row in bracket),
         "bracket_max_poll_gap_ms": max_poll_gap * 1000 / hz,
     }
+    if fps == 30:
+        result.update(fixture_fps=fps, treatment="hold" if hold else "normal",
+                      not_returned_poll_context=neighboring_polls(missing.get("not-returned-by-polled-mf-tick", ()), matched, bracket, hz),
+                      media_clock=observations(trace["mf_stages"], bracket, matched, sorted(i for ids in missing.values() for i in ids), hz))
+    if hold:
+        result["intentional_hold"] = hold_observations(treatment, matched, by_generation, trace["rows"], hz)
+    return result
 
 
-def review(trace, reference, receipt, interval):
+def review(trace, reference, receipt, interval, fps=FPS, hold=False):
     try:
-        return analyze(mapping(trace), mapping(reference), receipt, interval)
+        return analyze(mapping(trace), mapping(reference), receipt, interval, fps, hold)
     except (KeyError, TypeError, ValueError, OverflowError) as e:
         return {"status": "unknown", "reason": str(e), "app_output_admission": "unknown"}
 
@@ -235,24 +305,25 @@ def review(trace, reference, receipt, interval):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fixture", required=True, type=Path)
+    parser.add_argument("--fps", type=int, choices=(30, FPS), default=FPS)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--write-reference", type=Path)
     mode.add_argument("--trace", type=Path)
     parser.add_argument("--reference", type=Path)
     args = parser.parse_args()
-    manifest = read_json(Path(__file__).with_name("pair.json"))
+    manifest = manifest_for_fps(read_json(Path(__file__).with_name("pair.json")), args.fps)
     try:
         receipt, hold = identify_fixture(args.fixture, manifest)
-        require(not hold, "MF attribution requires an unheld 60 fps fixture")
+        require(not hold or args.fps == 30, "held fixture attribution requires 30 fps")
         if args.write_reference:
-            reference = make_reference(args.fixture, receipt)
+            reference = make_reference(args.fixture, receipt, args.fps, hold)
             with args.write_reference.open("x", encoding="utf-8") as out:
                 json.dump(reference, out, indent=2)
-            result = {"status": "verified-reference", "fixture_receipt_sha256": receipt, "frame_count": ID_COUNT}
+            result = {"status": "verified-reference", "fixture_receipt_sha256": receipt, "frame_count": DURATION * args.fps}
         else:
             require(args.reference is not None, "--reference is required with --trace")
             result = review(read_json(args.trace), read_json(args.reference), receipt,
-                            manifest["fixture"]["content_frame_ids_inclusive"])
+                            manifest["fixture"]["content_frame_ids_inclusive"], args.fps, hold)
     except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as e:
         result = {"status": "unknown", "reason": str(e), "app_output_admission": "unknown"}
     print(json.dumps(result, indent=2))

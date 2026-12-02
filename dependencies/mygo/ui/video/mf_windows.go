@@ -553,6 +553,7 @@ func (e *mfEngine) Frame(now time.Time) (media.Picture, bool, bool) {
 		}
 	}
 	e.traceMeasure58Frame(tick, pts, changed, decision, stepStamp, step)
+	e.outputMediaClock()
 	return e.picture(changed)
 }
 

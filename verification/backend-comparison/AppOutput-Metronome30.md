@@ -61,6 +61,8 @@ python (Join-Path $kit 'analyze_output.py') --fps 30 --fixture $fixture --trace 
 
 保持対照で MF の初回映像期限に達した場合、[固定30 fpsのMF初回映像診断](AppOutput-MF-Startup.md)で初回処理と保持検出を切り分ける。
 
+初回映像と保持境界が取れても他の連番が欠ける場合は、[30 fps保持のMF段階診断](AppOutput-MF-Hold-Stages.md)で欠落の境界を調べる。長尺比較の条件も同じ手順に記載した。
+
 ## 60 fpsの MF 未返却を調べる
 
 既存の MF 台帳・元の無注入 HLS・その参照表が残っている端末で、再生せず次を実行する。参照表の作り方は [MF の境界ごとの診断](AppOutput-MF-Stages.md) にある。

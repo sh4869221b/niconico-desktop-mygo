@@ -20,10 +20,22 @@ func prepareFixtureOutput(root *os.Root, args []string) ([]string, error) {
 	if len(args) == 0 || args[0] != "--diagnostic-output" {
 		return args, nil
 	}
-	startup := len(args) == 5 && args[4] == "--diagnostic-mf-startup"
-	if !fixtureDanmakuDiagnostic || (len(args) != 4 && !startup) || !filepath.IsAbs(args[1]) || args[2] != "--diagnostic-danmaku-on" {
-		return nil, errors.New("usage: --libmpv-fixture <synthetic HLS directory> --diagnostic-output <new absolute JSON path> --diagnostic-danmaku-on <new absolute JSON path> [--diagnostic-mf-startup]")
+	if !fixtureDanmakuDiagnostic || len(args) < 4 || !filepath.IsAbs(args[1]) || args[2] != "--diagnostic-danmaku-on" {
+		return nil, errors.New("usage: --libmpv-fixture <synthetic HLS directory> --diagnostic-output <new absolute JSON path> --diagnostic-danmaku-on <new absolute JSON path> [--diagnostic-mf-startup] [--diagnostic-mf-stages] [--diagnostic-mf-clock]")
 	}
+	flags := make(map[string]bool, 3)
+	for _, flag := range args[4:] {
+		switch flag {
+		case "--diagnostic-mf-startup", "--diagnostic-mf-stages", "--diagnostic-mf-clock":
+			if flags[flag] {
+				return nil, errors.New("duplicate MF diagnostic flag")
+			}
+			flags[flag] = true
+		default:
+			return nil, errors.New("unknown MF diagnostic flag")
+		}
+	}
+	startup, stages, clock := flags["--diagnostic-mf-startup"], flags["--diagnostic-mf-stages"], flags["--diagnostic-mf-clock"]
 	if os.Getenv("MYGO_UNCAPPED") != "" {
 		return nil, errors.New("output fixture requires normal paced presents")
 	}
@@ -59,16 +71,26 @@ func prepareFixtureOutput(root *os.Root, args []string) ([]string, error) {
 	if startup && (backend != "mf" || receipt.FPS != 30) {
 		return nil, errors.New("startup diagnostics require the fixed MF 30 fps fixture")
 	}
+	if stages || clock {
+		var hold struct{ First, Last, Replacement int }
+		if !stages || backend != "mf" || receipt.FPS != 30 || json.Unmarshal(receipt.Hold, &hold) != nil ||
+			hold.First != 300 || hold.Last != 305 || hold.Replacement != 299 {
+			return nil, errors.New("MF stage diagnostics require the fixed 30 fps hold; clock also requires stages")
+		}
+	}
 	out, err := os.OpenFile(args[1], os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return nil, errors.New("could not create the new output receipt")
 	}
-	if err := compareoutput.Start(backend, fmt.Sprintf("%x", sha256.Sum256(payload)), exeSHA, receipt.FPS, len(receipt.Hold) == 0); err != nil {
+	if err := compareoutput.Start(backend, fmt.Sprintf("%x", sha256.Sum256(payload)), exeSHA, receipt.FPS, stages || receipt.FPS == 60 && len(receipt.Hold) == 0); err != nil {
 		out.Close()
 		return nil, err
 	}
 	if startup {
 		compareoutput.Active().MFStartup = compareoutput.NewMFStartup()
+	}
+	if clock {
+		compareoutput.Active().MF.EnableClock()
 	}
 	mygo.App.OnQuit(func() {
 		result := compareoutput.Finish()

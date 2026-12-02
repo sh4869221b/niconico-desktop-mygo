@@ -1,6 +1,9 @@
 package compareoutput
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 func TestMFGenerationTracksCopyNotTextureSlot(t *testing.T) {
 	m := newMFStages()
@@ -58,5 +61,46 @@ func TestMFTransferFailureCannotPublishGeneration(t *testing.T) {
 	m.Transfer(first, 7, "copied", 21, 0, 0, 0)
 	if second.Generation != 0 || m.Reason != "mf-transfer-unpaired" {
 		t.Fatal("stale poll bound to a later transfer")
+	}
+}
+
+func TestMFClockReadUsesExistingSteadyPollAndKeepsInvalidPositionSeparate(t *testing.T) {
+	m := newMFStages()
+	first := m.Poll(1, 0, 0, 10, false)
+	m.Transfer(first, 7, "copied", 12, 0, 0, 0)
+	m.SampleClock(first, 13, 14, .25)
+	if m.Clock != nil {
+		t.Fatal("clock was enabled without opt-in")
+	}
+	m.EnableClock()
+	m.SampleClock(first, 13, 14, .25)
+	if got := m.Clock.Samples[0]; got != (MFClockSample{Seq: 1, Enter: 13, Return: 14, Position: 2_500_000, Valid: true}) {
+		t.Fatalf("wrong poll/clock pairing: %+v", got)
+	}
+	second := m.Poll(1, 1, -1, 20, false)
+	m.SampleClock(second, 21, 23, math.NaN())
+	if got := m.Clock.Samples[1]; got.Valid || got.Position != 0 || m.Reason != "" {
+		t.Fatalf("invalid clock spoiled tick evidence: %+v", got)
+	}
+	m.SampleClock(first, 24, 25, .5)
+	if m.Clock.Reason != "mf-media-clock-unpaired" || m.Reason != "" || len(m.Clock.Samples) != 2 {
+		t.Fatal("unpaired sample must fail only the optional clock ledger")
+	}
+}
+
+func TestMFClockCannotPrecedeTransferOrSampleStartup(t *testing.T) {
+	for _, startup := range []bool{false, true} {
+		m := newMFStages()
+		m.EnableClock()
+		row := m.Poll(1, 0, 0, 10, startup)
+		m.Transfer(row, 7, "copied", 15, 0, 0, 0)
+		enter := int64(14)
+		if startup {
+			enter = 16
+		}
+		m.SampleClock(row, enter, 18, 1)
+		if m.Clock.Reason == "" || len(m.Clock.Samples) != 0 || m.Reason != "" {
+			t.Fatal("invalid sample should neither be recorded nor change the stage ledger")
+		}
 	}
 }

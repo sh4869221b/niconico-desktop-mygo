@@ -90,7 +90,7 @@ func Start(backend, mediaSHA, exeSHA string, fps int, mfStages bool) error {
 	slices.Sort(pairs[:])
 	active = &Trace{Schema: "mygo-app-output-qpc-v2", Backend: backend, MediaSHA: mediaSHA, ExeSHA: exeSHA, FPS: fps,
 		Hz: hz, PairTicks: pairs[len(pairs)/2], Rows: make([]Row, 0, limit)}
-	if mfStages && backend == "mf" && fps == 60 {
+	if mfStages && backend == "mf" {
 		active.MF = newMFStages()
 	}
 	return nil

@@ -1,5 +1,7 @@
 package compareoutput
 
+import "math"
+
 const mfTickLimit = 8192
 
 // MFTick records one application poll. PTS is meaningful for S_OK; the
@@ -26,10 +28,49 @@ type MFStages struct {
 	Ticks  []MFTick `json:"ticks"`
 	Closed int64    `json:"closed_qpc,omitempty"`
 	Reason string   `json:"failure,omitempty"`
+	Clock  *MFClock `json:"media_clock,omitempty"`
 
 	owner      uint64
 	generation int
 	textures   map[uint64]*MFTick
+}
+
+type MFClock struct {
+	Samples []MFClockSample `json:"samples"`
+	Reason  string          `json:"failure,omitempty"`
+}
+
+type MFClockSample struct {
+	Seq      int   `json:"seq"`
+	Enter    int64 `json:"enter_qpc"`
+	Return   int64 `json:"return_qpc"`
+	Position int64 `json:"position_100ns"`
+	Valid    bool  `json:"position_valid"`
+}
+
+func (m *MFStages) EnableClock() {
+	m.Clock = &MFClock{Samples: make([]MFClockSample, 0, mfTickLimit)}
+}
+
+// SampleClock attaches one independent read to the existing poll. Capture
+// occurs after the poll's transfer so the extra call cannot delay that copy.
+func (m *MFStages) SampleClock(row *MFTick, enter, returned int64, seconds float64) {
+	c := m.Clock
+	if c == nil || c.Reason != "" {
+		return
+	}
+	if row == nil || row.Startup || len(m.Ticks) == 0 || row != &m.Ticks[len(m.Ticks)-1] ||
+		enter < max(row.QPC, row.TransferAt) || enter <= 0 || returned < enter || len(c.Samples) == cap(c.Samples) ||
+		(len(c.Samples) > 0 && row.Seq <= c.Samples[len(c.Samples)-1].Seq) {
+		c.Reason = "mf-media-clock-unpaired"
+		return
+	}
+	s := MFClockSample{Seq: row.Seq, Enter: enter, Return: returned}
+	// Keep nonfinite or out-of-range values out of the fixture receipt.
+	if seconds >= 0 && seconds <= 60 {
+		s.Position, s.Valid = int64(math.Round(seconds*10_000_000)), true
+	}
+	c.Samples = append(c.Samples, s)
 }
 
 func newMFStages() *MFStages {
