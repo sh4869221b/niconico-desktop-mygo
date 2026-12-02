@@ -273,6 +273,7 @@ func (b *browser) drawNative(c *ui.Context) {
 		return
 	}
 	r, p := b.navigation[b.index], b.result
+	b.playNativeGuestDetail(r)
 	message := b.resultStatus(r)
 	if message != b.announcedResult || b.epoch != b.announcedResultEpoch {
 		b.announcedResult, b.announcedResultEpoch = message, b.epoch

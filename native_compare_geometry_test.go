@@ -73,10 +73,10 @@ func TestNativeGeometryReceiptTreatsSurfacesIndependentlyAndDoesNotOverwrite(t *
 		t.Fatal("video preparation was hidden by stable comments")
 	}
 	path := filepath.Join(t.TempDir(), "receipt.json")
-	if err := writeNativeGeometry(path, receipt); err != nil {
+	if err := writeNewComparisonJSON(path, receipt); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeNativeGeometry(path, nativeGeometryReceipt{}); err == nil {
+	if err := writeNewComparisonJSON(path, nativeGeometryReceipt{}); err == nil {
 		t.Fatal("existing receipt was overwritten")
 	}
 	data, err := os.ReadFile(path)
@@ -104,5 +104,40 @@ func TestNativeGeometryRequiresComparisonModeAndNewAbsolutePath(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("a file was created before operator capture")
+	}
+}
+
+func TestNativeGeometryAutomaticCaptureWaitsForSettledCommentCanvas(t *testing.T) {
+	stream, err := ui.NewVideoPlayer(danmakuTestVideo{image.NewRGBA(image.Rect(0, 0, 160, 90))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	var receipts []nativeGeometryReceipt
+	g := &nativeGeometryProbe{auto: true, backend: "mf", emit: func(e nativeGeometryReceipt) { receipts = append(receipts, e) }}
+	b := &browser{nativeComparisonUI: true, nativeDisplay: nativeDisplayPreferences{Danmaku: "show"}, nativeGeometry: g}
+	comments := []timedComment{{Body: "synthetic later overlay", VposMs: 4000, Commands: []string{"ue", "red"}}}
+	n := &nativePlayer{stream: stream, recorded: true, displayPending: true, allComments: comments, allCues: makeDanmakuCues(comments)}
+	n.applyCommentNG(nil)
+	p := &playerWindow{native: n}
+	view := ui.NewTesterWith(func(c *ui.Context) { b.drawPlayer(p, c) }, 1044, 661,
+		ui.TesterOptions{Now: time.Unix(10, 0)})
+	if g.attempts != 1 || len(receipts) != 0 {
+		t.Fatalf("geometry finalized before the comment canvas painted: %d, %+v", g.attempts, receipts)
+	}
+	view.Advance(2990 * time.Millisecond)
+	if g.attempts != 1 {
+		t.Fatal("automatic probe retried before its bounded delay")
+	}
+	stream.Seek(5 * time.Second)
+	view.Advance(100 * time.Millisecond)
+	view.Frame()
+	if len(receipts) != 1 || !receipts[0].VideoSettled || !receipts[0].CommentsSettled || receipts[0].Samples != 2 || g.attempts != 2 {
+		t.Fatalf("automatic probe did not retain a settled two-paint result: attempts %d, receipts %+v", g.attempts, receipts)
+	}
+	g.expireAuto()
+	view.Frame()
+	if len(receipts) != 1 {
+		t.Fatal("successful receipt was replaced at the warmup boundary")
 	}
 }

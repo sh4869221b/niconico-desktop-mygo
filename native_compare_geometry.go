@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -37,11 +38,15 @@ type nativeGeometryReceipt struct {
 }
 
 type nativeGeometryProbe struct {
-	target *nativePlayer
-	stream *ui.VideoPlayer
-	first  *nativeGeometryPaint
-	done   bool
-	emit   func(nativeGeometryReceipt)
+	auto     bool
+	backend  string
+	attempts int
+	retryAt  time.Time
+	target   *nativePlayer
+	stream   *ui.VideoPlayer
+	first    *nativeGeometryPaint
+	done     bool
+	emit     func(nativeGeometryReceipt)
 }
 
 type nativeGeometryPaint struct {
@@ -64,7 +69,7 @@ func (b *browser) configureNativeGeometry() error {
 	}
 	b.nativeGeometry = &nativeGeometryProbe{emit: func(receipt nativeGeometryReceipt) {
 		go func() {
-			if err := writeNativeGeometry(path, receipt); err != nil {
+			if err := writeNewComparisonJSON(path, receipt); err != nil {
 				fmt.Fprintln(os.Stderr, "could not write the comparison geometry receipt")
 			}
 		}()
@@ -72,7 +77,7 @@ func (b *browser) configureNativeGeometry() error {
 	return nil
 }
 
-func writeNativeGeometry(path string, receipt nativeGeometryReceipt) error {
+func writeNewComparisonJSON(path string, receipt any) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
@@ -90,13 +95,22 @@ func (b *browser) captureNativeGeometry(c *ui.Context, n *nativePlayer, root ui.
 		return nil
 	}
 	if g.target == nil {
-		c.OnWindowShortcut(ui.Ctrl|ui.Shift, ui.KeyF8, func() {
-			if g.target == nil && !c.ShortcutRepeated() {
-				g.target, g.stream = n, n.stream
-				c.Invalidate()
-			}
-		})
-		return nil
+		if !g.auto {
+			c.OnWindowShortcut(ui.Ctrl|ui.Shift, ui.KeyF8, func() {
+				if g.target == nil && !c.ShortcutRepeated() {
+					g.target, g.stream = n, n.stream
+					c.Invalidate()
+				}
+			})
+			return nil
+		}
+		if c.Now().Before(g.retryAt) || n.stream == nil || !n.stream.Ready() || n.stream.Preparing() ||
+			n.stream.Buffering() || !n.stream.Playing() || !n.showComments || n.hideCommentPanel || n.follow.manual ||
+			n.commentsLoading || n.commentsFailed || len(n.comments) == 0 {
+			return nil
+		}
+		g.target, g.stream = n, n.stream
+		g.attempts++
 	}
 	sample := &nativeGeometryPaint{}
 	visible := !c.WindowHidden()
@@ -116,16 +130,30 @@ func (b *browser) captureNativeGeometry(c *ui.Context, n *nativePlayer, root ui.
 			c.Invalidate() // Request exactly one further full view build.
 			return
 		}
-		g.done = true
 		backend := "mf"
 		if n.backendLabel == "libmpv" {
 			backend = "libmpv-d3d11"
 		}
 		result := settledNativeGeometry(backend, *g.first, *sample)
 		g.target, g.stream, g.first = nil, nil, nil
+		if g.auto && !(result.VideoSettled && result.CommentsSettled) && g.attempts < 40 {
+			const retryDelay = 3 * time.Second
+			g.retryAt = c.Now().Add(retryDelay)
+			c.After(retryDelay)
+			return
+		}
+		g.done = true
 		g.emit(result)
 	})
 	return sample
+}
+
+func (g *nativeGeometryProbe) expireAuto() {
+	if g.auto && !g.done {
+		g.done = true
+		g.target, g.stream, g.first = nil, nil, nil
+		g.emit(nativeGeometryReceipt{Schema: "mygo-native-comparison-geometry-v1", Backend: g.backend})
+	}
 }
 
 func settledNativeGeometry(backend string, first, last nativeGeometryPaint) nativeGeometryReceipt {

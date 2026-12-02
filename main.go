@@ -88,6 +88,7 @@ type browser struct {
 	nativeFixture                string
 	nativeComparisonUI           bool
 	nativeGeometry               *nativeGeometryProbe
+	nativeGuest                  *nativeGuestRun
 	observeFixtureDanmaku        func(reduceMotion, shown bool, policy string)
 	playbackRequest              uint64
 	playMode                     playbackMode
@@ -113,12 +114,19 @@ type browser struct {
 }
 
 func main() {
+	var b *browser
 	if !startNativeExperiment(os.Args[1:]) {
 		mygo.App.SetName(appName)
-		b := &browser{index: -1, showLibrary: true, nativeComparisonUI: nativeComparisonUIEnabled()}
-		if err := b.configureNativeGeometry(); err != nil {
+		b = &browser{index: -1, showLibrary: true, nativeComparisonUI: nativeComparisonUIEnabled()}
+		if err := b.configureNativeGuest(os.Args[1:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
+		}
+		if b.nativeGuest == nil {
+			if err := b.configureNativeGeometry(); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(2)
+			}
 		}
 		initial := home
 		if len(os.Args) > 1 && nicourl.ParseNavigation(os.Args[1]) != nil {
@@ -126,7 +134,13 @@ func main() {
 		}
 		mygo.App.WhenReady(func() { b.start(initial) })
 	}
-	if err := mygo.App.Run(); err != nil {
+	err := mygo.App.Run()
+	if b != nil {
+		if receiptErr := b.finishNativeGuest(err); err == nil && receiptErr != nil {
+			err = receiptErr
+		}
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -179,6 +193,7 @@ func (b *browser) start(initial string) {
 		StateKey: "main", Title: appName + " " + version, Width: 1260, Height: 850, MinWidth: 640, MinHeight: 520,
 		Content: ui.View(b.draw), Page: mygo.PageOptions{DevTools: mygo.DevToolsDisabled},
 	})
+	b.waitForNativeGuestGUI()
 	_ = b.win.SetIcon(appIconPNG)
 	if b.storeWarning == "" {
 		b.startLibrarySaves(mygo.RunOnMain)
@@ -197,8 +212,16 @@ func (b *browser) start(initial string) {
 			event.PreventDefault()
 		}
 	})
-	b.session = mygo.NewSession("niconico-desktop-mygo")
+	if b.nativeGuest != nil {
+		b.session = mygo.NewEphemeralSession()
+		b.loginState = loginGuest
+	} else {
+		b.session = mygo.NewSession("niconico-desktop-mygo")
+	}
 	b.catalog = newCatalog(func(target string) (*http.Cookie, error) {
+		if b.nativeGuest != nil {
+			return nil, errSignIn
+		}
 		return readSessionCookie(b.session.Cookies.List, target, time.Now())
 	})
 	b.thumbnails = newThumbnails(func() {
@@ -224,8 +247,12 @@ func (b *browser) start(initial string) {
 		}
 	})
 	b.openNative(routeFor(home), true)
-	b.watchLogin()
-	b.checkLogin()
+	if b.nativeGuest != nil {
+		b.startNativeGuestGUI()
+	} else {
+		b.watchLogin()
+		b.checkLogin()
+	}
 	if initial != home {
 		b.navigate(initial)
 	}

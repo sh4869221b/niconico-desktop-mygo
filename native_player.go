@@ -92,7 +92,11 @@ func (p *playerWindow) cancelNativeScrub() {
 }
 
 func (b *browser) loadNativePlayer(p *playerWindow, route screenRoute) {
-	b.loadNativePlayerQuality(p, route, qualityAuto, nil)
+	quality := qualityAuto
+	if b.nativeGuest != nil {
+		quality = qualityHigh
+	}
+	b.loadNativePlayerQuality(p, route, quality, nil)
 }
 
 func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, quality streamQuality, restore *nativeQualityState) {
@@ -112,7 +116,7 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 		return
 	}
 	var session *http.Cookie
-	if b.session != nil {
+	if b.session != nil && b.nativeGuest == nil {
 		session, _ = readPlaybackCookie(b.session.Cookies.List, time.Now())
 	}
 	active := func() bool { return !b.closed && b.player == p && p.native == n }
@@ -378,6 +382,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 			s = n.stream
 		}
 		if s == nil {
+			b.observeNativeGuestPlayback(p, n, 0, false)
 			ui.Column(c).Grow(1).FillWidth().Padding(20).Justify(ui.Center).Children(func() {
 				ui.Text(c, n.status).Role(ui.RoleStatus).Wrap()
 				if !n.loadingStream && ui.Button(c, "独自プレーヤーで再試行").Clicked() {
@@ -408,6 +413,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 		} else {
 			current = s.Position()
 		}
+		b.observeNativeGuestPlayback(p, n, current, confirmed)
 		compact := w < 780
 		var body ui.Element
 		if compact {
