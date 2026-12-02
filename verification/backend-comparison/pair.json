@@ -1,0 +1,41 @@
+{
+  "schema": "mygo-same-exe-short-pair-v1",
+  "repository": "sh4869221b/niconico-desktop-mygo",
+  "app_base_sha": "992d9b6baeba9bc6eb2e04b7d8fe576c9a3365ab",
+  "candidate": {
+    "ref": "diagnostics/backend-libmpv-v0111",
+    "sha": "5f5b078e146ec8398726bed4f499db98dbcf74a9",
+    "build_tag": "mygo_experiment_mpv",
+    "windows_arch": "amd64",
+    "entry": "--libmpv-fixture"
+  },
+  "pair_order": ["mf", "libmpv-d3d11"],
+  "max_attempts_per_lane": 1,
+  "backend_env": {"mf": null, "libmpv-d3d11": "libmpv-d3d11"},
+  "libmpv": {
+    "release": "https://github.com/mpv-player/mpv/releases/tag/v0.42.0",
+    "zip_sha256": "8e5f77430efc53ef175804ba6618527e3af0448a0dcabf04d3cc72659d1a6fce",
+    "dll_sha256": "94fb87247732c59915cd59808bc582e843a71c22214b7b6c1e5563aa8149cef4"
+  },
+  "fixture": {
+    "entry_playlist": "master.m3u8",
+    "only_media_playlist": "high/index.m3u8",
+    "native_size": [1920, 1080],
+    "frame_rate": 60,
+    "duration_seconds": 30,
+    "content_interval_seconds": [8, 18],
+    "content_frame_ids_inclusive": [480, 1079],
+    "video_marker": {"normalized_left": 0.125, "normalized_cell_width": 0.03125, "row_centers_y": [0.9, 0.9625], "white_guard_cells": [0, 15], "black_guard_cell": 1, "little_endian_cells_inclusive": [2, 14]}
+  },
+  "window": {"requested_outer_xywh_px": [80, 80, 1100, 760], "appdata_name": "Niconico Desktop MyGo Libmpv Fixture", "state_key": "player"},
+  "controls": {"danmaku": true, "comment_list": true, "follow": true, "volume_percent": 80, "muted": false, "rate": 1, "user_seeks": 0, "quality_changes": 0},
+  "comments": {"generator": "the same candidate fixture entry", "template": "合成コメント %02d 秒", "first_media_seconds": 2, "last_media_seconds": 70, "interval_seconds": 2},
+  "admission": {
+    "wgc_future_lead_max_us": 1000,
+    "wgc_stale_age_max_us": 2000000,
+    "app_media_anchor_max_us_when_used": 100,
+    "wgc_scope": "window-only",
+    "required_synthetic_cases": ["normal", "hold200", "drop-notification", "occluded", "stall-acquisition"],
+    "on_absent_or_rejected_evidence": "unknown"
+  }
+}
