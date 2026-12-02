@@ -20,14 +20,14 @@ func nativeVideoBackend() string {
 	return "Windows の動画再生機能"
 }
 
-func openNativeVideo(url string) (*ui.VideoPlayer, func() string, error) {
+func openNativeVideo(url string, capture bool) (*ui.VideoPlayer, func() string, func() video.MPVTerminal, error) {
 	if !useNativeMPV() {
 		s, err := video.OpenURL(url)
-		return s, nil, err
+		return s, nil, nil, err
 	}
-	s, stats, err := video.OpenD3D11MPVURL(url, os.Getenv("MYGO_LIBMPV_DLL"), os.Getenv("MYGO_LIBMPV_HWDEC") != "off")
+	s, stats, terminal, err := video.OpenD3D11MPVURLObserved(url, os.Getenv("MYGO_LIBMPV_DLL"), os.Getenv("MYGO_LIBMPV_HWDEC") != "off", capture)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var text string
 	var next time.Time
@@ -41,7 +41,7 @@ func openNativeVideo(url string) (*ui.VideoPlayer, func() string, error) {
 			previous, next = current, now.Add(250*time.Millisecond)
 		}
 		return text
-	}, nil
+	}, terminal, nil
 }
 
 func nativeMPVDiagnostic(d video.D3D11MPVStats) string {

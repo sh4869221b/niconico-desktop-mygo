@@ -38,15 +38,16 @@ func parseNativeGuestOptions(args []string, enabled bool) (nativeGuestOptions, e
 }
 
 type nativeGuestReceipt struct {
-	Schema        string `json:"schema"`
-	Stage         string `json:"stage"`
-	Backend       string `json:"backend"`
-	ElapsedMS     int64  `json:"run_elapsed_ms"`
-	PositionMS    *int64 `json:"confirmed_app_position_ms,omitempty"`
-	VideoSize     [2]int `json:"video_size_px"`
-	Reason        string `json:"reason,omitempty"`
-	GeometryReady bool   `json:"geometry_settled,omitempty"`
-	CleanAppExit  bool   `json:"clean_app_exit,omitempty"`
+	Schema        string               `json:"schema"`
+	Stage         string               `json:"stage"`
+	Backend       string               `json:"backend"`
+	ElapsedMS     int64                `json:"run_elapsed_ms"`
+	PositionMS    *int64               `json:"confirmed_app_position_ms,omitempty"`
+	VideoSize     [2]int               `json:"video_size_px"`
+	Reason        string               `json:"reason,omitempty"`
+	GeometryReady bool                 `json:"geometry_settled,omitempty"`
+	CleanAppExit  bool                 `json:"clean_app_exit,omitempty"`
+	Terminal      *nativeGuestTerminal `json:"terminal_evidence,omitempty"`
 }
 
 type nativeGuestWrite struct {
@@ -66,6 +67,8 @@ type nativeGuestRun struct {
 	positionObserved                        bool
 	videoSize                               [2]int
 	reason                                  string
+	captureTerminal                         bool
+	terminal                                *nativeGuestTerminal
 	write                                   func(string, any)
 	quit                                    func()
 	records                                 chan nativeGuestWrite
@@ -92,7 +95,7 @@ func (b *browser) configureNativeGuest(args []string) error {
 		return err
 	}
 	g := &nativeGuestRun{dir: opts.dir, target: opts.target, backend: backend, launched: time.Now(), quit: mygo.App.Quit,
-		records: make(chan nativeGuestWrite, 4), writesFinished: make(chan error, 1)}
+		records: make(chan nativeGuestWrite, 4), writesFinished: make(chan error, 1), captureTerminal: os.Getenv("MYGO_COMPARE_NATIVE_TERMINAL") == "1"}
 	g.write = func(name string, value any) { g.records <- nativeGuestWrite{name, value} }
 	go func() {
 		var first error
@@ -180,7 +183,7 @@ func (g *nativeGuestRun) playDetail(route screenRoute, busy bool, detailErr erro
 	play(route.target)
 }
 
-func (b *browser) observeNativeGuestPlayback(p *playerWindow, n *nativePlayer, position time.Duration, confirmed bool) {
+func (b *browser) observeNativeGuestPlayback(p *playerWindow, n *nativePlayer, position, duration time.Duration, confirmed bool) {
 	g := b.nativeGuest
 	if g == nil || !g.dispatched || g.reason != "" {
 		return
@@ -199,12 +202,15 @@ func (b *browser) observeNativeGuestPlayback(p *playerWindow, n *nativePlayer, p
 	}
 	s := n.stream
 	if s.Ended() && (!confirmed || position < guestLimit) {
-		g.stop("ended-before-limit")
+		g.endBeforeLimit(n, position, duration, confirmed)
 		return
 	}
 	if s.Ready() && !s.Preparing() {
 		w, h := s.Size()
 		alreadyWarm := g.warmup
+		if confirmed && position >= guestLimit {
+			g.capturePlaybackTerminal(n, "limit-observed", position, duration, true)
+		}
 		g.observePosition(position, confirmed, [2]int{w, h})
 		if !alreadyWarm && g.warmup && b.nativeGeometry != nil {
 			b.nativeGeometry.expireAuto()
@@ -263,6 +269,7 @@ func (b *browser) finishNativeGuest(runErr error) error {
 	close(g.records)
 	writeErr := <-g.writesFinished
 	result := g.receipt("app-run-returned")
+	result.Terminal = g.terminal
 	result.CleanAppExit, result.Reason = runErr == nil, g.reason
 	switch {
 	case runErr != nil:

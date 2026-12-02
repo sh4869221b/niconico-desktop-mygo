@@ -33,9 +33,14 @@ type hlsRelay struct {
 	cookies     []*http.Cookie
 	client      *http.Client
 	lastFailure atomic.Pointer[string]
+	terminal    *hlsTerminalEvidence
 }
 
 func startHLS(ctx context.Context, source nativeSource) (string, *hlsRelay, error) {
+	return startHLSObserved(ctx, source, false)
+}
+
+func startHLSObserved(ctx context.Context, source nativeSource, capture bool) (string, *hlsRelay, error) {
 	u, err := url.Parse(source.playlist)
 	if err != nil || !deliveryURL(u) {
 		return "", nil, errors.New("invalid HLS address")
@@ -45,6 +50,9 @@ func startHLS(ctx context.Context, source nativeSource) (string, *hlsRelay, erro
 		return "", nil, err
 	}
 	p := &hlsRelay{host: ln.Addr().String(), playlist: u.String(), cookies: source.delivery, client: streamClient(nil)}
+	if capture {
+		p.terminal = &hlsTerminalEvidence{}
+	}
 	if _, err := rand.Read(p.key[:]); err != nil {
 		ln.Close()
 		return "", nil, err
@@ -118,15 +126,30 @@ func (p *hlsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			request.AddCookie(c)
 		}
 	}
+	evidence := p.terminal
+	if evidence != nil {
+		evidence.update(func(s *hlsTerminalSnapshot) { s.InFlight++ })
+		defer evidence.update(func(s *hlsTerminalSnapshot) {
+			s.InFlight--
+			if r.Context().Err() != nil {
+				s.Canceled++
+			}
+		})
+	}
 	res, err := p.client.Do(request)
 	if err != nil {
 		if r.Context().Err() == nil {
+			evidence.update(func(s *hlsTerminalSnapshot) { s.TransportFailures++ })
 			p.fail(w, http.StatusBadGateway, "配信サーバーと通信できませんでした")
 		}
 		return
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusPartialContent {
+		evidence.update(func(s *hlsTerminalSnapshot) {
+			s.RejectedResponses++
+			s.LastRejectedStatus = res.StatusCode
+		})
 		status := http.StatusBadGateway
 		if res.StatusCode == http.StatusForbidden {
 			status = http.StatusForbidden
@@ -147,16 +170,22 @@ func (p *hlsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		const maxPlaylist = 2 << 20
 		body, err := io.ReadAll(io.LimitReader(res.Body, maxPlaylist+1))
 		if err != nil || len(body) > maxPlaylist {
+			evidence.update(func(s *hlsTerminalSnapshot) { s.PlaylistFailures++ })
 			p.fail(w, http.StatusBadGateway, "プレイリストを読み取れませんでした")
 			return
 		}
 		modified, err := rewriteHLS(string(body), target, p.local)
 		if err != nil {
+			evidence.update(func(s *hlsTerminalSnapshot) { s.PlaylistFailures++ })
 			p.fail(w, http.StatusBadGateway, "配信プレイリストの形式に対応していません")
 			return
 		}
 		w.Header().Set("Content-Length", strconv.Itoa(len(modified)))
-		io.WriteString(w, modified)
+		if _, err := io.WriteString(w, modified); err != nil {
+			evidence.update(func(s *hlsTerminalSnapshot) { s.PlaylistFailures++ })
+		} else if evidence != nil {
+			evidence.playlist(string(body))
+		}
 		return
 	}
 	for _, k := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"} {
@@ -166,7 +195,9 @@ func (p *hlsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(res.StatusCode)
 	if r.Method == http.MethodGet {
-		io.Copy(w, res.Body)
+		if n, err := io.Copy(w, res.Body); err != nil || res.ContentLength > 0 && n != res.ContentLength {
+			evidence.update(func(s *hlsTerminalSnapshot) { s.MediaCopyFailures++ })
+		}
 	}
 }
 

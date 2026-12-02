@@ -9,9 +9,45 @@ import (
 	"os"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/egoist/mygo/internal/media"
 )
+
+func TestMPVTerminalSeparatesEndedPropertyClosedAndEndFile(t *testing.T) {
+	e := &mpvEngine{terminal: &MPVTerminal{}, shown: -1}
+	flag := int32(1)
+	property := mpvEventProperty{format: mpvFormatFlag, data: unsafe.Pointer(&flag)}
+	e.handleEvent(&mpvEvent{id: mpvEventPropertyChange, cookie: mpvPropEOF, data: unsafe.Pointer(&property)})
+	state, _ := e.State()
+	s := e.terminalSnapshot()
+	if state != media.Ended || !s.EOFKnown || !s.EOF || s.Closed || s.EndFileEvents != 0 {
+		t.Fatalf("property path: %v %+v", state, s)
+	}
+	flag = 0
+	e.handleEvent(&mpvEvent{id: mpvEventPropertyChange, cookie: mpvPropEOF, data: unsafe.Pointer(&property)})
+	e.closed = true
+	state, _ = e.State()
+	s = e.terminalSnapshot()
+	if state != media.Ended || !s.Closed || s.EOF || s.EndFileEvents != 0 {
+		t.Fatalf("closed path: %v %+v", state, s)
+	}
+	e.closed = false
+	end := mpvEndFile{reason: 0}
+	e.handleEvent(&mpvEvent{id: mpvEventEndFile, data: unsafe.Pointer(&end)})
+	state, _ = e.State()
+	s = e.terminalSnapshot()
+	if state == media.Ended || !s.EndFileData || s.EndFileReason != 0 || s.EndFileEvents != 1 {
+		t.Fatalf("event path: %v %+v", state, s)
+	}
+	end.reason, end.status = mpvEndFileError, -13
+	e.handleEvent(&mpvEvent{id: mpvEventEndFile, data: unsafe.Pointer(&end)})
+	state, _ = e.State()
+	s = e.terminalSnapshot()
+	if state != media.Failed || !s.EngineError || s.EndFileReason != 4 || s.EndFileError != -13 {
+		t.Fatalf("error path: %v %+v", state, s)
+	}
+}
 
 func TestD3D11MPVPlayback(t *testing.T) {
 	root, dll := os.Getenv("MYGO_LIBMPV_TEST_FIXTURE"), os.Getenv("MYGO_LIBMPV_DLL")
@@ -87,7 +123,7 @@ func TestD3D11MPVPlayback(t *testing.T) {
 
 func openTestMPV(t *testing.T, url, dll string, hardware bool) *mpvEngine {
 	t.Helper()
-	e, err := newMPVEngine(url, dll, hardware)
+	e, err := newMPVEngine(url, dll, hardware, false)
 	if err != nil {
 		t.Fatal(err)
 	}

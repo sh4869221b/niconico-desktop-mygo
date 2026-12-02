@@ -9,9 +9,12 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/video"
 )
 
 type nativePlayer struct {
+	terminalSnapshot      func() video.MPVTerminal
+	beforeFailure         func()
 	cancel                context.CancelFunc
 	stream                *ui.VideoPlayer
 	relay                 *hlsRelay
@@ -103,6 +106,7 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 	p.stopNative()
 	ctx, cancel := context.WithCancel(context.Background())
 	n := newNativeAttempt(route, route.startTime(), false, cancel)
+	captureTerminal := b.enableNativeGuestTerminal(n)
 	n.quality, n.qualityRestore = quality, restore
 	if restore != nil {
 		restore.apply(n)
@@ -127,7 +131,7 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 		local := ""
 		var relay *hlsRelay
 		if err == nil {
-			local, relay, err = startHLS(ctx, source)
+			local, relay, err = startHLSObserved(ctx, source, captureTerminal)
 			if err != nil {
 				err = errors.New("配信のローカル中継を開始できませんでした。")
 			}
@@ -163,7 +167,7 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 
 func (b *browser) openNativeVideo(p *playerWindow, n *nativePlayer, local, title string, restore *nativeQualityState) {
 	fixtureOutputStartup(b.nativeFixture != "", "")
-	s, diagnostic, err := openNativeVideo(local)
+	s, diagnostic, terminal, err := openNativeVideo(local, n.beforeFailure != nil)
 	if err != nil {
 		fixtureOutputStartup(b.nativeFixture != "", "open-failed")
 		message := n.backendLabel + "で配信を開けませんでした。"
@@ -173,7 +177,7 @@ func (b *browser) openNativeVideo(p *playerWindow, n *nativePlayer, local, title
 		n.failStream(message)
 		return
 	}
-	n.stream, n.backendDiagnostic = s, diagnostic
+	n.stream, n.backendDiagnostic, n.terminalSnapshot = s, diagnostic, terminal
 	b.applyNativeAudio(s)
 	if restore != nil {
 		s.SetVolume(restore.volume)
@@ -199,6 +203,9 @@ func newNativeAttempt(route screenRoute, at time.Duration, paused bool, cancel c
 }
 
 func (n *nativePlayer) failStream(message string) {
+	if n.beforeFailure != nil {
+		n.beforeFailure()
+	}
 	traceNativeFailure58(message)
 	n.scrub.Cancel()
 	if n.startAt > 0 {
@@ -382,7 +389,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 			s = n.stream
 		}
 		if s == nil {
-			b.observeNativeGuestPlayback(p, n, 0, false)
+			b.observeNativeGuestPlayback(p, n, 0, 0, false)
 			ui.Column(c).Grow(1).FillWidth().Padding(20).Justify(ui.Center).Children(func() {
 				ui.Text(c, n.status).Role(ui.RoleStatus).Wrap()
 				if !n.loadingStream && ui.Button(c, "独自プレーヤーで再試行").Clicked() {
@@ -413,7 +420,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 		} else {
 			current = s.Position()
 		}
-		b.observeNativeGuestPlayback(p, n, current, confirmed)
+		b.observeNativeGuestPlayback(p, n, current, duration, confirmed)
 		compact := w < 780
 		var body ui.Element
 		if compact {

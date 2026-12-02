@@ -68,7 +68,11 @@ func (e *mpvEngine) property(id uint64, p *mpvEventProperty) bool {
 	case mpvPropH:
 		e.height = int(p.intValue())
 	case mpvPropDuration:
-		if value, ok := p.doubleValue(); ok && value >= 0 {
+		value, ok := p.doubleValue()
+		if e.terminal != nil {
+			e.terminal.DurationKnown = ok && value >= 0
+		}
+		if ok && value >= 0 {
 			e.duration = mpvDuration(value)
 		}
 	case mpvPropPosition:
@@ -92,6 +96,9 @@ func (e *mpvEngine) property(id uint64, p *mpvEventProperty) bool {
 		e.seeking = p.flagValue()
 		e.confirmSeek()
 	case mpvPropEOF:
+		if e.terminal != nil {
+			e.terminal.EOFKnown = p != nil && p.format == mpvFormatFlag && p.data != nil
+		}
 		e.eof = p.flagValue()
 		e.confirmSeek()
 	case mpvPropVolume:

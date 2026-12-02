@@ -36,11 +36,21 @@ type D3D11MPVStats struct {
 // OpenD3D11MPVURL opens a URL with the experimental libmpv engine. The
 // caller provides the DLL. The OS Media Foundation entry points stay separate.
 func OpenD3D11MPVURL(url, dll string, hardware bool) (*ui.VideoPlayer, func() D3D11MPVStats, error) {
-	e, err := newMPVEngine(url, dll, hardware)
+	s, stats, _, err := OpenD3D11MPVURLObserved(url, dll, hardware, false)
+	return s, stats, err
+}
+
+// OpenD3D11MPVURLObserved additionally makes an opt-in terminal snapshot available.
+func OpenD3D11MPVURLObserved(url, dll string, hardware, capture bool) (*ui.VideoPlayer, func() D3D11MPVStats, func() MPVTerminal, error) {
+	e, err := newMPVEngine(url, dll, hardware, capture)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return ui.NewEngineVideoPlayer(e), e.diagnostics, nil
+	var snapshot func() MPVTerminal
+	if capture {
+		snapshot = e.terminalSnapshot
+	}
+	return ui.NewEngineVideoPlayer(e), e.diagnostics, snapshot, nil
 }
 
 type mpvEngine struct {
@@ -71,6 +81,7 @@ type mpvEngine struct {
 	duration                        time.Duration
 	err                             error
 	stats                           D3D11MPVStats
+	terminal                        *MPVTerminal
 	latest, shown                   int
 	shownSerial                     uint64
 }
@@ -99,7 +110,7 @@ var (
 	})
 )
 
-func newMPVEngine(url, dll string, hardware bool) (*mpvEngine, error) {
+func newMPVEngine(url, dll string, hardware, capture bool) (*mpvEngine, error) {
 	a, err := loadMPV(dll)
 	if err != nil {
 		return nil, err
@@ -108,6 +119,9 @@ func newMPVEngine(url, dll string, hardware bool) (*mpvEngine, error) {
 		clientWake: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{}),
 		renderWake: make(chan struct{}, 1), stopRender: make(chan struct{})}
 	e.stats.HardwareRequested = hardware
+	if capture {
+		e.terminal = &MPVTerminal{}
+	}
 	ready := false
 	defer func() {
 		if !ready {
@@ -378,6 +392,16 @@ func (e *mpvEngine) diagnostics() D3D11MPVStats {
 	return e.stats
 }
 
+func (e *mpvEngine) terminalSnapshot() MPVTerminal {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s := *e.terminal
+	s.EOF, s.DurationMS = e.eof, e.duration.Milliseconds()
+	s.PositionKnown, s.PositionMS = e.positionKnown, e.stats.Position.Milliseconds()
+	s.Seeking, s.SeekPending, s.Closed, s.EngineError = e.seeking, e.seekPending, e.closed, e.err != nil
+	return s
+}
+
 func (e *mpvEngine) Play()  { e.command("set", "pause", "no") }
 func (e *mpvEngine) Pause() { e.command("set", "pause", "yes") }
 
@@ -487,6 +511,13 @@ func (e *mpvEngine) handleEvent(ev *mpvEvent) bool {
 		return e.property(ev.cookie, (*mpvEventProperty)(ev.data))
 	case mpvEventEndFile:
 		end := (*mpvEndFile)(ev.data)
+		if e.terminal != nil {
+			if end == nil {
+				e.terminal.endFile(false, 0, 0)
+			} else {
+				e.terminal.endFile(true, end.reason, end.status)
+			}
+		}
 		if end != nil && end.reason == mpvEndFileError {
 			e.err = fmt.Errorf("libmpv: 再生エラー (%d)", end.status)
 			return true
