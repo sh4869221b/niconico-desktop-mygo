@@ -2,6 +2,8 @@ package naturalobs
 
 import "encoding/json"
 
+const nativeJointSchema = "mygo-joint-native-qpc-v1"
+
 // Private fixed-capacity recorder. Sole owner is the already-bound UI pump.
 // Timestamps are copied from existing acq3 native boundaries, never read here.
 const jointHistory = 1024
@@ -34,7 +36,7 @@ type JointReport struct {
 	Dropped, Unresolved                                                                                                     [3]uint64
 	Schema, ClockScope                                                                                                      string
 	Enabled                                                                                                                 bool
-	Hz                                                                                                                      int64
+	Hz, OriginFromBridge                                                                                                    int64
 	Capacity, PendingCapacity, WindowCapacity, WindowEventCapacity                                                          int
 	Sequences                                                                                                               [3]uint64
 	Overflow, PendingOverflow, InvalidFences, ContextChanges, WriterMismatch, UnresolvedTail, PreAnchor, HistoryOverwritten uint64
@@ -58,6 +60,8 @@ type jointRecorder struct {
 	writerSurface     uint64
 	writerGeneration  int64
 	writerOpen        bool
+	context           jointContext
+	writerKey         uint64
 	pair              uint64
 	active            int
 	first             int64
@@ -84,6 +88,39 @@ func (j *jointRecorder) note(stream uint8, value int64) {
 	j.pending[j.pendingCount] = e
 	j.pendingCount++
 }
+
+type jointContext struct {
+	epoch, host, source, arm, generation int64
+}
+
+func (j *jointRecorder) acceptContext(c jointContext) bool {
+	if c.epoch <= 0 || c.host <= 0 || c.source <= 0 || c.arm <= 0 || c.generation <= 0 {
+		j.ContextChanges++
+		return false
+	}
+	if j.context == (jointContext{}) {
+		j.context = c
+	}
+	if c != j.context {
+		j.ContextChanges++
+		return false
+	}
+	return true
+}
+
+func (j *jointRecorder) directNote(stream uint8, value, q int64, ok bool) {
+	if !ok || q <= 0 || q < j.last {
+		j.Sequences[stream]++
+		j.Dropped[stream]++
+		j.InvalidFences++
+		return
+	}
+	j.fence(q, true)
+	j.Sequences[stream]++
+	at := q - j.origin
+	j.emit(JointEvent{Stream: stream, Seq: j.Sequences[stream], Lo: at, Hi: at, Value: value})
+}
+
 func (j *jointRecorder) fence(q int64, ok bool) {
 	if !ok || q <= 0 || (j.last > 0 && q < j.last) {
 		j.InvalidFences++
@@ -167,11 +204,12 @@ func (j *jointRecorder) acquisition(e AcquisitionEvent) {
 		j.writerOpen = true
 		j.writerSurface = e.Surface
 		j.writerGeneration = e.Generation
+		j.writerKey = e.Key
 		j.writerStart = j.exact(jointBegin, j.pair, e.QPCEnter)
 	}
 	j.fence(e.QPCReturn, e.QPCReturnOK)
 	if e.Role == AcqWriter && ((e.Operation == AcqAcquire && e.HRESULT != 0) || e.Operation == AcqRelease) {
-		if !j.writerOpen || e.Surface != j.writerSurface || e.Generation != j.writerGeneration {
+		if !j.writerOpen || e.Surface != j.writerSurface || e.Generation != j.writerGeneration || j.Schema == nativeJointSchema && e.Key != j.writerKey {
 			j.WriterMismatch++
 			return
 		}
@@ -324,11 +362,11 @@ func (r JointReport) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
 		Schema, ClockScope                                                                                      string
 		Enabled                                                                                                 bool
-		Hz                                                                                                      int64
+		Hz, OriginFromBridge                                                                                    int64
 		Capacity, PendingCapacity, WindowCapacity, WindowEventCapacity                                          int
 		Sequences, Dropped, Unresolved                                                                          [3]uint64
 		Overflow, PendingOverflow, InvalidFences, ContextChanges, WriterMismatch, PreAnchor, HistoryOverwritten uint64
 		Windows                                                                                                 []window
 		MeasurementQualified                                                                                    bool
-	}{r.Schema, r.ClockScope, r.Enabled, r.Hz, r.Capacity, r.PendingCapacity, r.WindowCapacity, r.WindowEventCapacity, r.Sequences, r.Dropped, r.Unresolved, r.Overflow, r.PendingOverflow, r.InvalidFences, r.ContextChanges, r.WriterMismatch, r.PreAnchor, r.HistoryOverwritten, views, false})
+	}{r.Schema, r.ClockScope, r.Enabled, r.Hz, r.OriginFromBridge, r.Capacity, r.PendingCapacity, r.WindowCapacity, r.WindowEventCapacity, r.Sequences, r.Dropped, r.Unresolved, r.Overflow, r.PendingOverflow, r.InvalidFences, r.ContextChanges, r.WriterMismatch, r.PreAnchor, r.HistoryOverwritten, views, false})
 }

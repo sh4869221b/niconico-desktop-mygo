@@ -30,7 +30,7 @@ try {
     $scratch = Join-Path ([IO.Path]::GetDirectoryName($out)) ('mygo-build-cache-' + [guid]::NewGuid().ToString('N'))
     $env:GOCACHE = Join-Path $scratch 'cache'; $env:GOPATH = Join-Path $scratch 'gopath'
     New-Item -ItemType Directory -Path $out | Out-Null
-    & go build -mod=readonly -trimpath -buildvcs=false -ldflags '-H=windowsgui -s -w -X main.version=v0.4.3-private-mygo0111-ready' -o (Join-Path $out 'MyGoComparison.exe') .
+    & go build -mod=readonly -trimpath -buildvcs=false -ldflags '-H=windowsgui -s -w -X main.version=v0.4.3-private-mygo0111-native-qpc' -o (Join-Path $out 'MyGoComparison.exe') .
     if ($LASTEXITCODE -ne 0) { throw 'Build failed; no executable was launched.' }
     foreach ($name in @('compare.py','analyze.py','acquisition.py','activity_checks.py','natural_checks.py','bridge_tools.py','preflight.py','preflight_guard.py')) {
         Copy-Item -LiteralPath (Join-Path (Join-Path $PSScriptRoot 'runtime') $name) -Destination $out

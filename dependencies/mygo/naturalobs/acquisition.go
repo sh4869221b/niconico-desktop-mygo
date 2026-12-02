@@ -118,11 +118,11 @@ func AcquisitionNativePending(obj uintptr,operation int)bool{
 }
 func AcquisitionNativeEnter(){
  s:=live;if s==nil||s.acquisition==nil{return};a:=s.acquisition
- if a.Depth<=0||a.Depth>len(a.Stack){return};e:=&a.Stack[a.Depth-1].Event;if a.Report.Bridge.Mode=="qpc"{bridgeBeforeGo(e)};e.NativeEnter=s.now();e.NativeCalls++;if a.Report.Bridge.Mode=="qpc"{bridgeEnter(s,e)}
+ if a.Depth<=0||a.Depth>len(a.Stack){return};e:=&a.Stack[a.Depth-1].Event;if a.Report.Bridge.Mode=="qpc"{bridgeBeforeGo(e)};e.NativeEnter=s.now();e.NativeCalls++;if usesNativeQPC(a.Report.Bridge.Mode){bridgeEnter(s,e)}
 }
 func AcquisitionNativeReturn(){
  s:=live;if s==nil||s.acquisition==nil{return};a:=s.acquisition
- if a.Depth>0&&a.Depth<=len(a.Stack){e:=&a.Stack[a.Depth-1].Event;if a.Report.Bridge.Mode=="qpc"{bridgeReturn(s,e)};e.NativeReturn=s.now();if a.Report.Bridge.Mode=="qpc"{bridgeAfterGo(e)}}
+ if a.Depth>0&&a.Depth<=len(a.Stack){e:=&a.Stack[a.Depth-1].Event;if usesNativeQPC(a.Report.Bridge.Mode){bridgeReturn(s,e)};e.NativeReturn=s.now();if a.Report.Bridge.Mode=="qpc"{bridgeAfterGo(e)}}
 }
 func(t AcquisitionToken) End(raw uintptr){
  s:=live;if t.Seq==0||s==nil||s.acquisition==nil{return};a:=s.acquisition
@@ -144,7 +144,7 @@ func(t AcquisitionToken) End(raw uintptr){
   }
  }
  if p.Record {
-  if a.Report.Bridge.Mode=="qpc"{bridgeCheck(&a.Report.Bridge,&e)}
+  if usesNativeQPC(a.Report.Bridge.Mode){bridgeCheck(&a.Report.Bridge,&e)}
  jointAcquisition(s,e)
   a.Report.Total++
   r,o:=e.Role-1,0;if e.Operation==AcqRelease{o=1};if r>=0&&r<2{a.Report.Counts[r][o][index]++}

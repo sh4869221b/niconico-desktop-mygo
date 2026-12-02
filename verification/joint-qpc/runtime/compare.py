@@ -85,6 +85,10 @@ def review(root,series):
   mode=capture.get('Acquisition',{}).get('Mode');acquire_modes.add(mode)
   if mode!=meta.get('acquire_mode','off'):raise ValueError('trace/receipt acquisition mode mismatch')
   r=report(capture,flags)
+  if meta.get('clock_mode')=='qpc-native':
+   windows=capture['Joint']['Windows']
+   r['joint_windows']=[{'reason':w['Reason'],'assessment':w['Assessment']} for w in windows]
+   r['joint_window_status']='retained' if windows else 'no_window_retained_no_attribution'
   note=series/(key+'.note.json')
   if not note.exists() or load(note)!={'operator':'clean','trace_sha256':digest(raw)}:r['problems'].append('operator receipt missing or not clean');r['valid']=False
   runs[key]=r
@@ -94,7 +98,7 @@ def review(root,series):
  if len(acquire_modes)>1:raise ValueError('acquisition mode changed within series')
  return {'study':STUDY,'clock_mode':next(iter(clock_modes),None),'runs':runs,'assessment':assess(runs)}
 def environment(profile,trace,acquire_mode="boundary",clock_mode="off",joint_series=False):
- if clock_mode not in ('off','qpc') or (clock_mode=='qpc' and acquire_mode!='boundary'):raise ValueError('QPC clock requires boundary mode')
+ if clock_mode not in ('off','qpc','qpc-native') or (clock_mode!='off' and acquire_mode!='boundary'):raise ValueError('QPC clock requires boundary mode')
  if acquire_mode not in ("off","boundary"):raise ValueError("invalid acquisition mode")
  env=os.environ.copy()
  # Reject every unrelated MYGO override; only this launcher enables diagnostics.
@@ -108,15 +112,16 @@ def environment(profile,trace,acquire_mode="boundary",clock_mode="off",joint_ser
  roots=[os.path.normcase(os.path.abspath(env[k])) for k in ('APPDATA','LOCALAPPDATA')]
  selection=hashlib.sha256(json.dumps(roots).encode()).hexdigest()
  env.update(MYGO_ACQUIRE_CLOCK=clock_mode,MYGO_ACQUIRE_OBSERVE=acquire_mode,MYGO_NATURAL_HIGH_START='1',MYGO_NATURAL_MODE='phases',MYGO_NATURAL_PATH=str(trace.resolve()))
+ if clock_mode=="qpc-native" and not joint_series:raise ValueError("native QPC requires joint series")
  if joint_series:
-  if clock_mode!="qpc" or acquire_mode!="boundary":raise ValueError("joint series requires existing boundary/qpc mode")
+  if clock_mode not in ("qpc","qpc-native") or acquire_mode!="boundary":raise ValueError("joint series requires existing boundary/qpc mode")
   env["MYGO_JOINT_SERIES"]="1"
  return env,selection
 
 def main():
  p=argparse.ArgumentParser(description=__doc__);sub=p.add_subparsers(dest='command',required=True)
  sub.add_parser('verify')
- s=sub.add_parser('run');s.add_argument('trial',choices=PLAN);s.add_argument('--series',type=Path,required=True);s.add_argument('--existing-profile',type=Path);s.add_argument('--preflight',type=Path,required=True);s.add_argument('--acquire-mode',choices=('off','boundary'),default='boundary');s.add_argument('--clock-mode',choices=('off','qpc'),default='off');s.add_argument('--joint-series',choices=('off','on'),default='off')
+ s=sub.add_parser('run');s.add_argument('trial',choices=PLAN);s.add_argument('--series',type=Path,required=True);s.add_argument('--existing-profile',type=Path);s.add_argument('--preflight',type=Path,required=True);s.add_argument('--acquire-mode',choices=('off','boundary'),default='boundary');s.add_argument('--clock-mode',choices=('off','qpc','qpc-native'),default='off');s.add_argument('--joint-series',choices=('off','on'),default='off')
  s=sub.add_parser('note');s.add_argument('trial',choices=PLAN);s.add_argument('--series',type=Path,required=True);s.add_argument('--operator',choices=('clean','interacted','unknown'),required=True)
  s=sub.add_parser('review');s.add_argument('--series',type=Path,required=True);s.add_argument('--output',type=Path,required=True)
  a=p.parse_args()

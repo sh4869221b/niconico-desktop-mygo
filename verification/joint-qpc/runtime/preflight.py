@@ -151,7 +151,7 @@ def guard_acceptable(meta):
 
 def main():
  p=argparse.ArgumentParser(description=__doc__);sub=p.add_subparsers(dest='command',required=True)
- s=sub.add_parser('run');s.add_argument('trial',choices=PLAN);s.add_argument('--folder',type=Path,required=True);s.add_argument('--existing-profile',type=Path);s.add_argument('--acquire-mode',choices=('off','boundary'),default='boundary');s.add_argument('--clock-mode',choices=('off','qpc'),default='off');s.add_argument('--joint-series',choices=('off','on'),default='off')
+ s=sub.add_parser('run');s.add_argument('trial',choices=PLAN);s.add_argument('--folder',type=Path,required=True);s.add_argument('--existing-profile',type=Path);s.add_argument('--acquire-mode',choices=('off','boundary'),default='boundary');s.add_argument('--clock-mode',choices=('off','qpc','qpc-native'),default='off');s.add_argument('--joint-series',choices=('off','on'),default='off')
  s=sub.add_parser('review');s.add_argument('--folder',type=Path,required=True);s.add_argument('--output',type=Path,required=True)
  a=p.parse_args()
  try:

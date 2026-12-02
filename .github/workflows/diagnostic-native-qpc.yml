@@ -1,0 +1,43 @@
+name: Diagnostic native QPC (Windows)
+
+on:
+  push:
+    branches: [diagnostics/v0111-native-qpc]
+
+permissions:
+  contents: read
+
+jobs:
+  native-qpc:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      CGO_ENABLED: '0'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Windows receipt replacement and final error recording
+        run: go test -mod=readonly -count=1 -v github.com/egoist/mygo/naturalobs
+      - name: Real Windows wrapper boundary in native mode
+        run: go test -mod=readonly -count=1 -v -run TestAcquisitionNativeWrapperReturnAndBoundary github.com/egoist/mygo/internal/gpu/d3d11 github.com/egoist/mygo/ui/video
+      - name: Windows Python reader and strict gates
+        run: python -m unittest discover -s verification/joint-qpc/tests -v
+      - name: Build-only Windows handoff
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP ('MyGo-joint-' + [guid]::NewGuid().ToString('N'))
+          & ./verification/joint-qpc/Build.ps1 -ExpectedCommit $env:GITHUB_SHA -OutDir $out
+          Push-Location $out
+          try {
+            python compare.py verify
+            if ($LASTEXITCODE) { throw 'Local manifest verification failed.' }
+          } finally {
+            Pop-Location
+          }

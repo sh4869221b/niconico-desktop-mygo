@@ -7,7 +7,7 @@ var acquisitionTestTable [10]uintptr
 var acquisitionTestObject struct{VTable *[10]uintptr}
 // One callback for the package, never allocated per frame or attempt.
 var acquisitionTestCallback=syscall.NewCallback(func(this,key,timeout uintptr)uintptr{acquisitionTestKey,acquisitionTestTimeout=key,timeout;return acquisitionTestResult})
-func TestAcquisitionNativeWrapperReturnAndBoundary(t *testing.T){for _,mode:=range []string{"off","qpc"}{t.Run(mode,func(t *testing.T){acquisitionNativeWrapperTest(t,mode)})}}
+func TestAcquisitionNativeWrapperReturnAndBoundary(t *testing.T){for _,mode:=range []string{"off","qpc","qpc-native"}{t.Run(mode,func(t *testing.T){acquisitionNativeWrapperTest(t,mode)})}}
 func acquisitionNativeWrapperTest(t *testing.T,mode string){
  runtime.LockOSThread();defer runtime.UnlockOSThread()
  dir:=t.TempDir();path:=filepath.Join(dir,"capture.json")
@@ -32,5 +32,10 @@ func acquisitionNativeWrapperTest(t *testing.T,mode string){
  data,err:=os.ReadFile(path);if err!=nil{t.Fatal(err)}
  var doc struct{Acquisition naturalobs.AcquisitionReport};if json.Unmarshal(data,&doc)!=nil{t.Fatal("invalid encoder")}
  if doc.Acquisition.Total!=int64(2*len(want))||doc.Acquisition.BoundaryMissing!=0{t.Fatal("native boundary not recorded",doc.Acquisition)}
+ if mode=="qpc-native" {
+  b:=doc.Acquisition.Bridge
+  if b.Method!="native-qpc-v1"||!b.Bound||b.Invalid!=0||b.Failures!=0||b.ReadFailures!=0||b.BeginRead.OK||b.EndRead.OK {t.Fatal("wrong native-only bridge")}
+  for _,e:=range doc.Acquisition.Rows {if !e.BridgeValid||e.TIDEnter!=b.TID||e.TIDReturn!=b.TID||e.GoEnterOK||e.GoReturnOK||e.GoEnterBeforeQPC!=0||e.GoReturnAfterQPC!=0{t.Fatal("native-only boundary missing or mixed with Go brackets")}}
+ }
  for i,e:=range doc.Acquisition.Rows{if (mode=="qpc"&&(!e.BridgeValid||!e.GoEnterOK||!e.GoReturnOK||e.GoEnterBeforeQPC>e.QPCEnter||e.GoReturnAfterQPC<e.QPCReturn||e.QPCEnter<=0||e.QPCReturn<e.QPCEnter||e.TIDEnter!=doc.Acquisition.Bridge.TID||e.TIDReturn!=doc.Acquisition.Bridge.TID))||e.HRESULT!=want[i%len(want)]||e.NativeCalls!=1||e.NativeReturn<e.NativeEnter{t.Fatal("boundary/raw result mismatch",e)}}
 }
