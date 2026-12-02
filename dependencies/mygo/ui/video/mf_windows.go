@@ -569,6 +569,9 @@ func (e *mfEngine) observedTick(pts *int64) uintptr {
 	span := mfstall.Begin(mfstall.Tick, e.id)
 	hr := call(e.engine, engineOnVideoStreamTick, uintptr(unsafe.Pointer(pts)))
 	span.End(hr)
+	if hr == 0 && e.start == nil {
+		span.FrameCandidate(e.id, *pts)
+	}
 	return hr
 }
 

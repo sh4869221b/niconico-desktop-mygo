@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/egoist/mygo/mfstall"
 	"github.com/egoist/mygo/ui"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/commenttext"
 )
@@ -223,10 +224,20 @@ func (d *danmakuOverlay) draw(ctx *ui.Context, r ui.Rect, comments []danmakuCue,
 		return
 	}
 	resized := d.width != r.W || d.height != r.H
+	rebuild := resized || d.cuesChanged || ms < d.last || ms-d.last >= scrollLifetime
+	observed := mfstall.Active()
+	var first, activated, labels int
+	if observed {
+		span := mfstall.Begin(mfstall.DanmakuWork, 0)
+		defer func() {
+			span.End(0)
+			mfstall.DanmakuPass(d.next-first, activated, labels, rebuild)
+		}()
+	}
 	if resized {
 		clear(d.measures)
 	}
-	if resized || d.cuesChanged || ms < d.last || ms-d.last >= scrollLifetime {
+	if rebuild {
 		d.cuesChanged = false
 		d.width, d.height = r.W, r.H
 		d.lanes.reset(r.H)
@@ -242,6 +253,7 @@ func (d *danmakuOverlay) draw(ctx *ui.Context, r ui.Rect, comments []danmakuCue,
 			return 0
 		})
 	}
+	first = d.next
 	d.last = ms
 	d.active = slices.DeleteFunc(d.active, func(c drawnComment) bool { return c.end <= ms })
 	for d.next < len(comments) && comments[d.next].start <= ms {
@@ -257,6 +269,9 @@ func (d *danmakuOverlay) draw(ctx *ui.Context, r ui.Rect, comments []danmakuCue,
 		box.y = d.lanes.place(box, style.position, r.W, r.H)
 		if c.end > ms {
 			d.active = append(d.active, drawnComment{box, c.body, m.fontSize, style})
+			if observed {
+				activated++
+			}
 		}
 	}
 	if len(d.active) == 0 {
@@ -274,6 +289,9 @@ func (d *danmakuOverlay) draw(ctx *ui.Context, r ui.Rect, comments []danmakuCue,
 			}
 			if x >= r.W || x+item.width <= 0 {
 				continue
+			}
+			if observed {
+				labels++
 			}
 			rgb := item.style.rgb
 			color := ui.RGB(uint8(rgb>>16), uint8(rgb>>8), uint8(rgb))

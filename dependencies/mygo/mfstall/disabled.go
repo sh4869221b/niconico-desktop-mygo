@@ -19,3 +19,7 @@ func NewVideoSurface(uint64, uint64)   {}
 func FirstPicture(uint64)              {}
 func BeginReader(uintptr, uint64) Span { return Span{} }
 func BeginPresent(uintptr) Span        { return Span{} }
+
+func (Span) FrameCandidate(uint64, int64) {}
+func DanmakuPass(int, int, int, bool)     {}
+func CommentsInstalled(int)               {}

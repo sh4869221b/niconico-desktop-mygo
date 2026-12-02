@@ -168,7 +168,7 @@ func TestNativeGuestReceiptsAndProfileAreBoundedAndExclusive(t *testing.T) {
 		t.Fatal("wrong dispatcher or confirmed-position receipts")
 	}
 	end := load("termination")
-	if !end.CleanAppExit || end.Reason != "app-position-at-240s" || dereferencePosition(end) != guestLimit.Milliseconds() {
+	if !end.CleanAppExit || end.Reason != "app-position-at-12m" || dereferencePosition(end) != guestLimit.Milliseconds() {
 		t.Fatalf("wrong termination receipt: %+v", end)
 	}
 	if err := (&browser{nativeComparisonUI: true}).configureNativeGuest(args); err == nil || load("termination").Reason != end.Reason {

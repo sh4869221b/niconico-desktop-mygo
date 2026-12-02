@@ -16,6 +16,8 @@ const (
 	NewSurface
 	ResizeObserved
 	Close
+	DanmakuWork
+	CommentInstall
 	stageCount
 )
 

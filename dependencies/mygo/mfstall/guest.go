@@ -11,8 +11,8 @@ const (
 	guestEnded
 )
 
-const WarmStart = 138 * time.Second
-const WarmEnd = 240 * time.Second
+const WarmStart = 2 * time.Minute
+const WarmEnd = 12 * time.Minute
 
 type Histogram struct {
 	Bins  [4]int `json:"lt16_lt50_lt100_ge100_ms"`
@@ -53,15 +53,19 @@ type ClockStats struct {
 
 type PhaseReport struct {
 	Report
-	Clock          ClockStats      `json:"app_clock"`
-	ClockIntervals []ClockInterval `json:"app_clock_intervals_at_least_100ms"`
-	ClockOmitted   int             `json:"omitted_clock_intervals"`
+	Clock           ClockStats      `json:"app_clock"`
+	ClockIntervals  []ClockInterval `json:"app_clock_intervals_at_least_100ms"`
+	ClockOmitted    int             `json:"omitted_clock_intervals"`
+	Buffer          BufferReport    `json:"buffering"`
+	Frames          FrameClockStats `json:"fresh_frame_clock"`
+	Activity        []DanmakuWindow `json:"danmaku_by_wall_minute"`
+	ActivityOmitted int             `json:"omitted_danmaku_samples"`
 }
 
 type GuestReport struct {
 	Startup            PhaseReport  `json:"startup"`
 	LeadIn             PhaseReport  `json:"lead_in"`
-	Warm               PhaseReport  `json:"warm_138_to_240"`
+	Warm               PhaseReport  `json:"warm_120_to_720"`
 	WarmEntry          *ClockSample `json:"warm_entry,omitempty"`
 	WarmExit           *ClockSample `json:"warm_exit,omitempty"`
 	RendererIdentified bool         `json:"renderer_identified"`
@@ -69,7 +73,9 @@ type GuestReport struct {
 }
 
 func (m *phaseMeter) phaseReport() PhaseReport {
-	return PhaseReport{m.report(), m.clock, append([]ClockInterval{}, m.clockNotes[:m.clockKept]...), m.clockOmitted}
+	return PhaseReport{Report: m.report(), Clock: m.clock, ClockIntervals: append([]ClockInterval{}, m.clockNotes[:m.clockKept]...),
+		ClockOmitted: m.clockOmitted, Buffer: m.bufferReport(), Frames: m.frames,
+		Activity: m.activityReport(), ActivityOmitted: m.activityOmitted}
 }
 
 func (r *Recorder) FinishGuest() GuestReport {
@@ -77,6 +83,9 @@ func (r *Recorder) FinishGuest() GuestReport {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.stopped = true
+	if r.phase != guestEnded {
+		r.meters[r.phase].finishBuffer(r.now(), true)
+	}
 	return GuestReport{Startup: r.meters[guestStartup].phaseReport(), LeadIn: r.meters[guestLeadIn].phaseReport(),
 		Warm: r.meters[guestWarm].phaseReport(), WarmEntry: r.warmEntry, WarmExit: r.warmExit,
 		RendererIdentified: r.renderer != 0, ScopeIncomplete: r.scopeIncomplete}
@@ -85,25 +94,36 @@ func (r *Recorder) FinishGuest() GuestReport {
 // ObserveClock consumes the view's existing measurement. Phase boundaries
 // are sampled at the first confirmed view at or past their media position.
 func (r *Recorder) ObserveClock(position time.Duration, confirmed bool) {
+	r.ObservePlayback(position, confirmed, false)
+}
+
+func (r *Recorder) ObservePlayback(position time.Duration, confirmed bool, buffering bool) {
+	r.observePlaybackAt(r.now(), position, confirmed, buffering)
+}
+
+func (r *Recorder) observePlaybackAt(at int64, position time.Duration, confirmed bool, buffering bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.guest || r.stopped || r.phase == guestEnded {
 		return
 	}
-	if at := r.now(); confirmed {
+	if confirmed {
 		s := ClockSample{at, position.Milliseconds()}
 		if r.phase == guestLeadIn && position >= WarmStart && position < WarmEnd {
+			r.meters[r.phase].finishBuffer(at, true)
 			r.phase = guestWarm
-			r.warmEntry = &s
+			r.warmEntry = new(s)
 		}
 		if position >= WarmEnd {
 			if r.phase == guestWarm {
-				r.warmExit = &s
+				r.warmExit = new(s)
 			}
+			r.meters[r.phase].finishBuffer(at, true)
 			r.phase = guestEnded
 			return
 		}
 		m := &r.meters[r.phase]
+		m.observeBuffer(at, buffering)
 		m.clock.Confirmed++
 		if previous := m.lastClock; previous.AtNS > 0 {
 			switch {
@@ -126,6 +146,7 @@ func (r *Recorder) ObserveClock(position time.Duration, confirmed bool) {
 		m.lastClock = s
 	} else {
 		m := &r.meters[r.phase]
+		m.observeBuffer(at, buffering)
 		m.clock.Missing++
 		m.lastClock = ClockSample{}
 	}
@@ -140,6 +161,7 @@ func FirstPicture(engine uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.stopped && r.engine == engine && r.phase == guestStartup {
+		r.meters[r.phase].finishBuffer(r.now(), true)
 		r.phase = guestLeadIn
 	}
 }

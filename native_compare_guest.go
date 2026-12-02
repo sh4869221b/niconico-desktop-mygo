@@ -18,7 +18,7 @@ import (
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 )
 
-const guestWarmup, guestLimit, guestWatchdog = mfstall.WarmStart, mfstall.WarmEnd, 6 * time.Minute
+const guestWarmup, guestLimit, guestWatchdog = mfstall.WarmStart, mfstall.WarmEnd, 16 * time.Minute
 
 type nativeGuestOptions struct {
 	target, dir string
@@ -199,7 +199,7 @@ func (b *browser) observeNativeGuestPlayback(p *playerWindow, n *nativePlayer, c
 		return
 	}
 	if g.probe != nil {
-		g.probe.ObserveClock(position, confirmed)
+		g.probe.ObservePlayback(position, confirmed, s.Buffering())
 	}
 	if s.Ready() && !s.Preparing() {
 		w, h := s.Size()
@@ -226,10 +226,10 @@ func (g *nativeGuestRun) observePosition(position time.Duration, confirmed bool,
 	}
 	if confirmed && position >= guestWarmup && !g.warmup {
 		g.warmup = true
-		g.write("warmup.json", g.receipt("app-position-at-138s"))
+		g.write("warmup.json", g.receipt("app-position-at-2m"))
 	}
 	if confirmed && position >= guestLimit {
-		g.stop("app-position-at-240s")
+		g.stop("app-position-at-12m")
 	}
 }
 
@@ -238,7 +238,7 @@ func (g *nativeGuestRun) receipt(stage string) nativeGuestReceipt {
 	if g.positionObserved {
 		position = new(g.lastPositionMS)
 	}
-	return nativeGuestReceipt{Schema: "mygo-mf-guest-stall-v1", Stage: stage, Backend: g.backend,
+	return nativeGuestReceipt{Schema: "mygo-mf-guest-long-v2", Stage: stage, Backend: g.backend,
 		ElapsedMS: time.Since(g.launched).Milliseconds(), PositionMS: position, VideoSize: g.videoSize}
 }
 

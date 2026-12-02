@@ -239,7 +239,10 @@ func (n *nativePlayer) installComments(blocked map[commentAuthor]bool) {
 	if data := n.stagedComments; data != nil && n.stream.Ready() && !n.stream.Preparing() {
 		n.stagedComments = nil
 		n.allComments, n.allCues, n.commentNotice = data.rows, data.cues, data.notice
+		span := mfstall.Begin(mfstall.CommentInstall, 0)
 		n.applyCommentNG(blocked)
+		span.End(0)
+		mfstall.CommentsInstalled(len(data.rows))
 	}
 }
 

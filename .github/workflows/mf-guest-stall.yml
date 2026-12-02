@@ -1,7 +1,7 @@
-name: MF guest stall diagnostics
+name: MF long guest diagnostics
 on:
   push:
-    branches: [diagnostics/backend-mf-guest-stall-v0111]
+    branches: [diagnostics/backend-mf-guest-long-v0111]
 permissions:
   contents: read
 jobs:

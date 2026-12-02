@@ -32,22 +32,29 @@ type Recorder struct {
 }
 
 type phaseMeter struct {
-	gap                                              [stageCount]int64
-	stages                                           [stageCount]Counters
-	writerCount, writerLong, writerUnknown, injected int
-	lastWriterNS                                     int64
-	writers                                          [keptIntervals]WriterEvent
-	writerNotes, writerOmitted                       int
-	spans                                            [keptIntervals]Event
-	spanNotes, spanOmitted                           int
-	recordMaxNS                                      int64
-	crossing                                         int
-	inFlight                                         int
-	writerBins                                       [boundaries]Histogram
-	clock                                            ClockStats
-	lastClock                                        ClockSample
-	clockNotes                                       [keptIntervals]ClockInterval
-	clockKept, clockOmitted                          int
+	gap                                                   [stageCount]int64
+	stages                                                [stageCount]Counters
+	writerCount, writerLong, writerUnknown, injected      int
+	lastWriterNS                                          int64
+	writers                                               [keptIntervals]WriterEvent
+	writerNotes, writerOmitted                            int
+	spans                                                 [keptIntervals]Event
+	spanNotes, spanOmitted                                int
+	recordMaxNS                                           int64
+	crossing                                              int
+	inFlight                                              int
+	writerBins                                            [boundaries]Histogram
+	clock                                                 ClockStats
+	lastClock                                             ClockSample
+	clockNotes                                            [keptIntervals]ClockInterval
+	clockKept, clockOmitted                               int
+	activity                                              *[activitySeconds]DanmakuCounts
+	activityOmitted                                       int
+	buffer                                                BufferInterval
+	buffers                                               [keptIntervals]BufferInterval
+	bufferKept, bufferOmitted, bufferViews, bufferedViews int
+	lastNonBuffer, observedBufferNS, possibleBufferNS     int64
+	frames                                                FrameClockStats
 }
 
 type Counters struct {
@@ -67,12 +74,13 @@ type Counters struct {
 }
 
 type Event struct {
-	Stage                string `json:"stage"`
-	Resource             uint64 `json:"resource,omitempty"`
-	StartNS              int64  `json:"start_ns"`
-	EndNS                int64  `json:"end_ns"`
-	PreviousCompletionNS int64  `json:"prior_completion_ns,omitempty"`
-	Result               uint32 `json:"result"`
+	Stage                string       `json:"stage"`
+	Resource             uint64       `json:"resource,omitempty"`
+	StartNS              int64        `json:"start_ns"`
+	EndNS                int64        `json:"end_ns"`
+	PreviousCompletionNS int64        `json:"prior_completion_ns,omitempty"`
+	Result               uint32       `json:"result"`
+	Danmaku              *NearDanmaku `json:"nearby_danmaku,omitempty"`
 }
 
 type WriterEvent struct {
@@ -106,7 +114,7 @@ type Report struct {
 }
 
 var stageNames = [stageCount]string{"native-view", "overlay-scene", "mf-tick", "renderer-read-key", "dxgi-present",
-	"first-presented", "startup-seek", "seek", "new-surface", "resize-observed", "close"}
+	"first-presented", "startup-seek", "seek", "new-surface", "resize-observed", "close", "danmaku-work", "comment-install"}
 
 func Start() *Recorder { return start(false) }
 
@@ -114,6 +122,11 @@ func StartGuest() *Recorder { return start(true) }
 
 func start(guest bool) *Recorder {
 	r := &Recorder{origin: time.Now(), guest: guest}
+	if guest {
+		for i := range r.meters {
+			r.meters[i].activity = new([activitySeconds]DanmakuCounts)
+		}
+	}
 	if !current.CompareAndSwap(nil, r) {
 		return nil
 	}
@@ -139,6 +152,12 @@ func (m *phaseMeter) report() Report {
 	}
 	out.Writers = append([]WriterEvent{}, m.writers[:m.writerNotes]...)
 	out.Events = append([]Event{}, m.spans[:m.spanNotes]...)
+	for i := range out.Events {
+		e := &out.Events[i]
+		if e.PreviousCompletionNS != 0 {
+			e.Danmaku = m.nearDanmaku(e.PreviousCompletionNS, e.EndNS)
+		}
+	}
 	return out
 }
 
@@ -242,7 +261,7 @@ func (r *Recorder) recordPhase(phase int, stage Stage, resource uint64, start, e
 	}
 	if dt >= int64(longInterval) || previous != 0 {
 		if m.spanNotes < len(m.spans) {
-			m.spans[m.spanNotes] = Event{stageNames[stage], resource, start, end, previous, hr}
+			m.spans[m.spanNotes] = Event{Stage: stageNames[stage], Resource: resource, StartNS: start, EndNS: end, PreviousCompletionNS: previous, Result: hr}
 			m.spanNotes++
 		} else {
 			m.spanOmitted++
@@ -296,12 +315,14 @@ func (w *Writer) At(boundary int, hr uintptr) {
 }
 
 func (w *Writer) End() {
-	r := w.r
-	if r == nil {
-		return
+	if w.r != nil {
+		w.endAt(w.r.now())
 	}
+}
+
+func (w *Writer) endAt(end int64) {
+	r := w.r
 	event := w.event
-	end := r.now()
 	event.Paired = w.seen == (1<<boundaries)-1 && event.AcquiredHR == 0 && event.ReleaseHR == 0
 	previous := event.StartNS
 	for _, at := range event.AtNS {

@@ -64,18 +64,20 @@ func (e *guestEffects) observe(c *ui.Context, n *nativePlayer) {
 }
 
 type guestGap struct {
-	Channel    string `json:"channel"`
-	FromNS     int64  `json:"from_ns"`
-	ToNS       int64  `json:"to_ns"`
-	Signature  string `json:"signature"`
-	ViewGap    bool   `json:"view_gap_overlaps"`
-	OverlayGap bool   `json:"overlay_gap_overlaps"`
-	AppClock   string `json:"confirmed_app_clock"`
+	Channel    string               `json:"channel"`
+	FromNS     int64                `json:"from_ns"`
+	ToNS       int64                `json:"to_ns"`
+	Signature  string               `json:"signature"`
+	ViewGap    bool                 `json:"view_gap_overlaps"`
+	OverlayGap bool                 `json:"overlay_gap_overlaps"`
+	AppClock   string               `json:"confirmed_app_clock"`
+	Buffer     string               `json:"buffering_near_gap"`
+	Danmaku    *mfstall.NearDanmaku `json:"nearby_danmaku,omitempty"`
 }
 
 type mfGuestReport struct {
 	Schema      string              `json:"schema"`
-	Eligible    bool                `json:"eligible_for_signature_repeat"`
+	Eligible    bool                `json:"eligible_for_long_window"`
 	Reasons     []string            `json:"invalidity_reasons"`
 	VideoSize   [2]int              `json:"video_size_px"`
 	Effects     guestEffects        `json:"warm_effects"`
@@ -84,10 +86,10 @@ type mfGuestReport struct {
 }
 
 func buildMFGuestReport(report mfstall.GuestReport, effects guestEffects, size [2]int, reason string, clean bool) mfGuestReport {
-	r := mfGuestReport{Schema: "mygo-mf-guest-stall-v1", VideoSize: size, Effects: effects, Measurement: report}
+	r := mfGuestReport{Schema: "mygo-mf-guest-long-v2", VideoSize: size, Effects: effects, Measurement: report}
 	warm := report.Warm
 	switch {
-	case !clean || reason != "app-position-at-240s" || report.WarmEntry == nil || report.WarmExit == nil:
+	case !clean || reason != "app-position-at-12m" || report.WarmEntry == nil || report.WarmExit == nil:
 		r.Reasons = append(r.Reasons, "incomplete-window")
 	default:
 		start, end := mfstall.WarmStart.Milliseconds(), mfstall.WarmEnd.Milliseconds()
@@ -103,6 +105,7 @@ func buildMFGuestReport(report mfstall.GuestReport, effects guestEffects, size [
 		r.Reasons = append(r.Reasons, "missing-player-scope")
 	}
 	if warm.EventOmitted != 0 || warm.WriterOmitted != 0 || warm.ClockOmitted != 0 ||
+		warm.Buffer.Omitted != 0 || warm.ActivityOmitted != 0 ||
 		warm.Stages["dxgi-present"].OutOfOrder != 0 || warm.InFlight != 0 {
 		r.Reasons = append(r.Reasons, "incomplete-interval-evidence")
 	}
@@ -116,11 +119,12 @@ func buildMFGuestReport(report mfstall.GuestReport, effects guestEffects, size [
 			}
 		}
 	}
-	if warm.Clock.Rewinds != 0 || warm.Stages["seek"].Calls != 0 || warm.Injected != 0 {
+	if warm.Clock.Rewinds != 0 || warm.Stages["seek"].Calls != 0 || warm.Injected != 0 ||
+		report.Startup.Stages["seek"].Calls != 0 || report.LeadIn.Stages["seek"].Calls != 0 {
 		r.Reasons = append(r.Reasons, "clock-rewind-control-or-injection")
 	}
 	if size != [2]int{640, 480} || effects.Samples < 2 || effects.Hidden != 0 || effects.Inactive != 0 ||
-		effects.Paused != 0 || effects.Buffering != 0 || effects.CommentsUnready != 0 || effects.GeometryChanges != 0 ||
+		effects.Paused != 0 || effects.CommentsUnready != 0 || effects.GeometryChanges != 0 ||
 		effects.InvalidGeometry != 0 || effects.MotionChanges != 0 {
 		r.Reasons = append(r.Reasons, "playback-or-view-conditions-changed")
 	}
@@ -141,7 +145,7 @@ func classifyMFGuestGaps(warm mfstall.PhaseReport, eligible bool) []guestGap {
 			continue
 		}
 		result := guestGap{Channel: e.Stage, FromNS: e.PreviousCompletionNS, ToNS: e.EndNS,
-			Signature: "unknown", AppClock: "unknown"}
+			Signature: "unknown", AppClock: "unknown", Buffer: "none-observed", Danmaku: e.Danmaku}
 		hasPresent := false
 		for _, other := range warm.Events {
 			if other.PreviousCompletionNS == 0 || !overlapMF(result.FromNS, result.ToNS, other.PreviousCompletionNS, other.EndNS) {
@@ -174,7 +178,21 @@ func classifyMFGuestGaps(warm mfstall.PhaseReport, eligible bool) []guestGap {
 		if clockMatches != 1 {
 			result.AppClock = "unknown"
 		}
-		if eligible && e.Stage == "dxgi-present" {
+		if warm.Buffer.Omitted != 0 || warm.Buffer.ClockViews == 0 {
+			result.Buffer = "unknown"
+		} else {
+			for _, interval := range warm.Buffer.Intervals {
+				if interval.FirstSeenNS >= result.FromNS && interval.FirstSeenNS <= result.ToNS ||
+					overlapMF(result.FromNS, result.ToNS, interval.FirstSeenNS, interval.LastSeenNS) {
+					result.Buffer = "observed"
+					break
+				}
+				if overlapMF(result.FromNS, result.ToNS, interval.PossibleFromNS, interval.ToNS) {
+					result.Buffer = "possible"
+				}
+			}
+		}
+		if eligible && e.Stage == "dxgi-present" && result.Buffer == "none-observed" {
 			result.Signature = mfGuestSignature(result, warm)
 		}
 		out = append(out, result)
@@ -203,7 +221,7 @@ func mfGuestSignature(g guestGap, warm mfstall.PhaseReport) string {
 	}
 	for _, e := range warm.Events {
 		switch e.Stage {
-		case "mf-tick":
+		case "mf-tick", "danmaku-work", "comment-install":
 			if g.ViewGap {
 				count(e.Stage, e.StartNS, e.EndNS)
 			}
