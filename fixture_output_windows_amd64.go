@@ -42,7 +42,8 @@ func prepareFixtureOutput(root *os.Root, args []string) ([]string, error) {
 		Hold     json.RawMessage `json:"video_hold"`
 	}
 	if json.Unmarshal(payload, &receipt) != nil || receipt.Schema != "mygo-fixed-high-fixture-v1" ||
-		receipt.Size != [2]int{compareoutput.Width, compareoutput.Height} || receipt.FPS != 60 || receipt.Duration != 30 {
+		receipt.Size != [2]int{compareoutput.Width, compareoutput.Height} ||
+		(receipt.FPS != 30 && receipt.FPS != 60) || receipt.Duration != 30 {
 		return nil, errors.New("unexpected fixed synthetic HLS receipt")
 	}
 	exeSHA, err := fixtureExeSHA()
@@ -57,7 +58,7 @@ func prepareFixtureOutput(root *os.Root, args []string) ([]string, error) {
 	if useNativeMPV() {
 		backend = "libmpv-d3d11"
 	}
-	if err := compareoutput.Start(backend, fmt.Sprintf("%x", sha256.Sum256(payload)), exeSHA, len(receipt.Hold) == 0); err != nil {
+	if err := compareoutput.Start(backend, fmt.Sprintf("%x", sha256.Sum256(payload)), exeSHA, receipt.FPS, len(receipt.Hold) == 0); err != nil {
 		out.Close()
 		return nil, err
 	}
@@ -72,6 +73,11 @@ func prepareFixtureOutput(root *os.Root, args []string) ([]string, error) {
 		}
 	})
 	return args[2:], nil
+}
+
+func fixtureOutputHideBackendDetails(fixture bool) bool {
+	trace := compareoutput.Active()
+	return fixture && trace != nil && trace.FPS == 30
 }
 
 func fixtureExeSHA() (string, error) {

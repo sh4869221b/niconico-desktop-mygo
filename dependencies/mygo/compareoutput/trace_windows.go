@@ -32,6 +32,7 @@ type Trace struct {
 	Backend          string                      `json:"backend"`
 	MediaSHA         string                      `json:"fixture_receipt_sha256"`
 	ExeSHA           string                      `json:"exe_sha256"`
+	FPS              int                         `json:"fixture_fps"`
 	DrawSize         [2]int                      `json:"draw_size_px"`
 	VideoRect        [4]float64                  `json:"video_rect_px"`
 	MarkerRects      [2]Bounds                   `json:"marker_rows_ltrb_px"`
@@ -66,9 +67,12 @@ func query(p *syscall.LazyProc) int64 {
 	return value
 }
 
-func Start(backend, mediaSHA, exeSHA string, mfStages bool) error {
+func Start(backend, mediaSHA, exeSHA string, fps int, mfStages bool) error {
 	if active != nil {
 		return errors.New("output trace already active")
+	}
+	if fps != 30 && fps != 60 {
+		return errors.New("unsupported fixed fixture cadence")
 	}
 	hz := query(qpf)
 	if hz <= 0 {
@@ -83,9 +87,9 @@ func Start(backend, mediaSHA, exeSHA string, mfStages bool) error {
 		pairs[i] = b - a
 	}
 	slices.Sort(pairs[:])
-	active = &Trace{Schema: "mygo-app-output-qpc-v2", Backend: backend, MediaSHA: mediaSHA, ExeSHA: exeSHA,
+	active = &Trace{Schema: "mygo-app-output-qpc-v2", Backend: backend, MediaSHA: mediaSHA, ExeSHA: exeSHA, FPS: fps,
 		Hz: hz, PairTicks: pairs[len(pairs)/2], Rows: make([]Row, 0, limit)}
-	if mfStages && backend == "mf" {
+	if mfStages && backend == "mf" && fps == 60 {
 		active.MF = newMFStages()
 	}
 	return nil

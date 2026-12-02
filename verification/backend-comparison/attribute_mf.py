@@ -9,7 +9,8 @@ from pathlib import Path
 from statistics import median_low
 import subprocess
 
-from analyze_output import SCHEMA, assess, identify_fixture, luminance, require, uint, verify_geometry
+from analyze_output import SCHEMA, assess, identify_fixture, require, uint, verify_geometry
+from fixture_frames import presentation_timestamps, read_markers
 from make_fixture import DURATION, FPS
 from verify_pair import is_digest, mapping, positive_int, read_json
 
@@ -26,42 +27,12 @@ LOCAL_READ_FAILURES = ("marker-map-failed", "marker-map-invalid", "marker-unread
                        "marker-staging-full", "marker-staging-create-failed", "marker-outside-dirty-scissors")
 
 
-def read_markers(playlist):
-    command = ["ffmpeg", "-nostdin", "-v", "error", "-threads", "2", "-i", str(playlist),
-               "-filter_complex_threads", "1", "-filter_complex",
-               "[0:v]format=bgra,split[a][b];[a]crop=960:1:240:972[x];[b]crop=960:1:240:1039[y];[x][y]vstack[out]",
-               "-map", "[out]", "-an", "-fps_mode", "passthrough", "-threads", "1", "-f", "rawvideo", "pipe:1"]
-    data = subprocess.run(command, check=True, capture_output=True).stdout
-    size = 960 * 2 * 4
-    require(len(data) == ID_COUNT * size, "reference has wrong decoded frame count")
-    markers = []
-    for offset in range(0, len(data), size):
-        frame = memoryview(data)[offset:offset + size]
-        a = [luminance(frame, 0, i) for i in range(16)]
-        b = [luminance(frame, 1, i) for i in range(16)]
-        require(a[0] == b[0] == a[15] == b[15] == 1 and a[1] == b[1] == 0 and
-                all(a[i] != b[i] for i in range(2, 15)), "reference frame marker unreadable")
-        markers.append(sum(a[i] << (i - 2) for i in range(2, 15)))
-    return markers
-
-
 def make_reference(root, receipt):
     playlist = root / "high/index.m3u8"
-    command = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_streams", "-show_frames",
-               "-show_entries", "stream=width,height,time_base:frame=best_effort_timestamp",
-               "-of", "json", str(playlist)]
-    decoded = json.loads(subprocess.run(command, check=True, capture_output=True).stdout)
-    streams, frames = decoded["streams"], decoded["frames"]
-    require(len(streams) == 1 and (streams[0]["width"], streams[0]["height"]) == (1920, 1080) and
-            len(frames) == ID_COUNT, "unexpected reference video format")
-    step = Fraction(streams[0]["time_base"])
-    timestamps = [frame["best_effort_timestamp"] for frame in frames]
-    require(all(type(t) is int for t in timestamps), "reference lacks a frame timestamp")
-    offsets = [(t - timestamps[0]) * step for t in timestamps]
-    require(all(t == Fraction(i, FPS) for i, t in enumerate(offsets)), "reference is not exact 60 fps")
-    require(read_markers(playlist) == list(range(ID_COUNT)), "reference marker IDs diverge from presentation order")
+    timestamps = presentation_timestamps(playlist, FPS, DURATION)
+    require(read_markers(playlist, ID_COUNT) == list(range(ID_COUNT)), "reference marker IDs diverge from presentation order")
     return {"schema": REFERENCE, "fixture_receipt_sha256": receipt, "validated_marker_count": ID_COUNT,
-            "relative_pts_100ns": [round(offset * 10_000_000) for offset in offsets]}
+            "relative_pts_100ns": [round((t - timestamps[0]) * 10_000_000) for t in timestamps]}
 
 
 def reference_pts(reference, receipt):
@@ -204,10 +175,12 @@ def locus(tick, draws, marker):
     return "observed-at-app-output"
 
 
-def analyze(trace, reference, receipt, interval):
+def verified_boundaries(trace, reference, receipt, interval):
     require(trace.get("schema") == SCHEMA and trace.get("backend") == "mf" and
             trace.get("fixture_receipt_sha256") == receipt and is_digest(trace.get("exe_sha256")),
             "MF synthetic trace identity unverified")
+    rate = trace.get("fixture_fps", FPS)
+    require(type(rate) is int and rate == FPS, "MF attribution requires the existing 60 fps fixture")
     hz = trace.get("qpc_hz")
     require(positive_int(hz) and type(trace.get("end_qpc_hz")) is int and
             hz == trace["end_qpc_hz"] and hz <= 10**10, "invalid trace clock")
@@ -220,6 +193,11 @@ def analyze(trace, reference, receipt, interval):
     ticks, generations = ticks_and_generations(trace)
     by_generation, paired = draw_rows(trace, generations)
     bracket, matched, anchors = anchor(ticks, generations, paired, pts, interval)
+    return hz, pts, by_generation, paired, bracket, matched, anchors
+
+
+def analyze(trace, reference, receipt, interval):
+    hz, _, by_generation, paired, bracket, matched, anchors = verified_boundaries(trace, reference, receipt, interval)
     totals, missing, detail = Counter(), defaultdict(list), Counter()
     first, last = interval
     for i in range(first, last + 1):

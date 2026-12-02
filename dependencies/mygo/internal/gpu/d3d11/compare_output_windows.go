@@ -258,9 +258,9 @@ func (r *Renderer) pollOutput() {
 			} else {
 				n := int(m.RowPitch)
 				pixels := unsafe.Slice((*byte)(ptr(m.Data)), n*2)
-				if id, ok := compareoutput.Decode(pixels[:n], pixels[n:]); ok {
+				if id, ok := compareoutput.Decode(pixels[:n], pixels[n:]); ok && id < 30*o.trace.FPS {
 					p.row.Marker = new(id)
-					p.row.MarkerPTS = new(int64(id) * 1_000_000_000 / 60)
+					p.row.MarkerPTS = new(int64(id) * 1_000_000_000 / int64(o.trace.FPS))
 					recordMarkerRead(p.row, "decoded")
 				} else {
 					o.trace.Fail("marker-unreadable")

@@ -6,7 +6,8 @@ import math
 from pathlib import Path
 import subprocess
 
-from make_fixture import HOLD, FPS
+from fixture_frames import presentation_timestamps, read_markers, require
+from make_fixture import DURATION, FIXTURE_RATES, FPS, hold_frames
 from verify_pair import fixture_digest, is_digest, mapping, positive_int, read_json, verified_motion
 
 
@@ -14,11 +15,6 @@ SCHEMA = "mygo-app-output-qpc-v2"
 LANES = ("mf", "libmpv-d3d11")
 GAP_MS = 150
 HOLD_LIMIT_MS = 350
-
-
-def require(condition, reason):
-    if not condition:
-        raise ValueError(reason)
 
 
 def uint(value):
@@ -72,8 +68,12 @@ def verify_geometry(trace):
             "unverified marker coverage by draw scissors")
 
 
-def measurements(trace, receipt, ids, hold):
+def measurements(trace, receipt, ids, hold, fps=FPS):
+    require(fps in FIXTURE_RATES, "unsupported fixture cadence")
+    treatment = hold_frames(fps)
     require(isinstance(trace, dict) and trace.get("schema") == SCHEMA, "wrong trace schema")
+    trace_fps = trace.get("fixture_fps", FPS)
+    require(type(trace_fps) is int and trace_fps == fps, "trace fixture cadence differs")
     require(trace.get("backend") in LANES and is_digest(trace.get("exe_sha256")) and
             trace.get("fixture_receipt_sha256") == receipt, "unverified backend, executable or fixture")
     require(trace.get("renderer_bound") is True and trace.get("renderer_closed") is True and
@@ -89,7 +89,7 @@ def measurements(trace, receipt, ids, hold):
     start, end = ids
     wanted = list(range(start, end + 1))
     if hold:
-        wanted = [i for i in wanted if not HOLD["first"] <= i <= HOLD["last"]]
+        wanted = [i for i in wanted if not treatment["first"] <= i <= treatment["last"]]
     unique, intervals, duration = [], [], []
     draw0 = previous_return = last_ref = 0
     last_id = -1
@@ -116,8 +116,8 @@ def measurements(trace, receipt, ids, hold):
                     redraws += 1
             continue
         source_id = row.get("marker")
-        require(uint(source_id) and source_id < 1800, "missing or invalid paired content marker")
-        require(uint(row.get("marker_source_pts_ns")) and row["marker_source_pts_ns"] == source_id * 10**9 // FPS,
+        require(uint(source_id) and source_id < DURATION * fps, "missing or invalid paired content marker")
+        require(uint(row.get("marker_source_pts_ns")) and row["marker_source_pts_ns"] == source_id * 10**9 // fps,
                 "fixture content PTS disagrees with marker")
         last_ref = index
         if source_id > end:
@@ -126,7 +126,7 @@ def measurements(trace, receipt, ids, hold):
             continue
         require(not after_interval and source_id >= last_id, "video marker reversed")
         if source_id == last_id:
-            require(hold and source_id == HOLD["replacement"], "new image repeated a content marker")
+            require(hold and source_id == treatment["replacement"], "new image repeated a content marker")
             repeated += 1
             continue
         if unique:
@@ -142,22 +142,22 @@ def measurements(trace, receipt, ids, hold):
     gaps = [gap for gap in intervals if gap["present_return_ms"] >= GAP_MS]
     if hold:
         control = ("matched" if len(gaps) == 1 and (gaps[0]["from"], gaps[0]["to"]) ==
-                   (HOLD["replacement"], HOLD["last"] + 1) and
+                   (treatment["replacement"], treatment["last"] + 1) and
                    gaps[0]["present_return_ms"] <= HOLD_LIMIT_MS else "unknown")
     else:
         control = "matched" if not gaps else "gap-observed"
     longest = max(intervals, key=lambda gap: gap["present_return_ms"])
     hold_interval = next((gap for gap in intervals if
-                          (gap["from"], gap["to"]) == (HOLD["replacement"], HOLD["last"] + 1)), None)
+                          (gap["from"], gap["to"]) == (treatment["replacement"], treatment["last"] + 1)), None)
     return {
-        "status": "measured-app-output", "backend": trace["backend"], "control": control,
+        "status": "measured-app-output", "backend": trace["backend"], "control": control, "fixture_fps": fps,
         "new_video_submissions": len(unique), "same_image_redraws": redraws, "no_video_batch_submissions": ui_only,
         "new_images_with_expected_repeated_marker": repeated, "gaps": gaps, "max_gap": longest,
         "draw_interval_p95_ms": percentile95([gap["draw_ms"] for gap in intervals]),
         "present_return_interval_p95_ms": percentile95([gap["present_return_ms"] for gap in intervals]),
         "present_call_p95_ms": percentile95(duration),
-        "marker_fixture_pts_start_seconds": start / FPS,
-        "hold_excess_ms": hold_interval["present_return_ms"] - 1000 / FPS if hold_interval else None,
+        "marker_fixture_pts_start_seconds": start / fps,
+        "hold_excess_ms": hold_interval["present_return_ms"] - 1000 / fps if hold_interval else None,
         "diagnostic_cost": {
             "qpc_pair_median_us": trace["qpc_pair_ticks_median"] * 1_000_000 / hz,
             "readback_and_copy_cpu_ms": trace["readback_probe_ticks"] * 1000 / hz,
@@ -167,42 +167,15 @@ def measurements(trace, receipt, ids, hold):
     }
 
 
-def assess(trace, receipt, ids, hold):
+def assess(trace, receipt, ids, hold, fps=FPS):
     try:
-        return measurements(trace, receipt, ids, hold)
+        return measurements(trace, receipt, ids, hold, fps)
     except (ValueError, OverflowError) as e:
         result = {"status": "unknown", "reason": str(e)}
         failure = mapping(trace).get("failure")
         if isinstance(failure, str) and failure:
             result["native_failure"] = failure
         return result
-
-
-def luminance(frame, row, col):
-    i = (row * 960 + col * 60 + 30) * 4
-    value = sum(frame[i:i + 3]) // 3
-    require(value <= 63 or value >= 192, "fixture marker ambiguous")
-    return int(value >= 192)
-
-
-def fixture_markers(root):
-    # Exact BGRA strip locations the app reads, independently verified from
-    # the encoded HLS. Restrict output to 18 frames around the injection.
-    command = ["ffmpeg", "-nostdin", "-v", "error", "-threads", "2", "-i", str(root / "high/index.m3u8"),
-               "-vf", "select='between(n,597,614)',format=bgra,crop=960:68:240:972",
-               "-an", "-frames:v", "18", "-fps_mode", "passthrough", "-threads", "1", "-f", "rawvideo", "pipe:1"]
-    data = subprocess.run(command, check=True, capture_output=True).stdout
-    size = 960 * 68 * 4
-    require(len(data) == 18 * size, "fixture marker sample incomplete")
-    markers = []
-    for offset in range(0, len(data), size):
-        frame = memoryview(data)[offset:offset + size]
-        a = [luminance(frame, 0, i) for i in range(16)]
-        b = [luminance(frame, 67, i) for i in range(16)]
-        require(a[0] == b[0] == a[15] == b[15] == 1 and a[1] == b[1] == 0 and
-                all(a[i] != b[i] for i in range(2, 15)), "fixture marker guard or complement failed")
-        markers.append(sum(a[i] << (i - 2) for i in range(2, 15)))
-    return markers
 
 
 def audio_packets(root):
@@ -216,7 +189,7 @@ def identify_fixture(root, manifest):
     digest = fixture_digest(root, manifest)
     receipt = read_json(root / "fixture-sha256.json")
     hold = "video_hold" in receipt
-    require(not hold or receipt["video_hold"] == HOLD, "unexpected video hold treatment")
+    require(not hold or receipt["video_hold"] == hold_frames(manifest["fixture"]["frame_rate"]), "unexpected video hold treatment")
     return digest, hold
 
 
@@ -224,9 +197,18 @@ def check_controls(normal, held, manifest):
     normal_sha, normal_hold = identify_fixture(normal, manifest)
     held_sha, held_hold = identify_fixture(held, manifest)
     require(not normal_hold and held_hold, "expected normal and 200 ms treatments")
-    ids = list(range(597, 615))
-    require(fixture_markers(normal) == ids and fixture_markers(held) ==
-            [HOLD["replacement"] if HOLD["first"] <= i <= HOLD["last"] else i for i in ids],
+    fixture = manifest["fixture"]
+    fps, length = fixture["frame_rate"], fixture["duration_seconds"]
+    treatment = hold_frames(fps)
+    ids = list(range(fps * length))
+    normal_playlist = normal / fixture["only_media_playlist"]
+    held_playlist = held / fixture["only_media_playlist"]
+    # Decode every marker and verify presentation timestamps, keeping the
+    # six (30 fps) or twelve (60 fps) replacement slots in the timeline.
+    timestamps = presentation_timestamps(normal_playlist, fps, length)
+    require(presentation_timestamps(held_playlist, fps, length) == timestamps, "held video timestamps differ")
+    require(read_markers(normal_playlist, len(ids)) == ids and read_markers(held_playlist, len(ids)) ==
+            [treatment["replacement"] if treatment["first"] <= i <= treatment["last"] else i for i in ids],
             "encoded video injection did not match")
     base, test = audio_packets(normal), audio_packets(held)
     require(base and base == test and all(p.get("data_hash", "").startswith("SHA256:") for p in base),
@@ -237,13 +219,15 @@ def check_controls(normal, held, manifest):
     require(covered and covered[0][0] < 10 and sum(length for _, length in covered) > 0.5 and
             all(abs(next_pts - pts - length) < 0.001 for (pts, length), (next_pts, _) in zip(covered, covered[1:])),
             "encoded AAC does not cover the injection continuously")
-    return {"normal_receipt": normal_sha, "hold_receipt": held_sha, "hold_ms": 200,
+    return {"normal_receipt": normal_sha, "hold_receipt": held_sha, "fixture_fps": fps, "hold_ms": 200,
+            "encoded_frames_verified_per_asset": len(ids), "replaced_slots_inclusive": [treatment["first"], treatment["last"]],
             "audio_fixture": "identical-contiguous-aac-packets"}
 
 
 def compare(traces, receipt, ids, hold, motion, manifest):
     require(len(traces) == len(LANES), "expected MF then libmpv")
-    results = [assess(t, receipt, ids, hold) for t in traces]
+    fps = manifest["fixture"]["frame_rate"]
+    results = [assess(t, receipt, ids, hold, fps) for t in traces]
     if not all(r["status"] == "measured-app-output" for r in results):
         return {"status": "unknown", "runs": results}
     if (tuple(t["backend"] for t in traces) != LANES or
@@ -254,22 +238,36 @@ def compare(traces, receipt, ids, hold, motion, manifest):
     if len(states) != 2 or states[0] is None or states[0] is not states[1]:
         return {"status": "unknown", "reason": "unverified or different danmaku motion conditions", "runs": results}
     control = "matched" if all(run["control"] == "matched" for run in results) else "unknown"
-    return {"status": "measured-app-output-pair", "control": control, "runs": results}
+    return {"status": "measured-app-output-pair", "fixture_fps": fps, "control": control, "runs": results}
+
+
+def manifest_for_fps(manifest, fps):
+    if fps == manifest["fixture"]["frame_rate"]:
+        return manifest
+    require(fps == 30, "unsupported fixture cadence")
+    start, end = manifest["fixture"]["content_interval_seconds"]
+    return {**manifest, "fixture": {**manifest["fixture"], "frame_rate": fps,
+                                   "content_frame_ids_inclusive": [fps * start, fps * end - 1]}}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
+    parser.add_argument("--fps", type=int, choices=FIXTURE_RATES, default=FPS)
+    mode.add_argument("--check-fixture", type=Path)
     mode.add_argument("--check-controls", nargs=2, type=Path, metavar=("NORMAL", "HOLD"))
     mode.add_argument("--trace", nargs="+", type=Path)
     mode.add_argument("--geometry", type=Path, help="show only the bounded geometry diagnostic from a local trace")
     parser.add_argument("--fixture", type=Path)
     parser.add_argument("--motion", nargs=2, type=Path, metavar=("MF", "LIBMPV"))
     args = parser.parse_args()
-    manifest = read_json(Path(__file__).with_name("pair.json"))
+    manifest = manifest_for_fps(read_json(Path(__file__).with_name("pair.json")), args.fps)
     try:
         if args.check_controls:
             result = check_controls(*args.check_controls, manifest)
+        elif args.check_fixture:
+            receipt, hold = identify_fixture(args.check_fixture, manifest)
+            result = {"fixture_receipt_sha256": receipt, "fixture_fps": args.fps, "video_hold": hold}
         elif args.geometry:
             trace = read_json(args.geometry)
             require(mapping(trace).get("schema") == SCHEMA, "wrong geometry trace schema")
@@ -281,7 +279,7 @@ def main():
             traces = [read_json(path) for path in args.trace]
             ids = manifest["fixture"]["content_frame_ids_inclusive"]
             if len(traces) == 1:
-                result = assess(traces[0], receipt, ids, hold)
+                result = assess(traces[0], receipt, ids, hold, args.fps)
             else:
                 motion = [read_json(path) for path in args.motion] if args.motion else []
                 result = compare(traces, receipt, ids, hold, motion, manifest)
