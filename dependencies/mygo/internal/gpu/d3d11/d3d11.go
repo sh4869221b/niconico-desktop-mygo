@@ -284,6 +284,7 @@ type canvasTexture struct {
 
 // Renderer draws scenes into a window.
 type Renderer struct {
+	threadTime threadTiming
 	// A startup video is silent until the renderer presents this image.
 	startImage                       uint64
 	startImageDrawn, startImageShown bool
@@ -815,6 +816,7 @@ const releaseWait = 2 * time.Second
 
 // Release frees the renderer's GPU objects.
 func (r *Renderer) Release() {
+	r.threadTimeClose()
 	if ended := r.asideEnded; ended != nil {
 		// The call another goroutine makes to the swap chain returns
 		// before the swap chain goes. DXGI may send the window a message
@@ -1924,6 +1926,7 @@ func (r *Renderer) present(sync uintptr) error {
 func (r *Renderer) show(sync uintptr) error {
 	params := r.presentParams()
 	flags := r.presentFlags(sync)
+	entry := r.threadTimeStart()
 	hr := presentCall(r.swapChain, sync, flags, params)
 	if flags&presentDoNotWait != 0 && uint32(hr) == dxgiErrorInvalidCall {
 		// A swap chain that takes no DXGI_PRESENT_DO_NOT_WAIT presents
@@ -1931,6 +1934,7 @@ func (r *Renderer) show(sync uintptr) error {
 		r.noWaitRefused = true
 		hr = presentCall(r.swapChain, sync, flags&^presentDoNotWait, params)
 	}
+	r.threadTimeEnd(entry, hr)
 	if uint32(hr) == dxgiErrorWasStillDrawing {
 		return errStillDrawing
 	}
