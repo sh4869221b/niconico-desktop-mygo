@@ -99,6 +99,8 @@ type browser struct {
 	nativeDisplayNotice          string
 	nativeMuted                  bool
 	nativeAudioNotice            string
+	nativeQuality                streamQuality
+	nativeQualityNotice          string
 
 	searchFocus, libraryFocus, contentFocus ui.Handle
 	libraryRegion, contentRegion            ui.Handle
@@ -146,8 +148,8 @@ func (b *browser) start(initial string) {
 		b.closeHelpAcknowledged = loadCloseHelp(b.closeHelpPath)
 		b.searchSortPath = filepath.Join(profileDir, "search-sort.json")
 		b.searchDefault = loadSearchSort(b.searchSortPath)
-		if mode, err := loadPlayback(b.playbackPath); err == nil {
-			b.playMode = mode
+		if prefs, err := loadPlayback(b.playbackPath); err == nil {
+			b.playMode, b.nativeQuality = prefs.Player, prefs.streamQuality()
 		} else {
 			b.playbackNotice = "再生設定を読み込めませんでした。既定の公式プレーヤーを使います。"
 			b.playbackBlocked = true

@@ -91,7 +91,7 @@ func (p *playerWindow) cancelNativeScrub() {
 }
 
 func (b *browser) loadNativePlayer(p *playerWindow, route screenRoute) {
-	b.loadNativePlayerQuality(p, route, qualityAuto, nil)
+	b.loadNativePlayerQuality(p, route, b.nativeQuality, nil)
 }
 
 func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, quality streamQuality, restore *nativeQualityState) {
@@ -278,7 +278,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 		ui.Scroll(c.Key("player-toolbar")).FillWidth().MaxHeight(h * 0.15).Shrink(0).Children(func() {
 			ui.Row(c).FillWidth().Padding(8, 12).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
 				ui.Text(c, "独自プレーヤー（試験版）").Bold()
-				b.drawNativeQuality(c, p, n)
+				b.drawNativeQuality(c, p, n, b.switchNativeQuality)
 				fullscreen := "全画面"
 				if p.win != nil && p.win.IsFullScreen() {
 					fullscreen = "全画面を解除"
@@ -323,6 +323,9 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 			}
 			if b.nativeDisplayNotice != "" {
 				ui.Text(c, b.nativeDisplayNotice).Role(ui.RoleStatus).Wrap()
+			}
+			if b.nativeQualityNotice != "" {
+				ui.Text(c, b.nativeQualityNotice).Role(ui.RoleStatus).Wrap()
 			}
 		})
 		s := n.stream

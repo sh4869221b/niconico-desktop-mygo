@@ -29,22 +29,22 @@ func TestNativeDecoderFailureShowsOnlySafeDetails(t *testing.T) {
 
 func TestPlaybackPreference(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "folder", "playback.json")
-	if got, err := loadPlayback(p); got != webPlayback || err != nil {
-		t.Fatalf("default %q %v", got, err)
+	if got, err := loadPlayback(p); got.Player != webPlayback || err != nil {
+		t.Fatalf("default %+v %v", got, err)
 	}
 	for _, want := range []playbackMode{nativePlayback, webPlayback} {
-		if err := savePlayback(p, want); err != nil {
+		if err := updatePlayback(p, func(prefs *playbackPreferences) { prefs.Player = want }); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := loadPlayback(p); got != want || err != nil {
-			t.Fatalf("saved %q %v", got, err)
+		if got, err := loadPlayback(p); got.Player != want || err != nil {
+			t.Fatalf("saved %+v %v", got, err)
 		}
 	}
 	if err := os.WriteFile(p, []byte(`{"player":"other"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := loadPlayback(p); got != webPlayback || err == nil {
-		t.Fatalf("invalid %q %v", got, err)
+	if got, err := loadPlayback(p); got.Player != webPlayback || err == nil {
+		t.Fatalf("invalid %+v %v", got, err)
 	}
 }
 
