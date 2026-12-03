@@ -44,3 +44,27 @@ sample cost small relative to the interval. Compare whole-gap CPU and
 Present CPU alongside the QPC intervals. A single low CPU gap does not
 identify why the thread was off CPU. A zero-gap report gives no new cause
 evidence. The file contains numeric timings and counts only.
+
+## Confirm the playback conditions
+
+Before Play, use the normal **高画質** selector. In the player check that
+**弾幕を表示** and **コメント一覧** are enabled and that **追従を停止**
+is offered, which indicates follow is currently on. Check that comments
+actually move over the video, including on systems with reduced motion.
+Keep the player on the same monitor, at the same refresh rate and Windows
+display scaling, and keep its window position, size and maximized state
+fixed. Where exact bounds are needed, use the existing comparison geometry
+receipt from the [earlier diagnostic](https://github.com/sh4869221b/niconico-desktop-mygo/blob/436988531311d1492e2cb6a7f14dbf6b5e25d1f3/docs/validation/mf-gpu-real.md) separately. It measures the framebuffer,
+clipped picture, viewport and comment list in the paint callbacks. Neither a
+window-size setting nor the quality label establishes decoded size.
+
+If the resolution needs qualification before the full run, use a short
+ordinary playback with a fresh receipt, then close normally. After normal
+close, require `DecodedSize: [1920, 1080]` in the local
+thread-time receipt. This field comes from the existing successful
+Media Foundation GetNativeVideoSize query for a transferred frame that the
+renderer acquired. If observed dimensions change or a sampled shared frame
+has no valid native size, `DecodedSize` is null. `DecodedEvidence` keeps
+first/last observed dimensions and missing/change flags. This check uses
+the decoded frame's native-size query, independently of quality selection
+and layout, and does not request an extra Media Foundation call.

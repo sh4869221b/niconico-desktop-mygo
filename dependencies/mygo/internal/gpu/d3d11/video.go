@@ -131,6 +131,7 @@ func (r *Renderer) sharedView(s *scene.Surface) uintptr {
 		}
 		v.acquired = append(v.acquired, t.mutex)
 	}
+	r.threadTimeVideo(s)
 	t.lastFrame = r.frame
 	return t.srv
 }

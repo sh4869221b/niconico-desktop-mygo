@@ -53,3 +53,27 @@ func TestThreadTimeCPUAndWaitControls(t *testing.T) {
 	}
 	t.Logf("sleep CPU=%+v busy CPU=%+v (100 ns units), max sample ticks=%d", *idle, *busy, max(a.cost, b.cost, c.cost))
 }
+
+func TestThreadTimeNativeSizeEvidence(t *testing.T) {
+	high := [2]uint32{1920, 1080}
+	var d nativeSizeEvidence
+	if d.stable() != nil {
+		t.Fatal("no native evidence")
+	}
+	d.observe(high)
+	d.observe(high)
+	if got := d.stable(); got == nil || *got != high {
+		t.Fatal("missing stable native size")
+	}
+	d.observe([2]uint32{640, 480})
+	d.observe(high)
+	if !d.Changed || d.stable() != nil {
+		t.Fatal("size change was lost")
+	}
+	d = nativeSizeEvidence{}
+	d.observe([2]uint32{})
+	d.observe(high)
+	if !d.Missing || d.stable() != nil {
+		t.Fatal("missing observation was lost")
+	}
+}

@@ -7,6 +7,8 @@ import (
 	"os"
 	"syscall"
 	"unsafe"
+
+	"github.com/egoist/mygo/internal/scene"
 )
 
 var threadTimePath = os.Getenv("MYGO_MF_THREADTIME_REPORT")
@@ -67,7 +69,38 @@ type threadGap struct {
 	NonSuccessAttempts                                   int
 }
 
+type nativeSizeEvidence struct {
+	First, Last      [2]uint32
+	Changed, Missing bool
+}
+
+func (d *nativeSizeEvidence) observe(size [2]uint32) {
+	if size[0] == 0 || size[1] == 0 {
+		d.Missing = true
+		return
+	}
+	if d.First == [2]uint32{} {
+		d.First = size
+	}
+	d.Changed = d.Changed || d.First != size
+	d.Last = size
+}
+
+func (d nativeSizeEvidence) stable() *[2]uint32 {
+	if d.Missing || d.Changed || d.First == [2]uint32{} {
+		return nil
+	}
+	return &d.First
+}
+
+func (r *Renderer) threadTimeVideo(s *scene.Surface) {
+	if threadTimePath != "" && !r.uncapped {
+		r.threadTime.decoded.observe(s.MFNativeSize)
+	}
+}
+
 type threadTiming struct {
+	decoded        nativeSizeEvidence
 	hz             int64
 	previous       threadSample
 	failed         int
@@ -131,5 +164,7 @@ func (r *Renderer) threadTimeClose() {
 		QPCHz, MaxSampleTicks int64
 		Gaps, Omitted         int
 		Rows                  []threadGap
-	}{t.hz, t.maxSampleTicks, t.count, t.count - t.kept, t.gaps[:t.kept]})
+		DecodedSize           *[2]uint32
+		DecodedEvidence       nativeSizeEvidence
+	}{t.hz, t.maxSampleTicks, t.count, t.count - t.kept, t.gaps[:t.kept], t.decoded.stable(), t.decoded})
 }
