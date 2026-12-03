@@ -17,6 +17,8 @@ When the player first shows a decoded picture, the recorder verifies its actual 
 
 The file is reserved on launch and contains one JSON report after measurement ends. Playback continues normally. The report uses the existing bounded stage measurements and keeps up to four warm Present-gap contexts. A qualifying gap is at least 100 ms between successful Present returns. These describe app and backend boundaries. The report records pixel dimensions, monotonic times, sampled media position and anonymous stage/count data. It contains no video ID, title, URL, comment text, account or authentication data, or captured media. Keep it local and share only the aggregate fields. A valid run with zero qualifying gaps leaves the natural hitch uncharacterized.
 
+On `diagnostics/backend-mf-priority-flight-v044`, use the [priority context rules](mf-priority-flight.md) to interpret the retained windows and renderer evidence.
+
 Two official candidates announced as publicly viewable first episodes by Dwango:
 
 - **ぼっち・ざ・ろっく！ #1「転がるぼっち」** (`so41178183`), 23:40. [Official watch page](https://www.nicovideo.jp/watch/so41178183), [official duration metadata](https://ext.nicovideo.jp/api/getthumbinfo/so41178183).

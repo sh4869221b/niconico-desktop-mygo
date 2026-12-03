@@ -7,6 +7,7 @@ on:
       - diagnostics/backend-mf-signed-in-flight-v044
       - diagnostics/backend-mf-signed-in-startup-v044
       - diagnostics/backend-mf-keyed-mutex-v044
+      - diagnostics/backend-mf-priority-flight-v044
 permissions:
   contents: read
 jobs:

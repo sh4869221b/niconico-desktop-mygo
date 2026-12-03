@@ -133,8 +133,9 @@ func TestFlightMissingAmbiguousAndBufferingRemainUnknown(t *testing.T) {
 
 func TestFlightWindowCapAndNoSteadyAllocations(t *testing.T) {
 	f := &flightRecorder{opened: flightMS}
-	for at := int64(1000); at < 9000; at += 1000 {
-		putFlight(f, Present, at, at, at-200)
+	for i, gap := range []int64{110, 200, 260, 310, 220, 125, 290, 350} {
+		at := (int64(i) + 1) * 1000
+		putFlight(f, Present, at, at, at-gap)
 		flightFrame(f, at+300)
 	}
 	report := f.report(false)
@@ -147,6 +148,107 @@ func TestFlightWindowCapAndNoSteadyAllocations(t *testing.T) {
 		flightFrame(f, at)
 	}); allocations != 0 {
 		t.Fatalf("steady flight allocation count: %v", allocations)
+	}
+}
+
+func TestFlightKeepsLateLongestAndReservesTwoShorterBands(t *testing.T) {
+	f := &flightRecorder{opened: flightMS}
+	lengths := []int64{125, 185, 260, 300, 300, 280, 160, 140, 200, 280, 150,
+		100, 249, 250, 280, 250, 120, 175, 135, 220, 265, 371}
+	for i, length := range lengths {
+		from := int64(i+1) * 1000
+		to := from + length
+		putFlight(f, Overlay, from-251, from-251, 0)
+		putFlight(f, flightClock, from-250, from-250, 0)
+		if i == len(lengths)-1 {
+			f.add((from-5)*flightMS, flightRow{stage: ReadRelease, resource: 7,
+				start: (from - 10) * flightMS, end: (from - 5) * flightMS}, 0)
+			writer := WriterEvent{Resource: 7, StartNS: (from + 5) * flightMS,
+				RendererAtAcquire: ReaderKeyObservation{State: "released",
+					ReleaseFromNS: (from - 10) * flightMS, ReleaseToNS: (from - 5) * flightMS}}
+			f.add((from+50)*flightMS, flightRow{stage: flightWriter, resource: 7,
+				start: writer.StartNS, end: (from + 50) * flightMS, writer: writer}, 0)
+		}
+		putFlight(f, Present, to, to, from)
+		putFlight(f, flightClock, to+250, to+250, 0)
+		putFlight(f, Overlay, to+251, to+251, 0)
+	}
+	report := f.report(false)
+	if report.Triggers != len(lengths) || report.TriggersByDuration != [3]int{5, 7, 10} ||
+		report.ReplacedLongest != 2 || report.Omitted != 18 || len(report.Windows) != flightWindows {
+		t.Fatalf("wrong trigger or retention counts: total=%d sizes=%v replaced=%d omitted=%d windows=%d",
+			report.Triggers, report.TriggersByDuration, report.ReplacedLongest, report.Omitted, len(report.Windows))
+	}
+	want := []struct {
+		from, length int64
+		selection    string
+	}{{22000, 371, "longest"}, {4000, 300, "longest"},
+		{2000, 185, "first-150-to-under-250ms"}, {1000, 125, "first-100-to-under-150ms"}}
+	for i, w := range report.Windows {
+		expected := want[i]
+		from, to := expected.from*flightMS, (expected.from+expected.length)*flightMS
+		if !w.Complete || w.GapFromNS != from || w.GapToNS != to || w.Selection != expected.selection ||
+			w.FromNS != from-flightMargin || w.ToNS != to+flightMargin {
+			t.Fatalf("wrong window %d: %+v", i, w)
+		}
+		wantRows := 3
+		if i == 0 {
+			wantRows = 5
+		}
+		if len(w.Rows) != wantRows || w.Rows[0].ReceiptNS != w.FromNS || w.Rows[wantRows-1].ReceiptNS != w.ToNS {
+			t.Fatalf("missing brackets or stale rows in window %d: %+v", i, w.Rows)
+		}
+	}
+	release, writer := report.Windows[0].Rows[1], report.Windows[0].Rows[2].Writer
+	if release.Stage != "renderer-release-key" || writer == nil || writer.Resource != release.Resource ||
+		writer.RendererAtAcquire.State != "released" || writer.RendererAtAcquire.ReleaseToNS != release.EndNS ||
+		release.EndNS >= writer.StartNS {
+		t.Fatal("same-texture ownership evidence was lost on priority replacement")
+	}
+}
+
+func TestFlightReplacementDoesNotInheritContext(t *testing.T) {
+	for _, scenario := range []string{"early reserve skipped", "replacement without tail", "replacement overwrote head"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := &flightRecorder{opened: 500 * flightMS}
+			if scenario == "early reserve skipped" {
+				putFlight(f, Present, 715, 715, 600)
+				putFlight(f, Present, 1120, 1120, 1000)
+				putFlight(f, View, 1371, 1371, 0)
+				report := f.report(false)
+				if len(report.Windows) != 2 || report.Windows[0].Selection != "first-100-to-under-150ms" ||
+					!report.Windows[0].Complete || report.Windows[1].Complete {
+					t.Fatal("an uncovered first short gap consumed the covered short slot")
+				}
+				return
+			}
+			for _, from := range []int64{1000, 2000} {
+				flightFrame(f, from-249)
+				putFlight(f, Present, from+300, from+300, from)
+				flightFrame(f, from+551)
+			}
+			flightFrame(f, 2751)
+			if scenario == "replacement overwrote head" {
+				for range flightRows {
+					putFlight(f, View, 3100, 3100, 0)
+				}
+			}
+			putFlight(f, Present, 3400, 3400, 3000)
+			if scenario == "replacement overwrote head" {
+				flightFrame(f, 3651)
+			}
+			report := f.report(false)
+			wantProblem := "post-context-unavailable"
+			if scenario == "replacement overwrote head" {
+				wantProblem = "pre-context-unavailable"
+			}
+			w := report.Windows[0]
+			if report.ReplacedLongest != 1 || report.Omitted != 1 || report.Windows[1].GapFromNS != 1000*flightMS ||
+				w.GapFromNS != 3000*flightMS || w.Complete || w.Signature != "unknown" ||
+				len(w.Problems) != 1 || w.Problems[0] != wantProblem {
+				t.Fatalf("wrong replacement: complete=%v signature=%q problems=%v", w.Complete, w.Signature, w.Problems)
+			}
+		})
 	}
 }
 
