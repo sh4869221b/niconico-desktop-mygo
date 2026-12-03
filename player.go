@@ -316,6 +316,7 @@ func (b *browser) showPlayer(raw string, route screenRoute, mode playbackMode, h
 	})
 	p.win.OnBlur(p.cancelNativeScrub)
 	p.win.OnClosed(func() {
+		b.closeNativeSignedInPlayer(p)
 		// MyGo destroys WebViews owned by a closed window.
 		if b.player == p {
 			b.player = nil

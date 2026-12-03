@@ -86,7 +86,13 @@ type mfGuestReport struct {
 }
 
 func buildMFGuestReport(report mfstall.GuestReport, effects guestEffects, size [2]int, reason string, clean bool) mfGuestReport {
-	r := mfGuestReport{Schema: "mygo-mf-guest-long-v2", VideoSize: size, Effects: effects, Measurement: report}
+	r := buildMFPlaybackReport(report, effects, size, [2]int{640, 480}, reason, clean)
+	r.Schema = "mygo-mf-guest-long-v2"
+	return r
+}
+
+func buildMFPlaybackReport(report mfstall.GuestReport, effects guestEffects, size, expectedSize [2]int, reason string, clean bool) mfGuestReport {
+	r := mfGuestReport{VideoSize: size, Effects: effects, Measurement: report}
 	warm := report.Warm
 	switch {
 	case !clean || reason != "app-position-at-12m" || report.WarmEntry == nil || report.WarmExit == nil:
@@ -123,7 +129,7 @@ func buildMFGuestReport(report mfstall.GuestReport, effects guestEffects, size [
 		report.Startup.Stages["seek"].Calls != 0 || report.LeadIn.Stages["seek"].Calls != 0 {
 		r.Reasons = append(r.Reasons, "clock-rewind-control-or-injection")
 	}
-	if size != [2]int{640, 480} || effects.Samples < 2 || effects.Hidden != 0 || effects.Inactive != 0 ||
+	if size != expectedSize || effects.Samples < 2 || effects.Hidden != 0 || effects.Inactive != 0 ||
 		effects.Paused != 0 || effects.CommentsUnready != 0 || effects.GeometryChanges != 0 ||
 		effects.InvalidGeometry != 0 || effects.MotionChanges != 0 {
 		r.Reasons = append(r.Reasons, "playback-or-view-conditions-changed")

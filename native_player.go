@@ -108,6 +108,7 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 		restore.apply(n)
 	}
 	p.native, p.target = n, route.target
+	b.startNativeSignedInAttempt(p, n)
 	p.win.SetTitle(appName + " ・ 独自プレーヤー")
 	p.win.Invalidate()
 	var session *http.Cookie
@@ -356,6 +357,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 		}
 		if s == nil {
 			b.observeNativeGuestPlayback(p, n, c, 0, false)
+			b.observeNativeSignedInPlayback(p, n, c, 0, 0, false)
 			ui.Column(c).Grow(1).FillWidth().Padding(20).Justify(ui.Center).Children(func() {
 				ui.Text(c, n.status).Role(ui.RoleStatus).Wrap()
 				if !n.loadingStream && ui.Button(c, "独自プレーヤーで再試行").Clicked() {
@@ -387,6 +389,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 			current = s.Position()
 		}
 		b.observeNativeGuestPlayback(p, n, c, current, confirmed)
+		b.observeNativeSignedInPlayback(p, n, c, duration, current, confirmed)
 		compact := w < 780
 		var body ui.Element
 		if compact {

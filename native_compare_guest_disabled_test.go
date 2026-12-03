@@ -20,3 +20,15 @@ func TestNativeGuestDisabledWithoutDiagnosticTag(t *testing.T) {
 		t.Fatal("ordinary build created a guest run directory")
 	}
 }
+
+func TestNativeSignedInDisabledWithoutDiagnosticTag(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "unused.json")
+	t.Setenv("MYGO_MF_SIGNED_IN_REPORT", path)
+	b := &browser{nativeComparisonUI: true, loginState: loginAuthenticated}
+	if err := b.configureNativeSignedIn(nil); err != nil || b.nativeSignedIn != nil {
+		t.Fatal("ordinary build enabled signed-in observation")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("ordinary build created a report")
+	}
+}

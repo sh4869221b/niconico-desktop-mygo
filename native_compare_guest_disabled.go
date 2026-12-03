@@ -18,3 +18,12 @@ func (*browser) observeNativeGuestPlayback(*playerWindow, *nativePlayer, *ui.Con
 }
 
 func nativeComparisonUIEnabled() bool { return false }
+
+type nativeSignedInRun struct{}
+
+func (*browser) configureNativeSignedIn([]string) error                  { return nil }
+func (*browser) startNativeSignedInAttempt(*playerWindow, *nativePlayer) {}
+func (*browser) closeNativeSignedInPlayer(*playerWindow)                 {}
+func (*browser) observeNativeSignedInPlayback(*playerWindow, *nativePlayer, *ui.Context, time.Duration, time.Duration, bool) {
+}
+func (*browser) finishNativeSignedIn() error { return nil }

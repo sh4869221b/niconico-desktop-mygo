@@ -87,7 +87,7 @@ func (b *browser) configureNativeGuest(args []string) error {
 	if err != nil || opts.target == "" {
 		return err
 	}
-	if os.Getenv("MYGO_COMPARE_NATIVE_GEOMETRY") != "" || os.Getenv("MYGO_GENERATE") != "" || os.Getenv("MYGO_UNCAPPED") != "" || os.Getenv("MYGO_NATIVE_BACKEND") != "" {
+	if hasNativePlaybackOverride() {
 		return errors.New("guest run requires its own receipt directory and the normal GUI launch")
 	}
 	presentContext, err := parseNativeGuestContext(os.Getenv("MYGO_MF_STALL_CONTEXT"))
@@ -111,6 +111,11 @@ func (b *browser) configureNativeGuest(args []string) error {
 	}()
 	b.nativeGuest = g
 	return nil
+}
+
+func hasNativePlaybackOverride() bool {
+	return os.Getenv("MYGO_COMPARE_NATIVE_GEOMETRY") != "" || os.Getenv("MYGO_GENERATE") != "" ||
+		os.Getenv("MYGO_UNCAPPED") != "" || os.Getenv("MYGO_NATIVE_BACKEND") != ""
 }
 
 func parseNativeGuestContext(value string) (bool, error) {

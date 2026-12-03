@@ -87,6 +87,7 @@ type browser struct {
 	player                       *playerWindow
 	nativeComparisonUI           bool
 	nativeGuest                  *nativeGuestRun
+	nativeSignedIn               *nativeSignedInRun
 	playbackRequest              uint64
 	playMode                     playbackMode
 	showPlaybackSettings         bool
@@ -113,6 +114,10 @@ type browser struct {
 func main() {
 	mygo.App.SetName(appName)
 	b := &browser{index: -1, showLibrary: true, nativeComparisonUI: nativeComparisonUIEnabled()}
+	if err := b.configureNativeSignedIn(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 	if err := b.configureNativeGuest(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
@@ -125,6 +130,9 @@ func main() {
 	err := mygo.App.Run()
 	if receiptErr := b.finishNativeGuest(err); err == nil {
 		err = receiptErr
+	}
+	if reportErr := b.finishNativeSignedIn(); err == nil {
+		err = reportErr
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
