@@ -15,6 +15,7 @@ import (
 
 	"github.com/egoist/mygo/internal/gpu/d3d11/device"
 	"github.com/egoist/mygo/internal/media"
+	"github.com/egoist/mygo/internal/mfownedperf"
 	"github.com/egoist/mygo/internal/scene"
 )
 
@@ -631,6 +632,7 @@ func (e *mfEngine) captureFrame(pts int64) bool {
 	if !e.transfer(i, int(w), int(h), pts) {
 		return false
 	}
+	mfownedperf.Transferred(pts)
 	e.shown, e.w, e.h = i, int(w), int(h)
 	if x != nil {
 		e.traceStartup("first_transfer", 0)
@@ -767,7 +769,10 @@ func (e *mfEngine) freeFrame(f *sharedFrame) {
 
 // readBack copies texture i of the ring into premultiplied RGBA, for the
 // CPU renderer, through a staging texture.
-func (e *mfEngine) readBack(i int, dst []byte) []byte {
+func (e *mfEngine) readBack(i int, dst []byte) (result []byte) {
+	if started := mfownedperf.Stamp(); !started.IsZero() {
+		defer func() { mfownedperf.Done(mfownedperf.Readback, started, uint64(len(result)), result != nil) }()
+	}
 	f := &e.ring[i]
 	if e.closed || f.tex == 0 {
 		return nil
@@ -801,15 +806,22 @@ func (e *mfEngine) readBack(i int, dst []byte) []byte {
 		rowPitch, depthPit uint32
 	}
 	const mapRead = 1
-	if hr := call(e.ctx, ctxMap, e.staging, 0, mapRead, 0, uintptr(unsafe.Pointer(&mapped))); failed(hr) || exact && hr != 0 {
+	mapStarted := mfownedperf.Stamp()
+	hr := call(e.ctx, ctxMap, e.staging, 0, mapRead, 0, uintptr(unsafe.Pointer(&mapped)))
+	mappedOK := !failed(hr) && (!exact || hr == 0)
+	mfownedperf.Done(mfownedperf.Map, mapStarted, 0, mappedOK)
+	if !mappedOK {
 		return nil
 	}
 	defer call(e.ctx, ctxUnmap, e.staging, 0)
 	n := 4 * w * h
 	if cap(dst) < n {
+		allocStarted := mfownedperf.Stamp()
 		dst = make([]byte, n)
+		mfownedperf.Done(mfownedperf.RGBAAlloc, allocStarted, uint64(n), true)
 	}
 	dst = dst[:n]
+	convertStarted := mfownedperf.Stamp()
 	src := unsafe.Slice((*byte)(cptr(mapped.data)), int(mapped.rowPitch)*h)
 	for y := range h {
 		row, out := src[y*int(mapped.rowPitch):][:4*w], dst[4*w*y:][:4*w]
@@ -817,6 +829,7 @@ func (e *mfEngine) readBack(i int, dst []byte) []byte {
 			out[x], out[x+1], out[x+2], out[x+3] = row[x+2], row[x+1], row[x], 255
 		}
 	}
+	mfownedperf.Done(mfownedperf.RGBAConvert, convertStarted, uint64(n), true)
 	return dst
 }
 

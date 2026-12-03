@@ -25,6 +25,7 @@ import (
 
 	"github.com/egoist/mygo/internal/gpu"
 	"github.com/egoist/mygo/internal/gpu/d3d11/device"
+	"github.com/egoist/mygo/internal/mfownedperf"
 	"github.com/egoist/mygo/internal/pacing"
 	"github.com/egoist/mygo/internal/scene"
 )
@@ -956,7 +957,7 @@ func (r *Renderer) imageView(img *scene.Image) (view uintptr) {
 			return 0
 		}
 		t = &texture{source: weak.Make(img)}
-		if err := r.newTexture(t, img.W, img.H, formatR8G8B8A8Unorm, pix, 4); err != nil {
+		if err := r.newImageTexture(t, img, pix); err != nil {
 			return 0
 		}
 		t.ver = img.Version()
@@ -964,7 +965,7 @@ func (r *Renderer) imageView(img *scene.Image) (view uintptr) {
 		img.Uploaded()
 	} else if t.w != img.W || t.h != img.H {
 		if pix := img.Pixels(); pix != nil {
-			if err := r.newTexture(t, img.W, img.H, formatR8G8B8A8Unorm, pix, 4); err != nil {
+			if err := r.newImageTexture(t, img, pix); err != nil {
 				return 0
 			}
 			t.ver = img.Version()
@@ -972,13 +973,24 @@ func (r *Renderer) imageView(img *scene.Image) (view uintptr) {
 		}
 	} else if t.ver != img.Version() {
 		if pix := img.Pixels(); pix != nil {
+			stamp := mfownedperf.UploadStart(img.ID(), r.frame)
 			call(r.ctx, ctxUpdateSubresource, t.tex, 0, 0, uintptr(unsafe.Pointer(&pix[0])), uintptr(img.W*4), 0)
+			mfownedperf.Done(mfownedperf.UploadUpdate, stamp, uint64(img.W*img.H*4), true)
 			t.ver = img.Version()
 			img.Uploaded()
 		}
+	} else {
+		mfownedperf.ReusedBitmap(img.ID(), r.frame)
 	}
 	t.lastFrame = r.frame
 	return t.srv
+}
+
+func (r *Renderer) newImageTexture(t *texture, img *scene.Image, pix []byte) error {
+	stamp := mfownedperf.UploadStart(img.ID(), r.frame)
+	err := r.newTexture(t, img.W, img.H, formatR8G8B8A8Unorm, pix, 4)
+	mfownedperf.Done(mfownedperf.UploadCreate, stamp, uint64(img.W*img.H*4), err == nil)
+	return err
 }
 
 // RenderStart records a successful present of this particular video image.
@@ -1924,6 +1936,7 @@ func (r *Renderer) present(sync uintptr) error {
 func (r *Renderer) show(sync uintptr) error {
 	params := r.presentParams()
 	flags := r.presentFlags(sync)
+	stamp := mfownedperf.Stamp()
 	hr := presentCall(r.swapChain, sync, flags, params)
 	if flags&presentDoNotWait != 0 && uint32(hr) == dxgiErrorInvalidCall {
 		// A swap chain that takes no DXGI_PRESENT_DO_NOT_WAIT presents
@@ -1931,6 +1944,8 @@ func (r *Renderer) show(sync uintptr) error {
 		r.noWaitRefused = true
 		hr = presentCall(r.swapChain, sync, flags&^presentDoNotWait, params)
 	}
+	mfownedperf.Done(mfownedperf.Present, stamp, 0, hr == 0)
+	mfownedperf.Framebuffer(r.w, r.h)
 	if uint32(hr) == dxgiErrorWasStillDrawing {
 		return errStillDrawing
 	}

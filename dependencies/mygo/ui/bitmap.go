@@ -14,6 +14,7 @@ import (
 	_ "golang.org/x/image/webp" // DecodeBitmap
 
 	"github.com/egoist/mygo/internal/media"
+	"github.com/egoist/mygo/internal/mfownedperf"
 	"github.com/egoist/mygo/internal/scene"
 )
 
@@ -238,10 +239,11 @@ func (b *Bitmap) Update(img image.Image) {
 func (b *Bitmap) showPicture(pic media.Picture) {
 	b.remake, b.source, b.released = nil, nil, false
 	img := b.img
-	if img.W != pic.W || img.H != pic.H || img.Surface == nil {
+	if img.W != pic.W || img.H != pic.H || img.Surface == nil && !mfownedperf.Owner() {
 		img = scene.NewImageRGBA(pic.W, pic.H, nil)
 		b.img, b.w, b.h, b.levels = img, pic.W, pic.H, nil
 	}
+	mfownedperf.MarkBitmap(img.ID())
 	img.Surface = pic.Surface
 	if img.Pix != nil {
 		b.videoPix = img.Pix
@@ -341,8 +343,8 @@ func (b *Bitmap) smaller(shrink float32) *scene.Image {
 	if b.img.Scene != nil {
 		return b.img // a canvas, whose pixels the GPU keeps
 	}
-	if b.img.Surface != nil {
-		return b.img // a frame of video, where its decoder left it
+	if b.img.Surface != nil || mfownedperf.OwnedBitmap(b.img.ID()) {
+		return b.img // video is sampled at its full texture size
 	}
 	if shrink < 2 {
 		return b.img

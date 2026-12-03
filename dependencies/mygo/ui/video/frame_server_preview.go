@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/internal/media"
+	"github.com/egoist/mygo/internal/mfownedperf"
 )
 
 // frameServerPreview is used only by the generated-media fixture. All
@@ -55,9 +56,13 @@ func (p *frameServerPreview) estimate(now time.Time) (time.Duration, bool) {
 
 // The worker reads back its own texture before publishing. The scene sees
 // only immutable Go pixels; no UI consumer can reach the MF resource or
-// its staging texture. Restrict the extra copy to small generated videos.
+// its staging texture. Restrict the extra copy to bounded generated videos.
 func immutableFixturePicture(pic media.Picture) media.Picture {
-	if pic.RGBA == nil || pic.W <= 0 || pic.H <= 0 || pic.W > 640 || pic.H > 360 {
+	width, height := 640, 360
+	if mfownedperf.Owner() {
+		width, height = 1920, 1080
+	}
+	if pic.RGBA == nil || pic.W <= 0 || pic.H <= 0 || pic.W > width || pic.H > height {
 		return media.Picture{}
 	}
 	pixels := pic.RGBA(nil)
@@ -65,6 +70,9 @@ func immutableFixturePicture(pic media.Picture) media.Picture {
 		return media.Picture{}
 	}
 	return media.Picture{W: pic.W, H: pic.H, RGBA: func(dst []byte) []byte {
-		return append(dst[:0], pixels...)
+		started := mfownedperf.Stamp()
+		dst = append(dst[:0], pixels...)
+		mfownedperf.Done(mfownedperf.BitmapCopy, started, uint64(len(pixels)), true)
+		return dst
 	}}
 }
