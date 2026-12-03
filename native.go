@@ -329,6 +329,8 @@ func (b *browser) drawNative(c *ui.Context) {
 			case screenVideo:
 				if ui.PrimaryButton(scope, "再生").Clicked() {
 					b.openPlayer(r.target)
+				} else {
+					b.mfGPURealPlayDetail(r)
 				}
 			case screenUser:
 				if ui.Button(scope, "公開マイリスト").Clicked() {

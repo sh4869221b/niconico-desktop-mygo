@@ -173,7 +173,7 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 	if !follow.manual {
 		group = reachedCommentGroup(at, n.allComments, n.commentRows)
 	}
-	ui.List(c, &n.commentList, len(n.commentRows), func(i int) {
+	list := ui.List(c, &n.commentList, len(n.commentRows), func(i int) {
 		row := n.allComments[n.commentRows[i]]
 		line := ui.Row(c).FillWidth().AlignItems(ui.Start).Padding(3, 4).Gap(6)
 		// The list paints the selection behind this row's content.
@@ -221,6 +221,7 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 		}
 		return false
 	})
+	observeMFGPURealPaint(n, list, "list")
 	if n.focusCommentList && n.commentList.Focus(c) {
 		n.focusCommentList = false
 	}

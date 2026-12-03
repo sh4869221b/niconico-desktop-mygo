@@ -5,8 +5,10 @@ package video
 import (
 	"errors"
 	"math"
+	"net/url"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -46,10 +48,41 @@ func OpenMFGPUFixture(path string, previous *MFGPUFixture, hold func(<-chan stru
 	if !filepath.IsAbs(path) || len(filepath.VolumeName(path)) != 2 || !strings.EqualFold(filepath.Ext(path), ".mp4") {
 		return nil, errors.New("GPU fixture needs a generated local MP4")
 	}
+	return openMFGPU(source{url: fileURL(path), path: path}, previous, hold), nil
+}
+
+// OpenMFGPURelay accepts only the app's existing IPv4 loopback HLS relay.
+// Authorization and upstream requests remain the responsibility of that relay.
+func OpenMFGPURelay(local string) (*MFGPUFixture, error) {
+	if !isMFGPURelay(local) {
+		return nil, errors.New("GPU playback requires a local HLS relay")
+	}
+	return openMFGPU(source{url: local}, nil, nil), nil
+}
+
+func isMFGPURelay(local string) bool {
+	u, err := url.Parse(local)
+	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.User != nil ||
+		u.Opaque != "" || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" || u.RawPath != "" ||
+		len(u.Path) > 16000 || !strings.HasSuffix(u.Path, ".m3u8") {
+		return false
+	}
+	port, err := strconv.ParseUint(u.Port(), 10, 16)
+	token, file, ok := strings.Cut(strings.TrimPrefix(u.Path, "/"), "/")
+	return err == nil && port != 0 && ok && len(token) == 43 && mfGPURelayComponent(token) && mfGPURelayComponent(strings.TrimSuffix(file, ".m3u8"))
+}
+
+func mfGPURelayComponent(s string) bool {
+	return s != "" && strings.IndexFunc(s, func(c rune) bool {
+		return !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_')
+	}) == -1
+}
+
+func openMFGPU(src source, previous *MFGPUFixture, hold func(<-chan struct{})) *MFGPUFixture {
 	s := &gpuFrameServer{signal: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{})}
 	s.owner = &gpuOwner{stop: s.stop, hold: hold}
-	go s.run(source{url: fileURL(path), path: path}, previous)
-	return &MFGPUFixture{Player: ui.NewEngineVideoPlayer(s), server: s}, nil
+	go s.run(src, previous)
+	return &MFGPUFixture{Player: ui.NewEngineVideoPlayer(s), server: s}
 }
 
 func (f *MFGPUFixture) Done() <-chan struct{} { return f.server.done }

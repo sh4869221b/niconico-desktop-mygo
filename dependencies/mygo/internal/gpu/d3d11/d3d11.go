@@ -1946,8 +1946,7 @@ func (r *Renderer) show(sync uintptr) error {
 		r.noWaitRefused = true
 		hr = presentCall(r.swapChain, sync, flags&^presentDoNotWait, params)
 	}
-	mfownedperf.Done(mfownedperf.Present, stamp, hr == 0)
-	mfownedperf.Framebuffer(r.w, r.h, r.dev != nil && !r.dev.warp)
+	mfownedperf.PresentResult(r.hwnd, stamp, hr == 0, r.w, r.h, r.dev != nil && !r.dev.warp)
 	if uint32(hr) == dxgiErrorWasStillDrawing {
 		return errStillDrawing
 	}

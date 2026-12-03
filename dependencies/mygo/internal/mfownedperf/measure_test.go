@@ -26,3 +26,44 @@ func TestWarmPresentationCountsAndBound(t *testing.T) {
 		t.Fatalf("unexpected bounded measurement: %+v", got)
 	}
 }
+
+func TestRealMeasurementRetainsTwelveMinutesInFixedBuckets(t *testing.T) {
+	r := &Recorder{real: true}
+	start := time.Now()
+	r.Start(start)
+	at := start
+	for range 12 * 60 * 60 {
+		r.record(Present, at, at, 0, true, 0)
+		at = at.Add(16666 * time.Microsecond)
+	}
+	at = at.Add(200 * time.Millisecond)
+	r.record(Present, at, at, 0, true, 0)
+	at = at.Add(3 * time.Second)
+	r.record(Present, at, at, 0, true, 0)
+	r.Finish(at)
+	got := r.Summary()
+	present := got.Stages["present_s_ok"]
+	if got.Overflow || present.Count != 43202 || present.Interval.Samples != 43201 ||
+		present.Interval.AtLeast100MS != 2 || present.Interval.MaxMS != 3000 || present.Interval.P99MS != 16.75 {
+		t.Fatalf("wrong bounded counts or timing: %+v", present)
+	}
+	for i := range r.series {
+		if cap(r.series[i].Intervals) != 0 || cap(r.series[i].Cost) != 0 {
+			t.Fatal("real measurement retained a raw interval list")
+		}
+	}
+}
+
+func TestRealMeasurementMarkCap(t *testing.T) {
+	r := &Recorder{real: true}
+	at := time.Now()
+	r.Start(at)
+	for range 200001 {
+		r.record(View, at, at, 0, true, 0)
+	}
+	r.Finish(at)
+	s := r.Summary()
+	if !s.Overflow || s.Stages["view"].Count != 200000 {
+		t.Fatalf("event cap was not fail-closed: %+v", s.Stages["view"])
+	}
+}

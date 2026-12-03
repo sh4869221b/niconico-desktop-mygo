@@ -117,8 +117,14 @@ func main() {
 	if len(os.Args) > 1 && nicourl.ParseNavigation(os.Args[1]) != nil {
 		initial = os.Args[1]
 	}
+	var err error
+	initial, err = configureMFGPUReal(os.Args[1:], initial)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 	mygo.App.WhenReady(func() { b.start(initial) })
-	if err := mygo.App.Run(); err != nil {
+	if err := finishMFGPUReal(mygo.App.Run()); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -215,6 +221,7 @@ func (b *browser) start(initial string) {
 			close(b.librarySaves.queue.stop)
 		}
 	})
+	b.mfGPURealWaitForGUI()
 	b.openNative(routeFor(home), true)
 	b.watchLogin()
 	b.checkLogin()

@@ -11,3 +11,10 @@ func EnableMFGPUStats() (*mfownedperf.Recorder, func()) {
 }
 func MFGPUView()    { mfownedperf.Mark(mfownedperf.View) }
 func MFGPUOverlay() { mfownedperf.Mark(mfownedperf.Overlay) }
+
+type MFGPUStats = mfownedperf.Recorder
+type MFGPUStatsSummary = mfownedperf.Summary
+
+func EnableMFGPURealStats() (*MFGPUStats, func()) {
+	return mfownedperf.EnableReal(), mfownedperf.Disable
+}

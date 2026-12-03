@@ -9,7 +9,6 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/video"
 )
 
 type nativePlayer struct {
@@ -108,6 +107,9 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 	if loadMFGPUFixture(b, p, n) {
 		return
 	}
+	if !b.mfGPURealAttempt(p, n, route, restore) {
+		return
+	}
 	var session *http.Cookie
 	if b.session != nil {
 		session, _ = readPlaybackCookie(b.session.Cookies.List, time.Now())
@@ -133,7 +135,7 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 			n.videoID = source.watch.Video.ID
 			if err != nil {
 				n.failStream(err.Error())
-			} else if stream, openErr := video.OpenURL(local); openErr != nil {
+			} else if stream, openErr := openNativePlayerRelay(n, relay, local, session != nil); openErr != nil {
 				err = openErr
 				n.failStream("Windows の動画再生機能で配信を開けませんでした。")
 			} else {
@@ -280,7 +282,8 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 	t := c.Theme()
 	w, h := c.Size()
 	b.applyPendingCommentNG(n)
-	ui.Column(c).Fill().Background(t.Surface).Children(func() {
+	root := ui.Column(c).Fill().Background(t.Surface)
+	root.Children(func() {
 		if p.progressSaveNotice != "" {
 			ui.Text(c, p.progressSaveNotice).Wrap().Role(ui.RoleStatus)
 		}
@@ -356,6 +359,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 			s = n.stream
 		}
 		if s == nil {
+			observeMFGPURealView(n, c, root, 0, false)
 			ui.Column(c).Grow(1).FillWidth().Padding(20).Justify(ui.Center).Children(func() {
 				ui.Text(c, n.status).Role(ui.RoleStatus).Wrap()
 				if !n.loadingStream && ui.Button(c, "独自プレーヤーで再試行").Clicked() {
@@ -386,6 +390,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 		} else {
 			current = s.Position()
 		}
+		observeMFGPURealView(n, c, root, current, confirmed)
 		compact := w < 780
 		var body ui.Element
 		if compact {
@@ -411,6 +416,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 			} else {
 				panel.Width(max(246, min(340, w*0.30))).FillHeight()
 			}
+			observeMFGPURealPaint(n, panel, "panel")
 			panel.Children(func() { b.drawNativeComments(c, n, current) })
 		})
 		ui.Scroll(c.Key("player-controls")).FillWidth().MaxHeight(h * 0.15).Shrink(0).Children(func() {
@@ -538,6 +544,7 @@ func formatPlaybackDuration(d time.Duration) string {
 func (n *nativePlayer) seek(at time.Duration, source string) {
 	n.scrub.Cancel()
 	if n.stream != nil {
+		mfGPURealInterruption(n, "seek-requested")
 		traceSeek58(at, source)
 		n.stream.Seek(at)
 		n.follow.positioned = false
@@ -584,6 +591,7 @@ func drawNativeVideo(c *ui.Context, n *nativePlayer, current time.Duration) {
 				}
 			})
 		}
+		observeMFGPURealPaint(n, view, "video")
 		if showOverlay {
 			mfGPUFixtureOverlay()
 			r := n.commentViewport

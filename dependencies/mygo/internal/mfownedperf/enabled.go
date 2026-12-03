@@ -36,17 +36,67 @@ func MFHardware(hardware bool) {
 		r.mu.Unlock()
 	}
 }
-func Framebuffer(w, h int, hardware bool) {
-	if r := active.Load(); r != nil {
+func EnableReal() *Recorder {
+	r := &Recorder{real: true}
+	active.Store(r)
+	return r
+}
+
+func PresentResult(window uintptr, start time.Time, ok bool, w, h int, hardware bool) {
+	r := active.Load()
+	if r == nil || start.IsZero() {
+		return
+	}
+	at := time.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if (r.real && (r.window == 0 || r.window != window)) || r.start.IsZero() || !r.end.IsZero() {
+		return
+	}
+	r.recordLocked(Present, start, at, 0, ok, 0)
+	if r.width == 0 {
+		r.width, r.height, r.rendererHardware = w, h, hardware
+	} else if r.width != w || r.height != h || r.rendererHardware != hardware {
+		r.geometryChanged = true
+	}
+}
+
+func RealStamp() time.Time {
+	if r := active.Load(); r != nil && r.real {
+		return time.Now()
+	}
+	return time.Time{}
+}
+
+func Decoded(w, h int) {
+	if r := active.Load(); r != nil && r.real {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		if r.start.IsZero() || !r.end.IsZero() {
+		if !r.end.IsZero() {
 			return
 		}
-		if r.width == 0 {
-			r.width, r.height, r.rendererHardware = w, h, hardware
-		} else if r.width != w || r.height != h || r.rendererHardware != hardware {
-			r.geometryChanged = true
+		if r.decodedWidth == 0 {
+			r.decodedWidth, r.decodedHeight = w, h
+		} else if r.decodedWidth != w || r.decodedHeight != h {
+			r.decodedChanged = true
 		}
+	}
+}
+
+func Buffering(started bool) {
+	if r := active.Load(); r != nil && r.real {
+		now := time.Now()
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if !r.end.IsZero() {
+			return
+		}
+		r.buffering = started
+		r.bufferEvents++
+		stage := BufferEnded
+		if started {
+			stage = BufferStarted
+		}
+		r.recordLocked(stage, now, now, 0, true, 0)
 	}
 }

@@ -449,6 +449,11 @@ func (e *mfEngine) event(event uint32, param1 uintptr, param2 uint32) {
 		return
 	}
 	switch event {
+	case 1005, 1006: // MF_MEDIA_ENGINE_EVENT_BUFFERINGSTARTED / BUFFERINGENDED
+		mfownedperf.Buffering(event == 1005)
+		e.recordMeasure58WakeEvent(event, false)
+		e.mu.Unlock()
+		return
 	case eventError:
 		e.state = media.Failed
 		e.err = mfPlaybackError{code: uint32(param1), extended: param2}
@@ -594,6 +599,7 @@ func (e *mfEngine) captureFrame() bool {
 	if w == 0 || h == 0 {
 		return false
 	}
+	mfownedperf.Decoded(int(w), int(h))
 	i := (e.shown + 1) % ringSize
 	if !e.transfer(i, int(w), int(h)) {
 		return false
@@ -672,7 +678,9 @@ func (e *mfEngine) transfer(i, w, h int) bool {
 	}
 	rect := [4]int32{0, 0, int32(w), int32(h)}
 	border := uint32(0xff000000) // opaque black, MFARGB
+	stamp := mfownedperf.RealStamp()
 	hr := call(e.engine, engineTransferVideoFrame, f.tex, 0, uintptr(unsafe.Pointer(&rect)), uintptr(unsafe.Pointer(&border)))
+	mfownedperf.Done(mfownedperf.MFTransferCall, stamp, hr == 0)
 	if e.gpu != nil && hr == 0 {
 		e.gpu.heldTransfer()
 	}
