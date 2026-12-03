@@ -15,34 +15,41 @@ const (
 	nativePlayback playbackMode = "native"
 )
 
-func loadPlayback(path string) (playbackMode, error) {
-	var prefs struct {
-		Player playbackMode `json:"player"`
-	}
-	err := settingsfile.ReadJSON(path, &prefs)
-	if errors.Is(err, settingsfile.ErrMissing) {
-		return webPlayback, nil
-	}
-	if err != nil {
-		return webPlayback, err
-	}
-	if prefs.Player != nativePlayback && prefs.Player != webPlayback {
-		return webPlayback, errors.New("invalid player preference")
-	}
-	return prefs.Player, nil
+type playbackPreferences struct {
+	Player        playbackMode    `json:"player"`
+	NativeQuality json.RawMessage `json:"nativeQuality,omitempty"`
 }
 
-func savePlayback(path string, m playbackMode) error {
-	if path == "" || m != webPlayback && m != nativePlayback {
-		return errors.New("invalid playback settings")
+func loadPlayback(path string) (playbackPreferences, error) {
+	var prefs playbackPreferences
+	err := settingsfile.ReadJSON(path, &prefs)
+	if errors.Is(err, settingsfile.ErrMissing) {
+		return playbackPreferences{Player: webPlayback}, nil
 	}
-	data, err := json.MarshalIndent(struct {
-		Player playbackMode `json:"player"`
-	}{m}, "", "  ")
+	if err == nil && prefs.Player != nativePlayback && prefs.Player != webPlayback {
+		err = errors.New("invalid player preference")
+	}
 	if err != nil {
-		return err
+		return playbackPreferences{Player: webPlayback}, err
 	}
-	return settingsfile.Write(path, data)
+	return prefs, nil
+}
+
+var errReadPlayback = errors.New("could not read playback preferences")
+
+func updatePlayback(path string, update func(*playbackPreferences)) error {
+	return settingsfile.WithLock(path, func() error {
+		prefs, err := loadPlayback(path)
+		if err != nil {
+			return errors.Join(errReadPlayback, err)
+		}
+		update(&prefs)
+		data, err := json.MarshalIndent(prefs, "", "  ")
+		if err != nil {
+			return err
+		}
+		return settingsfile.Write(path, data)
+	})
 }
 
 func (b *browser) changePlayback(m playbackMode) {
@@ -50,18 +57,13 @@ func (b *browser) changePlayback(m playbackMode) {
 		b.playbackNotice = "読めない再生設定は上書きしません。保存先と復旧を確認してください。"
 		return
 	}
-	if b.playMode == m {
+	if b.playMode == m || m != webPlayback && m != nativePlayback {
 		return
 	}
-	if err := settingsfile.WithLock(b.playbackPath, func() error {
-		if _, err := loadPlayback(b.playbackPath); err != nil {
-			b.playbackBlocked = true
-			return err
-		}
-		return savePlayback(b.playbackPath, m)
-	}); err != nil {
+	if err := updatePlayback(b.playbackPath, func(prefs *playbackPreferences) { prefs.Player = m }); err != nil {
 		b.playbackNotice = "再生設定を保存できませんでした。"
-		if b.playbackBlocked {
+		if errors.Is(err, errReadPlayback) {
+			b.playbackBlocked = true
 			b.playbackNotice = "読めない再生設定は上書きしません。保存先と復旧を確認してください。"
 		}
 		return

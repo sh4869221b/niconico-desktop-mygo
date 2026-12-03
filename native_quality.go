@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"slices"
 	"time"
 
@@ -15,6 +16,32 @@ const (
 	qualityEconomy
 	qualityHigh
 )
+
+// These tokens are stable across menu label changes and enum reordering.
+var savedQuality = map[streamQuality]string{qualityAuto: `"auto"`, qualityEconomy: `"economy"`, qualityHigh: `"high"`}
+
+func (p playbackPreferences) streamQuality() streamQuality {
+	var name string
+	if json.Unmarshal(p.NativeQuality, &name) == nil {
+		switch name {
+		case "economy":
+			return qualityEconomy
+		case "high":
+			return qualityHigh
+		}
+	}
+	return qualityAuto
+}
+
+func (b *browser) rememberNativeQuality(quality streamQuality) {
+	b.nativeQuality = quality
+	b.nativeQualityNotice = ""
+	if err := updatePlayback(b.playbackPath, func(prefs *playbackPreferences) {
+		prefs.NativeQuality = json.RawMessage(savedQuality[quality])
+	}); err != nil {
+		b.nativeQualityNotice = "画質設定を保存できませんでした。この起動中だけ適用します。"
+	}
+}
 
 // Auto exposes all permitted combinations to the HLS player. Manual modes
 // request one pair, ordered by the service's qualityLevel, not by its name.
@@ -115,16 +142,25 @@ func (b *browser) captureNativeQuality(n *nativePlayer, route screenRoute) *nati
 	return state
 }
 
-func (b *browser) drawNativeQuality(c *ui.Context, p *playerWindow, n *nativePlayer) {
+func (b *browser) drawNativeQuality(c *ui.Context, p *playerWindow, n *nativePlayer, change func(*playerWindow, *nativePlayer, streamQuality)) {
 	names := []string{"自動", "通信量を抑える", "高画質"}
 	current := names[n.quality]
-	if ui.Select(c, &current, names).Label("配信画質").Tooltip("自動は利用可能な画質からHLSプレーヤーが選択します").Width(156).Disabled(n.loadingStream).Changed() {
-		quality := streamQuality(slices.Index(names, current))
-		state := b.captureNativeQuality(n, routeFor(p.target))
-		go mygo.RunOnMain(func() {
-			if !b.closed && b.player == p && p.native == n {
-				b.loadNativePlayerQuality(p, routeFor(p.target), quality, state)
-			}
-		})
+	if ui.Select(c, &current, names).Label("配信画質").Tooltip("自動は利用可能な画質からHLSプレーヤーが選択します").Width(156).Disabled(n.loadingStream).Changed() &&
+		!b.closed && b.player == p && p.native == n {
+		if index := slices.Index(names, current); index >= 0 {
+			quality := streamQuality(index)
+			b.rememberNativeQuality(quality)
+			change(p, n, quality)
+		}
 	}
+}
+
+func (b *browser) switchNativeQuality(p *playerWindow, n *nativePlayer, quality streamQuality) {
+	route := routeFor(p.target)
+	state := b.captureNativeQuality(n, route)
+	go mygo.RunOnMain(func() {
+		if !b.closed && b.player == p && p.native == n {
+			b.loadNativePlayerQuality(p, route, quality, state)
+		}
+	})
 }
