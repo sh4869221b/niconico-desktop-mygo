@@ -109,3 +109,36 @@ gaps outside all these phases. Keep gaps close to multiple markers
 ambiguous. An absent marker, dropped events, invalid decoded size, or a
 failure to reproduce limits the conclusion. Timing overlap cannot
 establish that WebView2 or OS scheduling caused the stall.
+
+## Native playback deferral A/B
+
+Use a fresh process from the same executable per arm, with login and thread
+receipts enabled, phase 0, and `MYGO_MF_LOGIN_DEFER=0` or `1`.
+Keep the signed-in profile and ordinary High, confirmed 1080p, foreground
+window, danmaku/list/follow and launch-to-Play timing matched. Run serially
+for at least three periodic ticks while playing. Then pause explicitly
+long enough for one check to complete, and close normally. Stage 16 marks
+a blocked periodic tick. Stage 17 marks a coalesced check starting on the
+first retained tick's ID. All expected periodic ticks should still appear;
+no periodic Cookie/HTTP work should start for a deferred tick before
+pause. Compare periodic-gap counts separately from other gaps. Keep
+results unknown if ticks/gaps fail to reproduce in the control, the
+receipts drop events, or geometry, playback, or decoded size differs.
+
+Native startup, including queued Play and first-picture preparation,
+and active playback including buffering keep the check pending. A paused,
+ended, failed or closed player allows catch-up. MyGo arbitrates one logical
+playback window, and queued native replacements are checked before
+catch-up. Catch-up rechecks the current state on the UI queue. An ordinary
+explicit account check can service the single pending refresh. There is
+no forced refresh during a long playback, so passive account status can
+age until a pause, end, or explicit check. Streaming authorization keeps
+its normal validation path. App shutdown discards pending work. Failures
+use the ordinary check behavior and future periodic ticks.
+
+A check admitted just before Play or resume can finish during playback.
+An already-dispatched WebView2 cookie request cannot be reliably withdrawn;
+the candidate avoids delaying Play and leaves that work to finish normally.
+Check the report for such crossings. This comparison tests whether
+deferring the periodic work removes its associated gaps; it does not
+identify the blocking component inside the Cookie round trip.

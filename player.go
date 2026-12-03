@@ -199,9 +199,18 @@ func (b *browser) openPlayerWithHistoryTarget(raw string, mode playbackMode, his
 	}
 	b.playbackRequest++
 	request := b.playbackRequest
+	if deferPeriodicLogin() {
+		b.nativeOpenQueued = mode == nativePlayback
+	}
 	// UI callbacks run while the frame is being built; create and navigate
 	// the native window after that callback finishes.
 	go mygo.RunOnMain(func() {
+		defer func() {
+			if deferPeriodicLogin() && b.playbackRequest == request {
+				b.nativeOpenQueued = false
+				b.scheduleDeferredLogin()
+			}
+		}()
 		b.openPlayerAfterProgress(request, route, mode, func() {
 			b.showPlayer(raw, route, mode, historyTarget)
 		})
@@ -323,6 +332,7 @@ func (b *browser) showPlayer(raw string, route screenRoute, mode playbackMode, h
 		p.view = nil
 		p.document.resetTitleLookup()
 		p.stopNative()
+		b.scheduleDeferredLogin()
 	})
 	if mode == nativePlayback {
 		b.loadNativePlayer(p, route)

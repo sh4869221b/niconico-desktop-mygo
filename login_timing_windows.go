@@ -12,10 +12,11 @@ import (
 )
 
 var loginTiming struct {
-	markers loginMarkers
-	file    *os.File
-	delay   time.Duration
-	hz      int64
+	markers       loginMarkers
+	file          *os.File
+	delay         time.Duration
+	deferPeriodic bool
+	hz            int64
 }
 var loginKernel = syscall.NewLazyDLL("kernel32.dll")
 var loginCounter = loginKernel.NewProc("QueryPerformanceCounter")
@@ -31,8 +32,12 @@ func readLoginQPC(proc *syscall.LazyProc) int64 {
 func configureLoginTiming() error {
 	path := os.Getenv("MYGO_MF_LOGIN_REPORT")
 	phase := os.Getenv("MYGO_MF_LOGIN_PHASE_SECONDS")
+	mode := os.Getenv("MYGO_MF_LOGIN_DEFER")
+	if mode != "" && mode != "0" && mode != "1" {
+		return errors.New("login deferral must be 0 or 1")
+	}
 	if path == "" {
-		if phase != "" {
+		if phase != "" || mode != "" {
 			return errors.New("login timing report required for phase control")
 		}
 		return nil
@@ -49,9 +54,11 @@ func configureLoginTiming() error {
 	if err != nil {
 		return errors.New("cannot reserve new login timing report")
 	}
-	loginTiming.file, loginTiming.delay = f, delay
+	loginTiming.file, loginTiming.delay, loginTiming.deferPeriodic = f, delay, mode == "1"
 	return nil
 }
+func deferPeriodicLogin() bool { return loginTiming.deferPeriodic }
+
 func loginWatchDelay() time.Duration { return loginTiming.delay }
 
 func markLogin(id uint64, stage uint8) uint64 {
@@ -73,7 +80,8 @@ func finishLoginTiming() error {
 		PhaseSeconds int
 		Dropped      int
 		Rows         []loginMarker
-	}{loginTiming.hz, int(loginTiming.delay / time.Second), m.dropped, m.rows[:m.used]})
+		DeferredMode bool
+	}{loginTiming.hz, int(loginTiming.delay / time.Second), m.dropped, m.rows[:m.used], loginTiming.deferPeriodic})
 	closeErr := loginTiming.file.Close()
 	if err != nil || closeErr != nil {
 		return errors.New("cannot write login timing report")

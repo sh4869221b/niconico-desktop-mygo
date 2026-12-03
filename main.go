@@ -103,6 +103,9 @@ type browser struct {
 	nativeQuality                streamQuality
 	nativeQualityNotice          string
 
+	loginDeferred                      uint64
+	loginDrainQueued, nativeOpenQueued bool
+
 	searchFocus, libraryFocus, contentFocus ui.Handle
 	libraryRegion, contentRegion            ui.Handle
 
@@ -205,6 +208,7 @@ func (b *browser) start(initial string) {
 	})
 	b.win.OnClosed(func() {
 		b.closed = true
+		b.loginDeferred = 0
 		removeQuitListener()
 		if b.stopLoginWatch != nil {
 			b.stopLoginWatch()

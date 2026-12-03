@@ -29,6 +29,8 @@ const (
 	loginInitialOrManual
 	loginWatchStart
 	loginApplyQueued
+	loginDeferredTick
+	loginCatchUp
 )
 
 type loginState uint8
@@ -85,6 +87,7 @@ func (b *browser) checkLoginObserved(id uint64) {
 	if b.closed || b.session == nil {
 		return
 	}
+	b.loginDeferred = 0 // Any actual check services the pending refresh.
 	if b.loginCancel != nil {
 		b.loginCancel()
 	}
@@ -123,6 +126,7 @@ func (b *browser) checkLoginObserved(id uint64) {
 			b.loginCancel = nil
 			b.loginBusy = false
 			b.loginState = state
+			b.scheduleDeferredLogin()
 			if retryList && !b.official && b.epoch == epoch {
 				b.refreshNative()
 			}
@@ -159,11 +163,7 @@ func (b *browser) watchLogin() {
 						markLogin(id, loginDispatch)
 						defer markLogin(id, loginDispatchEnd)
 					}
-					if !b.loginBusy && !b.closed {
-						b.checkLoginObserved(id)
-					} else if id != 0 {
-						markLogin(id, loginSkipped)
-					}
+					b.periodicLoginTick(id)
 				})
 			}
 		}
