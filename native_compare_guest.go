@@ -32,11 +32,17 @@ func parseNativeGuestOptions(args []string, enabled bool) (nativeGuestOptions, e
 	if !enabled {
 		return nativeGuestOptions{}, errors.New("guest playback requires the Windows MF observer build and MYGO_COMPARE_NATIVE_UI=1")
 	}
-	if len(args) != 4 || args[0] != playFlag || !strings.EqualFold(args[1], "sm22327294") ||
+	const usage = "usage: --diagnostic-guest-play <sm22327294|sm22519437> --diagnostic-run-dir <new absolute directory>"
+	if len(args) != 4 || args[0] != playFlag ||
 		args[2] != dirFlag || !filepath.IsAbs(args[3]) || runtime.GOOS == "windows" && len(filepath.VolumeName(args[3])) != 2 {
-		return nativeGuestOptions{}, errors.New("usage: --diagnostic-guest-play sm22327294 --diagnostic-run-dir <new absolute directory>")
+		return nativeGuestOptions{}, errors.New(usage)
 	}
-	return nativeGuestOptions{nicourl.ExpandShortPath(args[1]), filepath.Clean(args[3])}, nil
+	switch id := strings.ToLower(args[1]); id {
+	case "sm22327294", "sm22519437":
+		return nativeGuestOptions{nicourl.ExpandShortPath(id), filepath.Clean(args[3])}, nil
+	default:
+		return nativeGuestOptions{}, errors.New(usage)
+	}
 }
 
 type nativeGuestReceipt struct {

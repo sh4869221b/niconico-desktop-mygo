@@ -1,17 +1,18 @@
 # One long, unforced MF guest measurement
 
-The two earlier eligible `sm22327294` runs had no gaps of at least 100 ms between media positions 138 and 240 seconds. Both had a slow UI interval before the first picture. This diagnostic collects one longer interval on the same primary scenario. The ordinary detail view and Play handler select the standard MF backend. No scheduling or playback changes are part of this test.
+The two earlier eligible `sm22327294` runs had no gaps of at least 100 ms between media positions 138 and 240 seconds. Both had a slow UI interval before the first picture. The diagnostic accepts `sm22327294` and the separate public guest scenario `sm22519437`. Use one selected video for the run. Both use the ordinary detail view and Play handler, the standard MF backend, and the same timing and eligibility checks.
 
 ## Run once from the exact verification SHA
 
-Use Windows x64 and the same 60 Hz display, scaling, hardware and foreground client rectangle. Leave the OS motion setting as it is. Keep the window visible and foreground. The isolated guest profile uses High selection, default volume, danmaku displayed, comment list and follow enabled, and history off. The admitted video size for this scenario is 640×480. Do not seek, pause, change quality, resize, refocus or change the comment settings during the trial. The trial uses one new ephemeral guest session.
+Use Windows x64 and the same 60 Hz display, scaling, hardware and foreground client rectangle. Leave the OS motion setting as it is. Keep the window visible and foreground. The isolated guest profile uses High selection, default volume, danmaku displayed, comment list and follow enabled, and history off. Both scenarios require an actual video size of 640×480. Do not seek, pause, change quality, resize, refocus or change the comment settings during the trial. The trial uses one new ephemeral guest session.
 
 ```powershell
 go build -mod=readonly -trimpath -tags mygo_compare_native_ui,mygo_mf_stall_observer -ldflags=-H=windowsgui -o mygo-mf-stall.exe .
 if ($LASTEXITCODE) { throw 'observer build failed' }
 $env:MYGO_COMPARE_NATIVE_UI = '1'
+$env:MYGO_MF_STALL_CONTEXT = '1'
 $run = Join-Path $env:TEMP ('mygo-mf-long-' + [guid]::NewGuid())
-$p = Start-Process -FilePath .\mygo-mf-stall.exe -ArgumentList "--diagnostic-guest-play sm22327294 --diagnostic-run-dir `"$run`"" -PassThru
+$p = Start-Process -FilePath .\mygo-mf-stall.exe -ArgumentList "--diagnostic-guest-play sm22519437 --diagnostic-run-dir `"$run`"" -PassThru
 if (!$p.WaitForExit(1020000)) {
     $p.Kill()
     $p.WaitForExit()
@@ -37,7 +38,7 @@ Keep the local receipts and profile on the test host. Share only aggregate count
 
 ## Opt in to short context around warm Present gaps
 
-This recorder is available on the `diagnostics/backend-mf-warm-flight-v044` branch, based on the public v0.4.4 tag (`992d9b6baeba9bc6eb2e04b7d8fe576c9a3365ab`, MyGo v0.11.1). Set `$env:MYGO_MF_STALL_CONTEXT = '1'` before the guest command above. An unset variable uses the original long-run summary. The ordinary build has no recorder. The guest build excludes the fixture injection tag. No playback calls, extra MF polls, display capture, or OS changes are needed.
+This recorder is available on the `diagnostics/backend-mf-warm-flight-v044` branch, based on the public v0.4.4 tag (`992d9b6baeba9bc6eb2e04b7d8fe576c9a3365ab`, MyGo v0.11.1). The guest command above opts in with `MYGO_MF_STALL_CONTEXT=1`. An unset variable uses the original long-run summary. The ordinary build has no recorder. The guest build excludes the fixture injection tag. No playback calls, extra MF polls, display capture, or OS changes are needed.
 
 Only consecutive successful `Present` returns for the selected MF player's renderer can trigger a window. The trigger stays at 100 ms. Both endpoints must belong to the existing 120–720 s warm phase. Up to four windows are kept, each covering the gap plus 250 ms of recorder history on either side. A 1,024-row rolling ring discards old events until triggered. Each window has its own fixed 1,024-row cap. Saturation, a pending stage crossing the post-context cutoff, missing phase edges, and out-of-order Present returns can prevent classification. See `omitted_windows`, `untracked_span_starts` and per-window `problems`. A gap near a phase edge can appear in the summary without classifiable context.
 

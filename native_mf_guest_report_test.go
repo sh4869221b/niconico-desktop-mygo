@@ -41,8 +41,12 @@ func TestGuestWarmSignatureRequiresSameWindowUniqueBoundary(t *testing.T) {
 		t.Fatalf("wrong attributed or orphan interval: %+v", report.Gaps)
 	}
 	serialized, err := json.Marshal(report)
-	if err != nil || strings.Contains(string(serialized), "http:") || strings.Contains(string(serialized), "sm22327294") {
+	if err != nil || strings.Contains(string(serialized), "http:") || strings.Contains(string(serialized), "https:") ||
+		strings.Contains(string(serialized), "sm22327294") || strings.Contains(string(serialized), "sm22519437") {
 		t.Fatal("unexpected identifier or serialization error")
+	}
+	if r := buildMFGuestReport(guest, effects, [2]int{1280, 720}, "app-position-at-12m", true); r.Eligible || r.Gaps[0].Signature != "unknown" {
+		t.Fatal("admitted a run at a different video size")
 	}
 	guest.Warm.Flight = &mfstall.FlightReport{Omitted: 1}
 	if r := build(); !r.Eligible || r.Gaps[0].Signature != "unknown" {
