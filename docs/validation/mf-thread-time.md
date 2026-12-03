@@ -68,3 +68,44 @@ has no valid native size, `DecodedSize` is null. `DecodedEvidence` keeps
 first/last observed dimensions and missing/change flags. This check uses
 the decoded frame's native-size query, independently of quality selection
 and layout, and does not request an extra Media Foundation call.
+
+## Login watch phase comparison
+
+Use this same diagnostic executable in two fresh, serial processes with
+the same normal profile, display, visible window, High, decoded 1080p,
+danmaku, list and follow. Keep startup-to-Play timing comparable and use
+fresh distinct paths for both receipts in each arm. Set
+`MYGO_MF_LOGIN_REPORT` to a new local JSON path in addition to
+`MYGO_MF_THREADTIME_REPORT`. Set `MYGO_MF_LOGIN_PHASE_SECONDS` to
+`0` in the first arm and `25` in the second. The initial account check
+still starts normally. From watcher start, the first periodic tick is
+approximately 60 or 85 seconds, respectively. Subsequent intervals stay
+60 seconds and a busy tick is still skipped. Close normally to write the
+receipts. No change to ordinary profile access or check frequency is needed.
+
+Join rows by ID within a receipt. The stages are numeric:
+
+| Stage | Boundary |
+| --- | --- |
+| 1–4 | Periodic tick, UI dispatch entry, dispatch return, skipped tick |
+| 5–7 | Check start, Cookie request start, Cookie request return |
+| 8–9 | Account HTTP start, request processing return |
+| 10–12 | UI apply entry, UI apply return, stale result discarded |
+| 13–15 | Initial or manual check, watcher start, UI apply queued |
+
+Cookie boundaries bracket the existing worker-side call, including queue
+and completion time. The entire interval cannot be attributed to UI thread
+execution. HTTP return includes response handling. The log is capped at
+256 events with a dropped count. The only data are numeric timestamps,
+stage IDs, run-local check IDs, phase and counts. The two reports share
+the process QPC axis. Check that their frequencies match before joining.
+
+Check the first tick against watcher start. Then compare the next three
+qualifying expected ticks and nearby Present gaps. A repeatable shift of
+about 25 seconds with the periodic markers supports an association.
+A fixed video position with shifted ticks weakens it. Distinguish gaps
+overlapping UI dispatch, the Cookie round trip, HTTP, or UI apply from
+gaps outside all these phases. Keep gaps close to multiple markers
+ambiguous. An absent marker, dropped events, invalid decoded size, or a
+failure to reproduce limits the conclusion. Timing overlap cannot
+establish that WebView2 or OS scheduling caused the stall.

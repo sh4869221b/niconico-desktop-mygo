@@ -11,6 +11,26 @@ import (
 
 const accountStatusPath = "/v1/users/me"
 
+type loginTimingKey struct{}
+
+const (
+	loginTick uint8 = iota + 1
+	loginDispatch
+	loginDispatchEnd
+	loginSkipped
+	loginCheckStart
+	loginCookieStart
+	loginCookieEnd
+	loginHTTPStart
+	loginHTTPEnd
+	loginApplyStart
+	loginApplyEnd
+	loginDiscarded
+	loginInitialOrManual
+	loginWatchStart
+	loginApplyQueued
+)
+
 type loginState uint8
 
 const (
@@ -59,7 +79,9 @@ func (c catalog) checkLogin(ctx context.Context) loginState {
 	return loginUnknown
 }
 
-func (b *browser) checkLogin() {
+func (b *browser) checkLogin() { b.checkLoginObserved(0) }
+
+func (b *browser) checkLoginObserved(id uint64) {
 	if b.closed || b.session == nil {
 		return
 	}
@@ -67,6 +89,13 @@ func (b *browser) checkLogin() {
 		b.loginCancel()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	if id == 0 {
+		id = markLogin(0, loginInitialOrManual)
+	}
+	if id != 0 {
+		ctx = context.WithValue(ctx, loginTimingKey{}, id)
+		markLogin(id, loginCheckStart)
+	}
 	b.loginCancel = cancel
 	b.loginCheck++
 	check := b.loginCheck
@@ -77,9 +106,19 @@ func (b *browser) checkLogin() {
 	go func() {
 		defer cancel()
 		state := b.catalog.checkLogin(ctx)
+		if id != 0 {
+			markLogin(id, loginApplyQueued)
+		}
 		mygo.RunOnMain(func() {
 			if b.closed || b.loginCheck != check {
+				if id != 0 {
+					markLogin(id, loginDiscarded)
+				}
 				return
+			}
+			if id != 0 {
+				markLogin(id, loginApplyStart)
+				defer markLogin(id, loginApplyEnd)
 			}
 			b.loginCancel = nil
 			b.loginBusy = false
@@ -97,6 +136,16 @@ func (b *browser) watchLogin() {
 	ctx, cancel := context.WithCancel(context.Background())
 	b.stopLoginWatch = cancel
 	go func() {
+		markLogin(0, loginWatchStart)
+		if delay := loginWatchDelay(); delay != 0 {
+			timer := time.NewTimer(delay)
+			defer timer.Stop()
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+			}
+		}
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
 		for {
@@ -104,9 +153,16 @@ func (b *browser) watchLogin() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				id := markLogin(0, loginTick)
 				mygo.RunOnMain(func() {
-					if !b.loginBusy {
-						b.checkLogin()
+					if id != 0 {
+						markLogin(id, loginDispatch)
+						defer markLogin(id, loginDispatchEnd)
+					}
+					if !b.loginBusy && !b.closed {
+						b.checkLoginObserved(id)
+					} else if id != 0 {
+						markLogin(id, loginSkipped)
 					}
 				})
 			}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -111,6 +112,10 @@ type browser struct {
 }
 
 func main() {
+	if err := configureLoginTiming(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 	mygo.App.SetName(appName)
 	b := &browser{index: -1, showLibrary: true}
 	initial := home
@@ -118,7 +123,7 @@ func main() {
 		initial = os.Args[1]
 	}
 	mygo.App.WhenReady(func() { b.start(initial) })
-	if err := mygo.App.Run(); err != nil {
+	if err := errors.Join(mygo.App.Run(), finishLoginTiming()); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

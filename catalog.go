@@ -324,11 +324,21 @@ func (c catalog) request(ctx context.Context, host, path string, q url.Values, p
 		req.Header.Set("X-Frontend-Version", "0")
 		req.Header.Set("Accept", "application/json")
 	}
+	var timingID uint64
+	if path == accountStatusPath {
+		timingID, _ = ctx.Value(loginTimingKey{}).(uint64)
+	}
 	if private {
 		if !sessionEndpoint(&target) || c.session == nil {
 			return nil, errSignIn
 		}
+		if timingID != 0 {
+			markLogin(timingID, loginCookieStart)
+		}
 		cookie, err := c.session(target.String())
+		if timingID != 0 {
+			markLogin(timingID, loginCookieEnd)
+		}
 		if canceled := ctx.Err(); canceled != nil {
 			return nil, canceled
 		}
@@ -340,6 +350,10 @@ func (c catalog) request(ctx context.Context, host, path string, q url.Values, p
 			return nil, errSignIn
 		}
 		req.AddCookie(cookie)
+	}
+	if timingID != 0 {
+		markLogin(timingID, loginHTTPStart)
+		defer markLogin(timingID, loginHTTPEnd)
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
