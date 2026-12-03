@@ -129,6 +129,11 @@ func buildMFGuestReport(report mfstall.GuestReport, effects guestEffects, size [
 		r.Reasons = append(r.Reasons, "playback-or-view-conditions-changed")
 	}
 	r.Eligible = len(r.Reasons) == 0
+	if warm.Flight != nil && !r.Eligible {
+		for i := range warm.Flight.Windows {
+			warm.Flight.Windows[i].Signature = "unknown"
+		}
+	}
 	r.Gaps = classifyMFGuestGaps(warm, r.Eligible)
 	return r
 }
@@ -193,7 +198,16 @@ func classifyMFGuestGaps(warm mfstall.PhaseReport, eligible bool) []guestGap {
 			}
 		}
 		if eligible && e.Stage == "dxgi-present" && result.Buffer == "none-observed" {
-			result.Signature = mfGuestSignature(result, warm)
+			if warm.Flight == nil {
+				result.Signature = mfGuestSignature(result, warm)
+			} else {
+				for _, window := range warm.Flight.Windows {
+					if window.Complete && window.GapFromNS == result.FromNS && window.GapToNS == result.ToNS {
+						result.Signature = window.Signature
+						break
+					}
+				}
+			}
 		}
 		out = append(out, result)
 	}

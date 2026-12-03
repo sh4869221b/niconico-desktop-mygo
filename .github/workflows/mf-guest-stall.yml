@@ -1,7 +1,7 @@
 name: MF long guest diagnostics
 on:
   push:
-    branches: [diagnostics/backend-mf-guest-long-v0111]
+    branches: [diagnostics/backend-mf-guest-long-v0111, diagnostics/backend-mf-warm-flight-v044]
 permissions:
   contents: read
 jobs:
@@ -20,7 +20,7 @@ jobs:
       - name: Race tests
         run: |
           go test -mod=readonly -race -tags mygo_compare_native_ui,mygo_mf_stall_observer,mygo_mf_handoff_probe \
-            -run 'TestNativeGuest|TestGuestWarm|TestGuestObserver|TestWriterHold|TestStallRecorder|TestMFHandoff' \
+            -run 'TestNativeGuest|TestFlight|TestGuestWarm|TestGuestObserver|TestWriterHold|TestStallRecorder|TestMFHandoff' \
             . github.com/egoist/mygo/mfstall github.com/egoist/mygo/ui/video
       - name: Windows x64 cross-build
         env:

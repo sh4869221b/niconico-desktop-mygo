@@ -72,6 +72,7 @@ type nativeGuestRun struct {
 	records                                 chan nativeGuestWrite
 	writesFinished                          chan error
 	probe                                   *mfstall.Recorder
+	presentContext                          bool
 	effects                                 guestEffects
 }
 
@@ -83,11 +84,15 @@ func (b *browser) configureNativeGuest(args []string) error {
 	if os.Getenv("MYGO_COMPARE_NATIVE_GEOMETRY") != "" || os.Getenv("MYGO_GENERATE") != "" || os.Getenv("MYGO_UNCAPPED") != "" || os.Getenv("MYGO_NATIVE_BACKEND") != "" {
 		return errors.New("guest run requires its own receipt directory and the normal GUI launch")
 	}
+	presentContext, err := parseNativeGuestContext(os.Getenv("MYGO_MF_STALL_CONTEXT"))
+	if err != nil {
+		return err
+	}
 	if err := createNativeGuestProfile(opts.dir); err != nil {
 		return err
 	}
 	g := &nativeGuestRun{dir: opts.dir, target: opts.target, backend: "mf", launched: time.Now(), quit: mygo.App.Quit,
-		records: make(chan nativeGuestWrite, 4), writesFinished: make(chan error, 1)}
+		records: make(chan nativeGuestWrite, 4), writesFinished: make(chan error, 1), presentContext: presentContext}
 	g.write = func(name string, value any) { g.records <- nativeGuestWrite{name, value} }
 	go func() {
 		var first error
@@ -100,6 +105,17 @@ func (b *browser) configureNativeGuest(args []string) error {
 	}()
 	b.nativeGuest = g
 	return nil
+}
+
+func parseNativeGuestContext(value string) (bool, error) {
+	switch value {
+	case "":
+		return false, nil
+	case "1":
+		return true, nil
+	default:
+		return false, errors.New("MYGO_MF_STALL_CONTEXT must be unset or 1")
+	}
 }
 
 func createNativeGuestProfile(dir string) error {
@@ -153,7 +169,11 @@ func (b *browser) maybeOpenNativeGuestDetail() {
 func (b *browser) playNativeGuestDetail(route screenRoute) {
 	if g := b.nativeGuest; g != nil && !b.closed {
 		g.playDetail(route, b.busy, b.resultErr, b.playMode, func(target string) {
-			g.probe = mfstall.StartGuest()
+			if g.presentContext {
+				g.probe = mfstall.StartGuestFlight()
+			} else {
+				g.probe = mfstall.StartGuest()
+			}
 			if g.probe == nil {
 				g.stop("observer-unavailable")
 				return

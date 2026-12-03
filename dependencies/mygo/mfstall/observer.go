@@ -29,6 +29,7 @@ type Recorder struct {
 	meters              [3]phaseMeter
 	warmEntry, warmExit *ClockSample
 	fixtureHold         fixtureFlag
+	flight              *flightRecorder
 }
 
 type phaseMeter struct {
@@ -110,18 +111,24 @@ type Report struct {
 	WriterOmitted      int                   `json:"omitted_writer_intervals"`
 	Events             []Event               `json:"slow_stage_and_gap_intervals"`
 	EventOmitted       int                   `json:"omitted_stage_intervals"`
+	Flight             *FlightReport         `json:"warm_present_context,omitempty"`
 	MaxRecordNS        int64                 `json:"max_record_completion_cost_ns"`
 }
 
 var stageNames = [stageCount]string{"native-view", "overlay-scene", "mf-tick", "renderer-read-key", "dxgi-present",
 	"first-presented", "startup-seek", "seek", "new-surface", "resize-observed", "close", "danmaku-work", "comment-install"}
 
-func Start() *Recorder { return start(false) }
+func Start() *Recorder { return start(false, false) }
 
-func StartGuest() *Recorder { return start(true) }
+func StartGuest() *Recorder { return start(true, false) }
 
-func start(guest bool) *Recorder {
+func StartGuestFlight() *Recorder { return start(true, true) }
+
+func start(guest, flight bool) *Recorder {
 	r := &Recorder{origin: time.Now(), guest: guest}
+	if flight {
+		r.flight = new(flightRecorder)
+	}
 	if guest {
 		for i := range r.meters {
 			r.meters[i].activity = new([activitySeconds]DanmakuCounts)
@@ -139,7 +146,9 @@ func (r *Recorder) Stop() Report {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.stopped = true
-	return r.meters[0].report()
+	out := r.meters[0].report()
+	out.Flight = r.flight.report(r.meters[0].stages[Present].OutOfOrder != 0)
+	return out
 }
 
 func (m *phaseMeter) report() Report {
@@ -164,11 +173,12 @@ func (m *phaseMeter) report() Report {
 func (r *Recorder) now() int64 { return time.Since(r.origin).Nanoseconds() }
 
 type Span struct {
-	r        *Recorder
-	stage    Stage
-	resource uint64
-	start    int64
-	phase    int
+	r           *Recorder
+	stage       Stage
+	resource    uint64
+	start       int64
+	phase       int
+	flightToken int
 }
 
 func Begin(stage Stage, resource uint64) Span {
@@ -187,29 +197,36 @@ func begin(r *Recorder, stage Stage, resource uint64, renderer uintptr) Span {
 	if r.guest && stage == Present && (r.renderer == 0 || r.renderer != renderer) {
 		return Span{}
 	}
+	if r.guest && r.activeFlight() != nil && stage == Tick && r.engine != resource {
+		return Span{}
+	}
 	if r.guest && stage == ReadKey && !r.targetResource(resource) {
 		return Span{}
 	}
 	r.meters[r.phase].inFlight++
-	return Span{r: r, stage: stage, resource: resource, start: r.now(), phase: r.phase}
+	start := r.now()
+	return Span{r: r, stage: stage, resource: resource, start: start, phase: r.phase, flightToken: r.activeFlight().begin(start)}
 }
 
 func (s Span) End(hr uintptr) {
 	if s.r == nil {
 		return
 	}
-	s.r.recordPhase(s.phase, s.stage, s.resource, s.start, s.r.now(), uint32(hr), true)
+	s.r.recordPhase(s.phase, s.stage, s.resource, s.start, s.r.now(), uint32(hr), true, s.flightToken)
 }
 
 func (r *Recorder) record(stage Stage, resource uint64, start, end int64, hr uint32) {
-	r.recordPhase(0, stage, resource, start, end, hr, false)
+	r.recordPhase(0, stage, resource, start, end, hr, false, 0)
 }
 
-func (r *Recorder) recordPhase(phase int, stage Stage, resource uint64, start, end int64, hr uint32, tracked bool) {
+func (r *Recorder) recordPhase(phase int, stage Stage, resource uint64, start, end int64, hr uint32, tracked bool, flightToken int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.stopped {
 		return
+	}
+	if flightToken != 0 {
+		defer r.flight.release(flightToken)
 	}
 	m := &r.meters[phase]
 	if tracked {
@@ -267,15 +284,23 @@ func (r *Recorder) recordPhase(phase int, stage Stage, resource uint64, start, e
 			m.spanOmitted++
 		}
 	}
+	if f := r.activeFlight(); f != nil {
+		var gapFrom int64
+		if stage == Present {
+			gapFrom = previous
+		}
+		r.addFlight(f, flightRow{stage: stage, resource: resource, start: start, end: end, result: hr}, gapFrom)
+	}
 	m.recordMaxNS = max(m.recordMaxNS, r.now()-end)
 }
 
 type Writer struct {
-	r       *Recorder
-	event   WriterEvent
-	seen    uint8
-	phase   int
-	tracked bool
+	r           *Recorder
+	event       WriterEvent
+	seen        uint8
+	phase       int
+	tracked     bool
+	flightToken int
 }
 
 // Generation follows existing MF seek requests on the UI thread.
@@ -295,7 +320,9 @@ func BeginWriter(engine, resource uint64, generation Generation) Writer {
 		return Writer{}
 	}
 	r.meters[r.phase].inFlight++
-	return Writer{r: r, phase: r.phase, tracked: true, event: WriterEvent{Engine: engine, Resource: resource, SeekGeneration: generation, StartNS: r.now()}}
+	start := r.now()
+	return Writer{r: r, phase: r.phase, tracked: true, flightToken: r.activeFlight().begin(start),
+		event: WriterEvent{Engine: engine, Resource: resource, SeekGeneration: generation, StartNS: start}}
 }
 
 func (w *Writer) At(boundary int, hr uintptr) {
@@ -336,6 +363,9 @@ func (w *Writer) endAt(end int64) {
 	if r.stopped {
 		return
 	}
+	if w.flightToken != 0 {
+		defer r.flight.release(w.flightToken)
+	}
 	m := &r.meters[w.phase]
 	if w.tracked {
 		m.inFlight--
@@ -372,6 +402,9 @@ func (w *Writer) endAt(end int64) {
 		} else {
 			m.writerOmitted++
 		}
+	}
+	if f := r.activeFlight(); f != nil {
+		r.addFlight(f, flightRow{stage: flightWriter, resource: event.Resource, start: event.StartNS, end: end, writer: event}, 0)
 	}
 	m.recordMaxNS = max(m.recordMaxNS, r.now()-end)
 }

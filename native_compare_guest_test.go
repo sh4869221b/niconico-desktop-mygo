@@ -73,6 +73,36 @@ func TestNativeGuestUsesProductionPlayExactlyOnceAfterDetail(t *testing.T) {
 	}
 }
 
+func TestNativeGuestWarmContextIsExplicitAndArmedByPlay(t *testing.T) {
+	for _, value := range []string{"", "1", "yes"} {
+		t.Run("value="+value, func(t *testing.T) {
+			enabled, err := parseNativeGuestContext(value)
+			if value == "yes" {
+				if enabled || err == nil {
+					t.Fatal("invalid context mode was accepted")
+				}
+				return
+			}
+			if err != nil || enabled != (value == "1") {
+				t.Fatal("wrong context mode")
+			}
+			target := home + "watch/sm22327294"
+			g := &nativeGuestRun{target: target, navigating: true, presentContext: enabled,
+				write: func(string, any) {}}
+			b := &browser{nativeGuest: g, playMode: nativePlayback, librarySessionEnding: true}
+			b.playNativeGuestDetail(routeFor(target))
+			b.playNativeGuestDetail(routeFor(target))
+			if g.probe == nil {
+				t.Fatal("production Play did not arm the observer")
+			}
+			measurement := g.probe.FinishGuest()
+			if b.playbackRequest != 1 || (measurement.Warm.Flight != nil) != enabled {
+				t.Fatal("wrong number of observations or wrong context opt-in")
+			}
+		})
+	}
+}
+
 func TestNativeGuestWaitsForGUIAndSetup(t *testing.T) {
 	g := &nativeGuestRun{}
 	// No desktop or catalog is used in this unit test.

@@ -34,3 +34,36 @@ Startup ends at the existing first-picture presentation callback. Lead-in then r
 A stage signature requires one qualifying ≥100 ms stage wholly inside a warm Present-success gap, no sampled buffering overlap and complete evidence. MF, danmaku view work and comment installation signatures additionally require an overlapping native-view gap. Gaps without a unique qualifying stage remain `unknown`. If no warm gap occurs, none is eligible for attribution, or the long interval is incomplete, treat the original hitch as uncharacterized. Startup gaps remain separate. A stage signature describes the observed boundary for that event. This trial does not establish a recurring cause or any playback improvement.
 
 Keep the local receipts and profile on the test host. Share only aggregate counts, maxima, stage names and the eligibility result.
+
+## Opt in to short context around warm Present gaps
+
+This recorder is available on the `diagnostics/backend-mf-warm-flight-v044` branch, based on the public v0.4.4 tag (`992d9b6baeba9bc6eb2e04b7d8fe576c9a3365ab`, MyGo v0.11.1). Set `$env:MYGO_MF_STALL_CONTEXT = '1'` before the guest command above. An unset variable uses the original long-run summary. The ordinary build has no recorder. The guest build excludes the fixture injection tag. No playback calls, extra MF polls, display capture, or OS changes are needed.
+
+Only consecutive successful `Present` returns for the selected MF player's renderer can trigger a window. The trigger stays at 100 ms. Both endpoints must belong to the existing 120–720 s warm phase. Up to four windows are kept, each covering the gap plus 250 ms of recorder history on either side. A 1,024-row rolling ring discards old events until triggered. Each window has its own fixed 1,024-row cap. Saturation, a pending stage crossing the post-context cutoff, missing phase edges, and out-of-order Present returns can prevent classification. See `omitted_windows`, `untracked_span_starts` and per-window `problems`. A gap near a phase edge can appear in the summary without classifiable context.
+
+`measurement.warm_120_to_720.warm_present_context` in the local `stall.json` contains the windows and their recorded stages. Compare these fields:
+
+- `start_ns` and `end_ns` are the original call boundaries on the recorder's monotonic clock. `recorded_ns` orders insertions across the renderer and UI threads. Use original call times to compare durations. A row whose call started before the context can appear if it completed within the retained window.
+- Polls retain the HRESULT, including S_FALSE. Writer rows retain resource identity and acquire, transfer, and release boundaries with their results. Use the same resource ordinal to align a writer with a renderer keyed-mutex read when both are present. This is no proof of video-frame identity or the time the screen changed.
+- Playback rows carry the existing app clock sample and sampled buffering flag. Overlay, danmaku and comment-install rows record stage boundaries and counts. Counts carry no comment content or author. Absence of a buffering sample cannot exclude buffering between views. Playback samples do not measure the audio device.
+- A natural signature requires complete context, stage brackets on both sides, and one qualifying measured stage wholly inside the gap. MF and comment work also require a containing native-view call. Competing work, sampled buffering, and missing evidence leave the signature `unknown`. If there is no qualifying gap, report zero triggers for that run and leave the original symptom uncharacterized.
+
+Event entry points write to preallocated memory. A bounded copy preserves a completed window after its trailing interval. `max_record_bookkeeping_ns` includes ring insertions and this copy. Existing stage reports carry their recorder cost separately. JSON is serialized after the app loop has returned. Leave the detailed report and ephemeral profile on the measurement host and share only aggregates.
+
+## Generated-media positive and unforced controls
+
+On an approved Windows x64 host with FFmpeg, run the existing standalone test variant in separate processes. It generates its own A/V file. For this case the recorder opens after a usable picture and confirmed position. There is no seek or resize. The positive control inserts one 200 ms delay after a successful MF transfer and before releasing the shared writer key. The unforced control takes the same path without the delay.
+
+```powershell
+go test -mod=readonly -tags mygo_mf_stall_observer,mygo_mf_stall_fixture -c -o mygo-mf-flight-fixture.test.exe .
+if ($LASTEXITCODE) { throw 'fixture build failed' }
+$env:MYGO_MF_STALL_CASE = 'warm-flight'
+foreach ($trial in @('observe', 'inject')) {
+    $env:MYGO_MF_STALL_TRIAL = $trial
+    $env:MYGO_MF_STALL_REPORT = Join-Path $env:TEMP ('mygo-mf-' + $trial + '-' + [guid]::NewGuid() + '.json')
+    & .\mygo-mf-flight-fixture.test.exe -test.run '^TestMFStallOrdinaryPlayer$' -test.v
+    if ($LASTEXITCODE) { throw ('fixture failed: ' + $trial) }
+}
+```
+
+The positive control must report exactly one `injected-writer-post-transfer` context containing the marked hold. The unforced control must have zero injection signatures. Incidental stalls in the unforced control remain independently measurable. A missing or ambiguous control window is inconclusive and does not qualify the guest run for attribution. Run the single no-seek guest trial only after both controls pass. The synthetic Linux tests separately cover zero triggers across 12 simulated minutes, an exact 200 ms injection, missing context, occlusion status, unconfirmed buffering, competing stages, and cap exhaustion.

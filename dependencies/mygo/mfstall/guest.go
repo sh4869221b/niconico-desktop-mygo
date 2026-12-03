@@ -78,6 +78,12 @@ func (m *phaseMeter) phaseReport() PhaseReport {
 		Activity: m.activityReport(), ActivityOmitted: m.activityOmitted}
 }
 
+func (r *Recorder) warmReport() PhaseReport {
+	out := r.meters[guestWarm].phaseReport()
+	out.Flight = r.flight.report(r.scopeIncomplete || out.Stages["dxgi-present"].OutOfOrder != 0)
+	return out
+}
+
 func (r *Recorder) FinishGuest() GuestReport {
 	current.CompareAndSwap(r, nil)
 	r.mu.Lock()
@@ -87,7 +93,7 @@ func (r *Recorder) FinishGuest() GuestReport {
 		r.meters[r.phase].finishBuffer(r.now(), true)
 	}
 	return GuestReport{Startup: r.meters[guestStartup].phaseReport(), LeadIn: r.meters[guestLeadIn].phaseReport(),
-		Warm: r.meters[guestWarm].phaseReport(), WarmEntry: r.warmEntry, WarmExit: r.warmExit,
+		Warm: r.warmReport(), WarmEntry: r.warmEntry, WarmExit: r.warmExit,
 		RendererIdentified: r.renderer != 0, ScopeIncomplete: r.scopeIncomplete}
 }
 
@@ -113,6 +119,9 @@ func (r *Recorder) observePlaybackAt(at int64, position time.Duration, confirmed
 			r.meters[r.phase].finishBuffer(at, true)
 			r.phase = guestWarm
 			r.warmEntry = new(s)
+			if r.flight != nil {
+				r.flight.opened = at
+			}
 		}
 		if position >= WarmEnd {
 			if r.phase == guestWarm {
@@ -124,6 +133,7 @@ func (r *Recorder) observePlaybackAt(at int64, position time.Duration, confirmed
 		}
 		m := &r.meters[r.phase]
 		m.observeBuffer(at, buffering)
+		r.noteFlightClock(at, position, confirmed, buffering)
 		m.clock.Confirmed++
 		if previous := m.lastClock; previous.AtNS > 0 {
 			switch {
@@ -147,6 +157,7 @@ func (r *Recorder) observePlaybackAt(at int64, position time.Duration, confirmed
 	} else {
 		m := &r.meters[r.phase]
 		m.observeBuffer(at, buffering)
+		r.noteFlightClock(at, position, confirmed, buffering)
 		m.clock.Missing++
 		m.lastClock = ClockSample{}
 	}

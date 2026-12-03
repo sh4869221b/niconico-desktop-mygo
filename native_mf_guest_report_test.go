@@ -44,6 +44,24 @@ func TestGuestWarmSignatureRequiresSameWindowUniqueBoundary(t *testing.T) {
 	if err != nil || strings.Contains(string(serialized), "http:") || strings.Contains(string(serialized), "sm22327294") {
 		t.Fatal("unexpected identifier or serialization error")
 	}
+	guest.Warm.Flight = &mfstall.FlightReport{Omitted: 1}
+	if r := build(); !r.Eligible || r.Gaps[0].Signature != "unknown" {
+		t.Fatal("missing context fell back to a coarse signature")
+	}
+	guest.Warm.Flight.Windows = []mfstall.FlightWindow{
+		{GapFromNS: 49 * ms, GapToNS: 217 * ms, Complete: true, Signature: "mf-tick"},
+		{GapFromNS: 50 * ms, GapToNS: 217 * ms, Complete: true, Signature: "mf-transfer-call"},
+	}
+	if r := build(); !r.Eligible || r.Gaps[0].Signature != "mf-transfer-call" {
+		t.Fatal("signature did not follow the exact recorded window")
+	}
+	guest.Warm.EventOmitted = 1
+	if r := build(); r.Eligible || r.Gaps[0].Signature != "unknown" ||
+		r.Measurement.Warm.Flight.Windows[1].Signature != "unknown" {
+		t.Fatal("ineligible guest run retained its signature")
+	}
+	guest.Warm.EventOmitted = 0
+	guest.Warm.Flight = nil
 	guest.Warm.Buffer.Intervals = []mfstall.BufferInterval{{PossibleFromNS: 55 * ms, FirstSeenNS: 75 * ms, LastSeenNS: 100 * ms, ToNS: 117 * ms}}
 	if r := build(); !r.Eligible || r.Gaps[0].Buffer != "observed" || r.Gaps[0].Signature != "unknown" {
 		t.Fatal("a buffered interval was attributed to a writer")

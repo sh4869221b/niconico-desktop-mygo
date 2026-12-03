@@ -28,10 +28,10 @@ func TestGuestLongFullDenominatorsWithoutObserverLoss(t *testing.T) {
 			continue
 		}
 		phase := r.phase
-		r.recordPhase(phase, View, 0, at, at+5*ms, 0, false)
-		r.recordPhase(phase, Overlay, 0, at+5*ms, at+5*ms, 0, false)
-		r.recordPhase(phase, Present, 0, at+6*ms, at+6*ms, 0, false)
-		r.recordPhase(phase, Tick, 1, at+ms, at+2*ms, 0, false)
+		r.recordPhase(phase, View, 0, at, at+5*ms, 0, false, 0)
+		r.recordPhase(phase, Overlay, 0, at+5*ms, at+5*ms, 0, false, 0)
+		r.recordPhase(phase, Present, 0, at+6*ms, at+6*ms, 0, false, 0)
+		r.recordPhase(phase, Tick, 1, at+ms, at+2*ms, 0, false, 0)
 		pts := int64(position / (100 * time.Nanosecond))
 		if i == 7*60*hz {
 			pts -= 1200000
@@ -146,7 +146,7 @@ func TestGuestLongSteadyRecordsWithoutPerFrameAllocations(t *testing.T) {
 		r.observePlaybackAt(at, pos, true, false)
 		m.frameCandidate(at+ms, pos.Milliseconds()*10000)
 		m.addActivity(at, DanmakuCounts{Passes: 1, Labels: 5})
-		r.recordPhase(guestWarm, View, 0, at, at+ms, 0, false)
+		r.recordPhase(guestWarm, View, 0, at, at+ms, 0, false, 0)
 	})
 	if n != 0 {
 		t.Fatalf("steady collection allocated %.1f times per frame", n)

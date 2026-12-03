@@ -42,8 +42,12 @@ func TestMFStallOrdinaryPlayer(t *testing.T) {
 		t.Fatal("expected baseline, observe, or inject")
 	}
 	scenario := os.Getenv("MYGO_MF_STALL_CASE")
-	if scenario != "" && scenario != "early-close" || mode == "inject" && scenario == "early-close" {
-		t.Fatal("early-close is available in baseline and observe modes")
+	switch {
+	case scenario == "":
+	case scenario == "early-close" && mode != "inject":
+	case scenario == "warm-flight" && mode != "baseline":
+	default:
+		t.Fatal("unsupported combination of fixture case and trial")
 	}
 	fixture := filepath.Join(t.TempDir(), "synthetic.mp4")
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
@@ -70,7 +74,11 @@ func TestMFStallOrdinaryPlayer(t *testing.T) {
 			t.Fatal("could not reserve the report file")
 		}
 		defer output.Close()
-		recorder = mfstall.Start()
+		if scenario == "warm-flight" {
+			recorder = mfstall.StartFixtureFlight()
+		} else {
+			recorder = mfstall.Start()
+		}
 		if recorder == nil {
 			t.Fatal("an observation is already active")
 		}
@@ -140,6 +148,20 @@ func TestMFStallOrdinaryPlayer(t *testing.T) {
 				// so a stale value cannot satisfy the post-seek gate.
 				pos := n.retryAt
 				if !n.handoffKnown {
+					return
+				}
+				if scenario == "warm-flight" {
+					recorder.ObserveFixtureFlight(pos, s.Buffering())
+					if stage == 0 && pos >= 2*time.Second {
+						if mode == "inject" {
+							recorder.ArmSyntheticFixture(func() { time.Sleep(200 * time.Millisecond) })
+						}
+						stage = 1
+					}
+					if stage == 1 && pos >= 5*time.Second {
+						stage = 6
+						queue(p.win.Close)
+					}
 					return
 				}
 				switch stage {
@@ -221,6 +243,24 @@ func TestMFStallOrdinaryPlayer(t *testing.T) {
 		t.Fatalf("fixture failed to complete first picture, seeks, resize, resume and close: stage %d", stage)
 	}
 	if recorder == nil {
+		return
+	}
+	if scenario == "warm-flight" {
+		if report.Flight == nil || report.Flight.PendingLoss != 0 || report.Flight.Omitted != 0 ||
+			report.Stages["first-presented"].Calls != 1 || report.Stages["dxgi-present"].SOK < 2 ||
+			report.Stages["mf-tick"].Calls < 2 || report.Stages["danmaku-work"].Calls < 2 || report.WriterAttempts < 2 {
+			t.Fatal("missing or incomplete warm fixture observations")
+		}
+		positive := 0
+		for _, window := range report.Flight.Windows {
+			if window.Signature == "injected-writer-post-transfer" {
+				positive++
+			}
+		}
+		if mode == "inject" && (report.Injected != 1 || positive != 1) ||
+			mode == "observe" && (report.Injected != 0 || positive != 0) {
+			t.Fatal("warm context did not separate injected and unforced trials")
+		}
 		return
 	}
 	if report.Stages["first-presented"].Calls != 1 || report.Stages["startup-seek"].SOK == 0 ||

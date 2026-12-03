@@ -53,13 +53,20 @@ func CommentsInstalled(rows int) {
 
 func noteDanmaku(d DanmakuCounts) {
 	r := current.Load()
-	if r == nil || !r.guest {
+	if r == nil || !r.guest && r.flight == nil {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.stopped && r.phase != guestEnded {
-		r.meters[r.phase].addActivity(r.now(), d)
+	if r.stopped || r.phase == guestEnded {
+		return
+	}
+	at := r.now()
+	if r.guest {
+		r.meters[r.phase].addActivity(at, d)
+	}
+	if f := r.activeFlight(); f != nil {
+		r.addFlight(f, flightRow{stage: flightCounts, start: at, end: at, counts: d}, 0)
 	}
 }
 
