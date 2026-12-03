@@ -724,6 +724,9 @@ func (e *mfEngine) readBack(i int, dst []byte) []byte {
 	if e.closed || f.tex == 0 {
 		return nil
 	}
+	if mfstall.Active() && f.surface != nil {
+		defer mfstall.Begin(mfstall.Readback, f.surface.NativeID).End(0)
+	}
 	w, h := f.w, f.h
 	if e.staging == 0 || e.stagingW != w || e.stagingH != h {
 		free(&e.staging)

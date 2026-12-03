@@ -45,7 +45,7 @@ type videoState struct {
 	shared  map[uint64]*sharedTexture
 	// acquired are the keyed mutexes the frame being drawn holds, released
 	// once its draws are issued (releaseShared).
-	acquired []uintptr
+	acquired []mfstall.RendererKey
 }
 
 // surfaceView returns the view of the texture of a frame of video: its
@@ -132,7 +132,7 @@ func (r *Renderer) sharedView(s *scene.Surface) uintptr {
 		if failed(hr) || hr == waitTimeout {
 			return 0
 		}
-		v.acquired = append(v.acquired, t.mutex)
+		v.acquired = append(v.acquired, mfstall.TrackRendererKey(t.mutex, s.NativeID))
 	}
 	t.lastFrame = r.frame
 	return t.srv
@@ -140,7 +140,7 @@ func (r *Renderer) sharedView(s *scene.Surface) uintptr {
 
 func (v *videoState) holds(mutex uintptr) bool {
 	for _, m := range v.acquired {
-		if m == mutex {
+		if mfstall.RendererMutex(m) == mutex {
 			return true
 		}
 	}
@@ -151,7 +151,9 @@ func (v *videoState) holds(mutex uintptr) bool {
 // frame read, its draws issued.
 func (r *Renderer) releaseShared() {
 	for _, m := range r.video.acquired {
-		call(m, keyedReleaseSync, 0)
+		span := mfstall.BeginReaderRelease(r.hwnd, m)
+		hr := call(mfstall.RendererMutex(m), keyedReleaseSync, 0)
+		span.End(hr)
 	}
 	r.video.acquired = r.video.acquired[:0]
 }

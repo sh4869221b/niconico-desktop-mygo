@@ -1,0 +1,20 @@
+# MF shared texture waits during normal playback
+
+The MF writer's acquire, transfer and release calls occur inside the view span. A long successful-Present interval can include all of them as well as the following renderer work. Compare their boundaries on the same clock. Summing nested spans counts the same time twice.
+
+## What runs where
+
+- In the ordinary paced path, the native view builds `ui.Video` on the UI OS thread. Video advance calls MF `OnVideoStreamTick` and, when a fresh frame is due, transfers to one of three shared textures. The MF writer uses `AcquireSync(0, 100)`, `TransferVideoFrame` and `ReleaseSync(0)` synchronously. The native view span includes that work. The media engine can decode on its own threads on the multithread-protected MF D3D11 device.
+- Once the scene has been built, the renderer opens the same shared texture on its device. It uses `AcquireSync(0, 100)`, issues rendering work and calls `ReleaseSync(0)` on the UI thread before returning from `drawFrame`. The subsequent Present path can also be paced or deferred. Current-duration observations concern CPU call boundaries. A successful Present return does not measure visible display time. The optional uncapped side goroutine is absent from these trials.
+- `100` is the specified key-wait timeout in milliseconds. It does not turn the surrounding wall time into exclusive key-ownership time. Record the returned status to distinguish S_OK, WAIT_TIMEOUT (0x102), WAIT_ABANDONED (0x80) and errors. `ReleaseSync` takes only the key. DXGI/D3D runtime or driver serialization, outstanding GPU work, and descheduling of the calling thread remain possibilities. Exact ownership and wait reason inside Windows are unavailable here. [Microsoft AcquireSync](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgikeyedmutex-acquiresync), [Microsoft ReleaseSync](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgikeyedmutex-releasesync).
+
+## Read the follow-up on the same measurement protocol
+
+Use the existing [signed-in procedure](mf-signed-in-1080p.md) for an independently approved follow-up. This build leaves the playback calls and their arguments in place and adds two observations to the opt-in recorder:
+
+- `renderer-release-key` records the renderer's existing release call and HRESULT, on the renderer's texture lifetime ID. Each retained MF writer attempt includes `renderer_at_acquire`, a snapshot of the last observed same-texture renderer lifecycle when the writer tried to acquire. This snapshot also exists on the bounded writer list even when a gap falls beyond the four detailed context slots.
+- `cpu-video-readback` marks use of the existing software bitmap fallback. It takes a different 1000 ms AcquireSync timeout and includes a staging copy and map. The observer adds no readback.
+
+A `released` snapshot with a successful release timestamp before the writer call distinguishes prior application-side release from an observed app-side hold. `acquired` or `release-in-flight` identifies a potentially overlapping application-side reader on that texture. In the ordinary serial route, such a result would warrant checking reentrancy or unexpected thread/renderer behavior before attribution. `acquire-failed`, `release-failed`, `ambiguous` and `unobserved` cannot establish ownership. An in-flight acquire alone cannot establish ownership either. Use a return timestamp to check whether the corresponding result exists. The recorder does not identify GPU or driver ownership.
+
+For one follow-up, report only the gap count and maximum, the largest two or three writer spans' numeric acquire/release timings and results, the renderer's state and time of successful release relative to writer entry, and whether fallback readback overlapped. Keep receipts local. Without another qualifying gap there is no new evidence about the existing wait. If the renderer had already released, a CPU/GPU trace with the appropriate host permissions would be a separate measurement to distinguish scheduling and GPU/driver possibilities.

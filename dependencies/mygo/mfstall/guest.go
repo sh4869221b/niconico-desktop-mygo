@@ -211,8 +211,29 @@ func (r *Recorder) targetResource(resource uint64) bool {
 }
 
 func BeginReader(renderer uintptr, resource uint64) Span {
+	return beginRendererKey(ReadKey, renderer, resource)
+}
+
+// RendererKey carries the ordinal from a renderer's acquire to its
+// matching release. An ordinary build only retains the mutex value.
+type RendererKey struct {
+	mutex    uintptr
+	resource uint64
+}
+
+func TrackRendererKey(mutex uintptr, resource uint64) RendererKey {
+	return RendererKey{mutex: mutex, resource: resource}
+}
+
+func RendererMutex(key RendererKey) uintptr { return key.mutex }
+
+func BeginReaderRelease(renderer uintptr, key RendererKey) Span {
+	return beginRendererKey(ReadRelease, renderer, key.resource)
+}
+
+func beginRendererKey(stage Stage, renderer uintptr, resource uint64) Span {
 	r := current.Load()
-	if r == nil {
+	if r == nil || stage == ReadRelease && r.flight == nil {
 		return Span{}
 	}
 	if r.guest {
@@ -229,7 +250,7 @@ func BeginReader(renderer uintptr, resource uint64) Span {
 		r.renderer = renderer
 		r.mu.Unlock()
 	}
-	return begin(r, ReadKey, resource, 0)
+	return begin(r, stage, resource, 0)
 }
 
 func BeginPresent(renderer uintptr) Span { return begin(current.Load(), Present, 0, renderer) }
