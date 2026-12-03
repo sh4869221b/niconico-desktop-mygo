@@ -30,7 +30,8 @@ type frameServerSample struct {
 	err                             error
 	duration, position, confirmedAt time.Duration
 	confirmed                       bool
-	pollAt                          time.Time
+	pollAt, taken                   time.Time
+	playing                         bool
 }
 
 // frameServer keeps Media Foundation calls off the UI thread. The worker
@@ -47,13 +48,21 @@ type frameServer struct {
 	pending, shown             frameServerPicture
 	output                     media.Picture
 	readback                   bool
+	preview                    *frameServerPreview
 }
 
 func newFrameServer(open func(<-chan struct{}) (frameServerBackend, error)) *frameServer {
+	return startFrameServer(open, false)
+}
+
+func startFrameServer(open func(<-chan struct{}) (frameServerBackend, error), fixture bool) *frameServer {
 	s := &frameServer{
 		signal: make(chan struct{}, 1),
 		stop:   make(chan struct{}),
 		done:   make(chan struct{}),
+	}
+	if fixture {
+		s.preview = &frameServerPreview{}
 	}
 	go s.run(open)
 	return s
@@ -68,6 +77,13 @@ func (s *frameServer) signalWorker() {
 
 func (s *frameServer) backendWake() {
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	if s.preview != nil {
+		s.preview.invalidate()
+	}
 	s.requested = true
 	s.signalWorker()
 	s.mu.Unlock()
@@ -95,7 +111,15 @@ func (s *frameServer) run(open func(<-chan struct{}) (frameServerBackend, error)
 		}
 		return
 	}
-	defer e.Close()
+	defer func() {
+		e.SetWake(nil)
+		err := e.Close()
+		if s.preview != nil {
+			s.mu.Lock()
+			s.preview.closeErr = err
+			s.mu.Unlock()
+		}
+	}()
 	e.SetWake(s.backendWake)
 	for range s.signal {
 		s.mu.Lock()
@@ -107,6 +131,10 @@ func (s *frameServer) run(open func(<-chan struct{}) (frameServerBackend, error)
 		s.commands = nil
 		started, requested, generation := s.started, s.requested, s.generation
 		shown, readback := s.shown, s.readback
+		var revision uint64
+		if s.preview != nil {
+			revision = s.preview.revision
+		}
 		s.requested = false
 		s.mu.Unlock()
 
@@ -127,7 +155,14 @@ func (s *frameServer) run(open func(<-chan struct{}) (frameServerBackend, error)
 			}
 		}
 		var pixels []byte
-		if readback {
+		if s.preview != nil {
+			select {
+			case <-s.stop:
+				return
+			default:
+			}
+			picture = immutableFixturePicture(picture)
+		} else if readback {
 			// The last delivered texture stays protected during this cycle.
 			switch {
 			case picture.RGBA != nil:
@@ -139,15 +174,27 @@ func (s *frameServer) run(open func(<-chan struct{}) (frameServerBackend, error)
 		var sample frameServerSample
 		sample.state, sample.err = e.State()
 		sample.duration, sample.position = e.Duration(), e.Position()
+		var taken time.Time
+		if s.preview != nil {
+			taken = time.Now()
+		}
 		sample.confirmedAt, sample.confirmed = e.ConfirmedPosition()
+		if s.preview != nil {
+			if backend, ok := e.(interface{ fixturePlaying() bool }); ok {
+				sample.playing = backend.fixturePlaying()
+			}
+			if time.Since(taken) <= 10*time.Millisecond {
+				sample.taken = taken
+			}
+		}
 		if delay := e.PausedSeekFrameDelay(now); delay > 0 {
 			sample.pollAt = now.Add(delay)
 		}
-		s.publish(generation, sample, picture, shown.picture.Surface, pixels)
+		s.publish(generation, sample, picture, shown.picture.Surface, pixels, revision)
 	}
 }
 
-func (s *frameServer) publish(generation uint64, next frameServerSample, picture media.Picture, readSurface *scene.Surface, pixels []byte) {
+func (s *frameServer) publish(generation uint64, next frameServerSample, picture media.Picture, readSurface *scene.Surface, pixels []byte, revision uint64) {
 	s.mu.Lock()
 	if s.closed || s.generation != generation {
 		s.mu.Unlock()
@@ -157,7 +204,10 @@ func (s *frameServer) publish(generation uint64, next frameServerSample, picture
 	changed := next.state != s.sample.state || next.duration != s.sample.duration ||
 		next.confirmed != s.sample.confirmed || next.pollAt != s.sample.pollAt
 	s.sample = next
-	if picture.Surface != nil {
+	if s.preview != nil {
+		s.preview.sample(revision, next)
+	}
+	if s.hasPicture(picture) {
 		s.pending = frameServerPicture{picture: picture, generation: generation, pixels: pixels}
 		changed = true
 	} else if pixels != nil && s.pending.picture.Surface == nil && s.shown.picture.Surface == readSurface {
@@ -196,6 +246,9 @@ func (s *frameServer) command(command func(frameServerBackend), reset bool, targ
 	if s.closed {
 		return
 	}
+	if s.preview != nil {
+		s.preview.invalidate()
+	}
 	if reset {
 		s.generation++
 		s.pending = frameServerPicture{}
@@ -214,6 +267,13 @@ func (s *frameServer) SetWake(wake func()) {
 	}
 }
 
+func (s *frameServer) hasPicture(picture media.Picture) bool {
+	if s.preview != nil {
+		return picture.RGBA != nil
+	}
+	return picture.Surface != nil
+}
+
 func (s *frameServer) Frame(time.Time) (media.Picture, bool, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -222,13 +282,17 @@ func (s *frameServer) Frame(time.Time) (media.Picture, bool, bool) {
 	}
 	s.started, s.requested = true, true
 	s.signalWorker()
-	changed := s.pending.picture.Surface != nil
+	changed := s.hasPicture(s.pending.picture)
 	if changed {
 		s.shown, s.pending = s.pending, frameServerPicture{}
 		s.output = s.shown.picture
-		s.output.RGBA = s.pictureRGBA(s.shown.pixels)
+		if s.preview != nil {
+			s.preview.delivered++
+		} else {
+			s.output.RGBA = s.pictureRGBA(s.shown.pixels)
+		}
 	}
-	return s.output, changed, s.output.Surface != nil
+	return s.output, changed, s.hasPicture(s.output)
 }
 
 func (*frameServer) Interval() time.Duration { return time.Second / 60 }

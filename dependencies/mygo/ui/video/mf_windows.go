@@ -141,6 +141,7 @@ const (
 // Media engine events (MF_MEDIA_ENGINE_EVENT).
 const (
 	eventError          = 5
+	eventStalled        = 7
 	eventPlay           = 8
 	eventPause          = 9
 	eventLoadedMetadata = 10
@@ -151,10 +152,15 @@ const (
 	eventSeeking        = 16
 	eventSeeked         = 17
 	eventEnded          = 19
+	eventRateChange     = 20
 	eventDurationChange = 21
 
-	eventFrameStepCompleted = 1007
-	eventFirstFrameReady    = 1009
+	eventBufferingStarted    = 1005
+	eventBufferingEnded      = 1006
+	eventFrameStepCompleted  = 1007
+	eventFirstFrameReady     = 1009
+	eventResourceLost        = 1012
+	eventAudioEndpointChange = 1016
 )
 
 type texture2DDesc struct {
@@ -289,6 +295,7 @@ type mfEngine struct {
 	// (eventLoadedData), and polling that a wake for the window to look
 	// for it again is due (pollFirst).
 	loaded, polling bool
+	ownedBuffering  bool
 	closed          bool
 }
 
@@ -334,12 +341,19 @@ func openMFEngine(s source, experiment *mfFrameExperiment) (*mfEngine, error) {
 	if hr := call(e.manager, managerResetDevice, e.dev, uintptr(token)); failed(hr) {
 		return nil, fmt.Errorf("video: IMFDXGIDeviceManager.ResetDevice: %#x", uint32(hr))
 	}
-	n, _, _ := procCoTaskMemAlloc.Call(2 * unsafe.Sizeof(uintptr(0)))
+	var n uintptr
+	if experiment != nil && experiment.ownedFixture {
+		n = newOwnedNotify()
+	} else {
+		n, _, _ = procCoTaskMemAlloc.Call(2 * unsafe.Sizeof(uintptr(0)))
+		if n != 0 {
+			*(*uintptr)(cptr(n)) = uintptr(unsafe.Pointer(&notifyVtbl))
+		}
+	}
 	if n == 0 {
 		return nil, errors.New("video: out of memory")
 	}
 	e.notify = n
-	*(*uintptr)(cptr(n)) = uintptr(unsafe.Pointer(&notifyVtbl))
 	*(*uint64)(cptr(n + unsafe.Sizeof(uintptr(0)))) = e.id
 	engines.Store(e.id, e)
 
@@ -440,6 +454,21 @@ func (e mfPlaybackError) MediaFoundationCodes() (code, extended uint32) {
 func (e *mfEngine) event(event uint32, param1 uintptr, param2 uint32) {
 	e.traceStartup("event", event)
 	e.mu.Lock()
+	ownedClockTransition := false
+	if e.experiment != nil && e.experiment.ownedFixture {
+		if e.closed {
+			e.mu.Unlock()
+			return
+		}
+		switch event {
+		case eventStalled, eventWaiting, eventBufferingStarted, eventResourceLost, eventAudioEndpointChange:
+			e.ownedBuffering, ownedClockTransition = true, true
+		case eventPlaying, eventBufferingEnded:
+			e.ownedBuffering, ownedClockTransition = false, true
+		case eventPlay, eventPause, eventSeeking, eventSeeked, eventRateChange, eventEnded, eventError:
+			ownedClockTransition = true
+		}
+	}
 	if x := e.experiment; x != nil && x.clockProbe != nil {
 		switch event {
 		case eventPlay, eventPause, eventPlaying, eventSeeking, eventSeeked, eventFrameStepCompleted:
@@ -477,9 +506,11 @@ func (e *mfEngine) event(event uint32, param1 uintptr, param2 uint32) {
 		e.loaded = true
 	case eventLoadedMetadata, eventDurationChange, eventFirstFrameReady:
 	default:
-		e.recordMeasure58WakeEvent(event, false)
-		e.mu.Unlock()
-		return
+		if !ownedClockTransition {
+			e.recordMeasure58WakeEvent(event, false)
+			e.mu.Unlock()
+			return
+		}
 	}
 	wake := e.wake
 	e.recordMeasure58WakeEvent(event, wake != nil)
@@ -753,17 +784,24 @@ func (e *mfEngine) readBack(i int, dst []byte) []byte {
 		}
 		e.stagingW, e.stagingH = w, h
 	}
-	if hr := call(f.mutex, keyedAcquireSync, 0, 1000); failed(hr) || hr == 0x102 {
+	exact := e.experiment != nil && e.experiment.ownedFixture
+	if hr := call(f.mutex, keyedAcquireSync, 0, 1000); failed(hr) || hr == 0x102 || exact && hr != 0 {
+		if exact && hr == 0x80 {
+			e.freeFrame(f)
+		}
 		return nil
 	}
 	call(e.ctx, ctxCopyResource, e.staging, f.tex)
-	call(f.mutex, keyedReleaseSync, 0)
+	if hr := call(f.mutex, keyedReleaseSync, 0); exact && hr != 0 {
+		e.freeFrame(f)
+		return nil
+	}
 	var mapped struct {
 		data               uintptr
 		rowPitch, depthPit uint32
 	}
 	const mapRead = 1
-	if failed(call(e.ctx, ctxMap, e.staging, 0, mapRead, 0, uintptr(unsafe.Pointer(&mapped)))) {
+	if hr := call(e.ctx, ctxMap, e.staging, 0, mapRead, 0, uintptr(unsafe.Pointer(&mapped))); failed(hr) || exact && hr != 0 {
 		return nil
 	}
 	defer call(e.ctx, ctxUnmap, e.staging, 0)
@@ -937,14 +975,17 @@ func (e *mfEngine) Close() error {
 	e.wake = nil
 	e.mu.Unlock()
 	e.flushStartClock()
+	var shutdownErr error
 	if e.engine != 0 {
-		call(e.engine, engineShutdown)
+		if hr := call(e.engine, engineShutdown); e.experiment != nil && e.experiment.ownedFixture && hr != 0 {
+			shutdownErr = fmt.Errorf("video: fixture Shutdown: %#x", uint32(hr))
+		}
 	}
 	e.release()
 	if e.experiment != nil {
 		e.experiment.closed(e.id)
 	}
-	return nil
+	return shutdownErr
 }
 
 func (e *mfEngine) release() {
@@ -952,7 +993,11 @@ func (e *mfEngine) release() {
 	free(&e.engine)
 	engines.Delete(e.id)
 	if e.notify != 0 {
-		procCoTaskMemFree.Call(e.notify)
+		if e.experiment != nil && e.experiment.ownedFixture {
+			ownedNotifyRelease(e.notify)
+		} else {
+			procCoTaskMemFree.Call(e.notify)
+		}
 		e.notify = 0
 	}
 	for i := range e.ring {

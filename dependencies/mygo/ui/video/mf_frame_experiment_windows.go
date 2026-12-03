@@ -11,15 +11,18 @@ import (
 )
 
 type mfFrameExperiment struct {
-	independent bool
-	delay       time.Duration
-	stop        <-chan struct{}
-	protected   *scene.Surface
-	seek        *mfFrameSeek
-	trace       func(frameTransfer)
-	startup     func(uint64, string, uint32, uint32)
-	clockProbe  *mfStartClockProbe
-	firstFrame  atomic.Bool
+	independent  bool
+	delay        time.Duration
+	stop         <-chan struct{}
+	protected    *scene.Surface
+	seek         *mfFrameSeek
+	trace        func(frameTransfer)
+	startup      func(uint64, string, uint32, uint32)
+	clockProbe   *mfStartClockProbe
+	firstFrame   atomic.Bool
+	ownedFixture bool
+	ownedHold    func(<-chan struct{})
+	beforeOpen   func(<-chan struct{}) error
 }
 
 func (x *mfFrameExperiment) noteStartup(id uint64, stage string, value uint32) {
@@ -51,6 +54,17 @@ func (x *mfFrameExperiment) transfer(e *mfEngine, f *sharedFrame, w, h int, pts 
 	if hr != 0 {
 		x.record(transfer)
 		return false
+	}
+	if x.ownedFixture {
+		hr := e.transferToTexture(f, w, h)
+		if hr == 0 && x.ownedHold != nil {
+			x.ownedHold(x.stop)
+		}
+		releaseHR := call(f.mutex, keyedReleaseSync, 0)
+		if releaseHR != 0 {
+			e.freeFrame(f)
+		}
+		return hr == 0 && releaseHR == 0
 	}
 	defer call(f.mutex, keyedReleaseSync, 0)
 	nativeStart := time.Now()

@@ -85,13 +85,22 @@ func newEngine(s source) (media.Engine, error) {
 	if !x.independent {
 		return newDefaultMFEngine(s, x)
 	}
+	return openIndependentFrameServer(s, x), nil
+}
+
+func openIndependentFrameServer(s source, x *mfFrameExperiment) *mfFrameServer {
 	frameServersClosing.Lock()
 	previous := make([]<-chan struct{}, 0, len(frameServersClosing.workers))
 	for done := range frameServersClosing.workers {
 		previous = append(previous, done)
 	}
 	frameServersClosing.Unlock()
-	worker := newFrameServer(func(stop <-chan struct{}) (frameServerBackend, error) {
+	worker := startFrameServer(func(stop <-chan struct{}) (frameServerBackend, error) {
+		if x.beforeOpen != nil {
+			if err := x.beforeOpen(stop); err != nil {
+				return nil, err
+			}
+		}
 		for _, done := range previous {
 			select {
 			case <-done:
@@ -123,8 +132,8 @@ func newEngine(s source) (media.Engine, error) {
 			return nil, err
 		}
 		return &mfFrameServerBackend{e}, nil
-	})
-	return &mfFrameServer{frameServer: worker}, nil
+	}, x.ownedFixture)
+	return &mfFrameServer{frameServer: worker}
 }
 
 type mfFrameServer struct {
@@ -153,4 +162,12 @@ type mfFrameServerBackend struct{ *mfEngine }
 func (e *mfFrameServerBackend) Close() error {
 	defer procCoUninitialize.Call()
 	return e.mfEngine.Close()
+}
+
+// fixturePlaying is sampled on the same owner as the MF clock.
+func (e *mfFrameServerBackend) fixturePlaying() bool {
+	e.mu.Lock()
+	blocked := e.ownedBuffering
+	e.mu.Unlock()
+	return !blocked && e.start == nil && e.frameRate == 1 && call(e.engine, engineIsPaused) == 0
 }

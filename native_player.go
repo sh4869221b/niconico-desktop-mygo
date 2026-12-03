@@ -160,6 +160,11 @@ func (b *browser) openNativeStream(p *playerWindow, n *nativePlayer, local, titl
 		n.failStream("Windows の動画再生機能で配信を開けませんでした。")
 		return err
 	}
+	b.attachNativeStream(p, n, stream, title)
+	return nil
+}
+
+func (b *browser) attachNativeStream(p *playerWindow, n *nativePlayer, stream *ui.VideoPlayer, title string) {
 	n.stream = stream
 	b.applyNativeAudio(stream)
 	if restore := n.qualityRestore; restore != nil {
@@ -174,7 +179,6 @@ func (b *browser) openNativeStream(p *playerWindow, n *nativePlayer, local, titl
 	}
 	n.status, p.title = "", title
 	p.win.SetTitle(title + " ・ " + appName)
-	return nil
 }
 
 func newNativeAttempt(route screenRoute, at time.Duration, paused bool, cancel context.CancelFunc) *nativePlayer {
@@ -582,7 +586,8 @@ func drawNativeVideo(c *ui.Context, n *nativePlayer, current time.Duration) {
 				}
 			})
 			r := n.commentViewport
-			n.danmaku.draw(c, danmakuBounds(r, videoBounds(r, vw, vh)), n.comments, current.Milliseconds())
+			drawAt := frameServerDanmakuTime(s, current)
+			n.danmaku.draw(c, danmakuBounds(r, videoBounds(r, vw, vh)), n.comments, drawAt.Milliseconds())
 		}
 	})
 }
