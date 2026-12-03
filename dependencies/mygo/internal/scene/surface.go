@@ -6,6 +6,8 @@ package scene
 // version changes with each frame; its Pixels, which the CPU renderer
 // draws and blurs read, come from its Restore, which converts the frame.
 type Surface struct {
+	mfGPUSurface
+
 	// Format is how the pixels are laid out: SurfaceNV12's luma, then
 	// chroma at half the size both ways, Cb and Cr interleaved, which
 	// renderers convert to RGB with Matrix as they sample them; or

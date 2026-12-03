@@ -25,6 +25,7 @@ import (
 
 	"github.com/egoist/mygo/internal/gpu"
 	"github.com/egoist/mygo/internal/gpu/d3d11/device"
+	"github.com/egoist/mygo/internal/mfownedperf"
 	"github.com/egoist/mygo/internal/pacing"
 	"github.com/egoist/mygo/internal/scene"
 )
@@ -284,6 +285,7 @@ type canvasTexture struct {
 
 // Renderer draws scenes into a window.
 type Renderer struct {
+	mfGPU mfGPUView
 	// A startup video is silent until the renderer presents this image.
 	startImage                       uint64
 	startImageDrawn, startImageShown bool
@@ -845,6 +847,7 @@ func (r *Renderer) Release() {
 		call(r.ctx, ctxClearState)
 		call(r.ctx, ctxFlush)
 	}
+	r.releaseMFCopies()
 	for _, t := range r.images {
 		freeTexture(t)
 	}
@@ -932,6 +935,9 @@ func (r *Renderer) syncAtlas(t *texture, a *scene.Atlas, format uint32) error {
 func (r *Renderer) imageView(img *scene.Image) (view uintptr) {
 	if r.startImage != 0 && img.ID() == r.startImage {
 		defer func() { r.startImageDrawn = r.startImageDrawn || view != 0 }()
+	}
+	if view, owned := r.mfCopyView(img); owned {
+		return view
 	}
 	if img.Scene != nil {
 		// A canvas, drawn before the scene showing it.
@@ -1112,6 +1118,10 @@ func (r *Renderer) drawFrame(s *scene.Scene) (bool, error) {
 	if err := r.resize(s.Width, s.Height); err != nil {
 		return false, err
 	}
+	force, err := r.pumpMFCopy(s)
+	if err != nil {
+		return false, err
+	}
 	if r.setBackground(s.Background) {
 		// What the buffers hold beyond the frame takes the new background
 		// (clearWhole).
@@ -1123,10 +1133,14 @@ func (r *Renderer) drawFrame(s *scene.Scene) (bool, error) {
 		damage, known = r.diff.Diff(s)
 		known = known && r.held
 		if known && len(damage) == 0 {
-			// The swap chain shows the frame already.
-			r.redrew = redrewNothing
-			return false, nil
+			if !force {
+				// The swap chain shows the frame already.
+				r.redrew = redrewNothing
+				return false, nil
+			}
+			r.noteMFEmptySubmission()
 		}
+		known = known && !force
 	}
 	if err := r.syncAtlas(&r.mask, s.MaskAtlas, formatR8Unorm); err != nil {
 		return false, err
@@ -1924,6 +1938,7 @@ func (r *Renderer) present(sync uintptr) error {
 func (r *Renderer) show(sync uintptr) error {
 	params := r.presentParams()
 	flags := r.presentFlags(sync)
+	stamp := mfownedperf.Stamp()
 	hr := presentCall(r.swapChain, sync, flags, params)
 	if flags&presentDoNotWait != 0 && uint32(hr) == dxgiErrorInvalidCall {
 		// A swap chain that takes no DXGI_PRESENT_DO_NOT_WAIT presents
@@ -1931,6 +1946,8 @@ func (r *Renderer) show(sync uintptr) error {
 		r.noWaitRefused = true
 		hr = presentCall(r.swapChain, sync, flags&^presentDoNotWait, params)
 	}
+	mfownedperf.Done(mfownedperf.Present, stamp, hr == 0)
+	mfownedperf.Framebuffer(r.w, r.h, r.dev != nil && !r.dev.warp)
 	if uint32(hr) == dxgiErrorWasStillDrawing {
 		return errStillDrawing
 	}

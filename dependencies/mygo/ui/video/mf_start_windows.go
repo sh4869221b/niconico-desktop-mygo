@@ -9,6 +9,7 @@ import (
 	"unsafe"
 
 	"github.com/egoist/mygo/internal/media"
+	"github.com/egoist/mygo/internal/mfownedperf"
 )
 
 type mfStartPhase uint8
@@ -159,6 +160,10 @@ func (e *mfEngine) captureStart(s *mfStart, pts int64) bool {
 		!s.acceptPicture(callGetDouble(e.engine, engineGetCurrentTime), pts, e.captureFrame) {
 		return false
 	}
+	if e.gpu != nil {
+		e.gpu.pts = pts
+	}
+	mfownedperf.Transferred(pts)
 	e.mu.Lock()
 	e.landed = false
 	e.mu.Unlock()

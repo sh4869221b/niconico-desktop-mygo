@@ -105,6 +105,9 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 	p.native, p.target = n, route.target
 	p.win.SetTitle(appName + " ・ 独自プレーヤー")
 	p.win.Invalidate()
+	if loadMFGPUFixture(b, p, n) {
+		return
+	}
 	var session *http.Cookie
 	if b.session != nil {
 		session, _ = readPlaybackCookie(b.session.Cookies.List, time.Now())
@@ -130,23 +133,11 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 			n.videoID = source.watch.Video.ID
 			if err != nil {
 				n.failStream(err.Error())
-			} else if n.stream, err = video.OpenURL(local); err != nil {
+			} else if stream, openErr := video.OpenURL(local); openErr != nil {
+				err = openErr
 				n.failStream("Windows の動画再生機能で配信を開けませんでした。")
 			} else {
-				b.applyNativeAudio(n.stream)
-				if restore != nil {
-					n.stream.SetVolume(restore.volume)
-					n.stream.SetMuted(restore.muted)
-				}
-				if n.stream.PrepareStart(n.startAt) {
-					n.startAt = 0
-				}
-				if n.pauseRequested {
-					n.stream.Pause()
-				}
-				n.status = ""
-				p.title = source.title
-				p.win.SetTitle(source.title + " ・ " + appName)
+				b.attachNativeStream(p, n, stream, source.title)
 			}
 			p.win.Invalidate()
 		})
@@ -164,6 +155,24 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 			}
 		})
 	}()
+}
+
+func (b *browser) attachNativeStream(p *playerWindow, n *nativePlayer, stream *ui.VideoPlayer, title string) {
+	n.stream = stream
+	b.applyNativeAudio(stream)
+	if restore := n.qualityRestore; restore != nil {
+		stream.SetVolume(restore.volume)
+		stream.SetMuted(restore.muted)
+	}
+	if stream.PrepareStart(n.startAt) {
+		n.startAt = 0
+	}
+	if n.pauseRequested {
+		stream.Pause()
+	}
+	n.status = ""
+	p.title = title
+	p.win.SetTitle(title + " ・ " + appName)
 }
 
 func newNativeAttempt(route screenRoute, at time.Duration, paused bool, cancel context.CancelFunc) *nativePlayer {
@@ -564,7 +573,8 @@ func drawNativeVideo(c *ui.Context, n *nativePlayer, current time.Duration) {
 				n.togglePlayback()
 			}
 		}
-		if n.showComments && s.Ready() && !s.Preparing() && len(n.comments) > 0 {
+		showOverlay := n.showComments && s.Ready() && !s.Preparing() && len(n.comments) > 0
+		if showOverlay || mfGPUFixtureBounds() {
 			// Use the actual laid-out video size, including during resize.
 			view.DrawOver(func(_ *ui.Painter, r ui.Rect) {
 				r.X, r.Y = 0, 0
@@ -573,6 +583,9 @@ func drawNativeVideo(c *ui.Context, n *nativePlayer, current time.Duration) {
 					c.Invalidate()
 				}
 			})
+		}
+		if showOverlay {
+			mfGPUFixtureOverlay()
 			r := n.commentViewport
 			n.danmaku.draw(c, danmakuBounds(r, videoBounds(r, vw, vh)), n.comments, current.Milliseconds())
 		}

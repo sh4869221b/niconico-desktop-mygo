@@ -15,6 +15,7 @@ import (
 
 	"github.com/egoist/mygo/internal/gpu/d3d11/device"
 	"github.com/egoist/mygo/internal/media"
+	"github.com/egoist/mygo/internal/mfownedperf"
 	"github.com/egoist/mygo/internal/scene"
 )
 
@@ -259,6 +260,7 @@ type mfEngine struct {
 	start      *mfStart
 	userMuted  bool
 	measure58  measure58SeekState
+	gpu        *gpuOwner
 	pausedSeek pausedSeekFrame // UI thread only
 	// ARM64 may need a frame step before retrying a seek that landed at the wrong time.
 	pictured, reseek bool
@@ -300,8 +302,11 @@ func newEngine(s source) (media.Engine, error) {
 	// COM, for CoCreateInstance on this thread: the app's thread may
 	// have it already, in its own mode, which serves.
 	procCoInitializeEx.Call(0, 2) // COINIT_APARTMENTTHREADED
+	return openMFEngine(s, nil)
+}
 
-	e := &mfEngine{id: lastEngine.Add(1), shown: -1}
+func openMFEngine(s source, gpu *gpuOwner) (*mfEngine, error) {
+	e := &mfEngine{id: lastEngine.Add(1), shown: -1, gpu: gpu}
 	ok := false
 	defer func() {
 		if !ok {
@@ -309,8 +314,13 @@ func newEngine(s source) (media.Engine, error) {
 		}
 	}()
 	var err error
-	if e.dev, e.ctx, _, err = device.NewForVideo(); err != nil {
+	var software bool
+	if e.dev, e.ctx, software, err = device.NewForVideo(); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnsupported, err)
+	}
+	mfownedperf.MFHardware(!software)
+	if gpu != nil && software {
+		return nil, errors.New("GPU fixture requires a hardware MF device")
 	}
 	// The engine decodes on the device from threads of its own.
 	if !failed(call(e.dev, comQueryInterface, uintptr(unsafe.Pointer(&iidID3D10Multithread)), uintptr(unsafe.Pointer(&e.mt)))) {
@@ -323,12 +333,19 @@ func newEngine(s source) (media.Engine, error) {
 	if hr := call(e.manager, managerResetDevice, e.dev, uintptr(token)); failed(hr) {
 		return nil, fmt.Errorf("video: IMFDXGIDeviceManager.ResetDevice: %#x", uint32(hr))
 	}
-	n, _, _ := procCoTaskMemAlloc.Call(2 * unsafe.Sizeof(uintptr(0)))
+	var n uintptr
+	if gpu != nil {
+		n = newOwnedNotify()
+	} else {
+		n, _, _ = procCoTaskMemAlloc.Call(2 * unsafe.Sizeof(uintptr(0)))
+		if n != 0 {
+			*(*uintptr)(cptr(n)) = uintptr(unsafe.Pointer(&notifyVtbl))
+		}
+	}
 	if n == 0 {
 		return nil, errors.New("video: out of memory")
 	}
 	e.notify = n
-	*(*uintptr)(cptr(n)) = uintptr(unsafe.Pointer(&notifyVtbl))
 	*(*uint64)(cptr(n + unsafe.Sizeof(uintptr(0)))) = e.id
 	engines.Store(e.id, e)
 
@@ -427,6 +444,10 @@ func (e mfPlaybackError) MediaFoundationCodes() (code, extended uint32) {
 // event takes an event of the engine, on a thread of Media Foundation's.
 func (e *mfEngine) event(event uint32, param1 uintptr, param2 uint32) {
 	e.mu.Lock()
+	if e.gpu != nil && e.closed {
+		e.mu.Unlock()
+		return
+	}
 	switch event {
 	case eventError:
 		e.state = media.Failed
@@ -557,6 +578,10 @@ func (e *mfEngine) Frame(now time.Time) (media.Picture, bool, bool) {
 		changed = e.captureFrame()
 		if changed {
 			e.pausedSeek.transferred(pts)
+			mfownedperf.Transferred(pts)
+			if e.gpu != nil {
+				e.gpu.pts = pts
+			}
 		}
 	}
 	e.traceMeasure58Frame(tick, pts, changed, decision, stepStamp, step)
@@ -637,13 +662,27 @@ func (e *mfEngine) transfer(i, w, h int) bool {
 		}
 	}
 	const acquireTimeout = 100 // ms: the renderer reads the texture meanwhile
-	if hr := call(f.mutex, keyedAcquireSync, 0, acquireTimeout); failed(hr) || hr == 0x102 {
+	acquire := call(f.mutex, keyedAcquireSync, 0, acquireTimeout)
+	if e.gpu != nil && acquire != 0 {
+		e.gpu.fail() // Never reuse an uncertain keyed slot in this fixture.
+		return false
+	}
+	if failed(acquire) || acquire == 0x102 {
 		return false
 	}
 	rect := [4]int32{0, 0, int32(w), int32(h)}
 	border := uint32(0xff000000) // opaque black, MFARGB
 	hr := call(e.engine, engineTransferVideoFrame, f.tex, 0, uintptr(unsafe.Pointer(&rect)), uintptr(unsafe.Pointer(&border)))
-	call(f.mutex, keyedReleaseSync, 0)
+	if e.gpu != nil && hr == 0 {
+		e.gpu.heldTransfer()
+	}
+	released := call(f.mutex, keyedReleaseSync, 0)
+	if e.gpu != nil {
+		if released != 0 {
+			e.gpu.fail()
+		}
+		return hr == 0 && released == 0
+	}
 	return !failed(hr)
 }
 
@@ -880,11 +919,14 @@ func (e *mfEngine) Close() error {
 	e.pausedSeek.cancel()
 	e.wake = nil
 	e.mu.Unlock()
+	var err error
 	if e.engine != 0 {
-		call(e.engine, engineShutdown)
+		if hr := call(e.engine, engineShutdown); e.gpu != nil && hr != 0 {
+			err = fmt.Errorf("video: GPU fixture Shutdown: %#x", uint32(hr))
+		}
 	}
 	e.release()
-	return nil
+	return err
 }
 
 func (e *mfEngine) release() {
@@ -892,7 +934,11 @@ func (e *mfEngine) release() {
 	free(&e.engine)
 	engines.Delete(e.id)
 	if e.notify != 0 {
-		procCoTaskMemFree.Call(e.notify)
+		if e.gpu != nil {
+			ownedNotifyRelease(e.notify)
+		} else {
+			procCoTaskMemFree.Call(e.notify)
+		}
 		e.notify = 0
 	}
 	for i := range e.ring {
