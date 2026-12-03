@@ -23,3 +23,15 @@ Two official candidates announced as publicly viewable first episodes by Dwango:
 - **薬屋のひとりごと 第1話「猫猫」** (`so42904900`), 22:50. [Official watch page](https://www.nicovideo.jp/watch/so42904900), [official duration metadata](https://ext.nicovideo.jp/api/getthumbinfo/so42904900).
 
 Confirm current availability and the actual dimensions in the signed-in MyGo player. [Dwango release](https://prtimes.jp/main/html/rd/p/000000880.000056982.html).
+
+## Optional Play at startup
+
+The `diagnostics/backend-mf-signed-in-startup-v044` branch also accepts one explicit diagnostic Play request. Use it only through the host's approved app-launch workflow. If that workflow requires an app-specific approval, confirm that it covers the rebuilt diagnostic executable and the Play launch arguments before starting. A window or input approval can be separate. If approval is missing or unclear, the local user can use the manual Play and High steps above.
+
+Use the same Windows account, regular signed-in profile and saved **独自プレーヤー** setting. Use a fresh report path and the environment above. Replace that launch command with this single launch:
+
+```powershell
+Start-Process -FilePath .\mygo-mf-signed-in.exe -ArgumentList '--diagnostic-signed-in-play','so41178183'
+```
+
+The app opens the regular detail view. After the window is ready, the detail has loaded and the normal login check confirms sign-in, it dispatches the same Play handler as the detail button. Only that request starts in the standard High mode, in the ordinary visible player window. Other titles, guest mode and playback overrides are outside this startup option. Failure to meet the normal preconditions or start a player attempt within 45 seconds ends the diagnostic with a reason in the local report. The app makes one Play request and has the same 1920×1080 decoded-size requirement and 2:00–12:00 measurement window.

@@ -202,8 +202,12 @@ func (b *browser) openPlayerWithHistoryTarget(raw string, mode playbackMode, his
 	// UI callbacks run while the frame is being built; create and navigate
 	// the native window after that callback finishes.
 	go mygo.RunOnMain(func() {
+		quality, ok := b.nativeSignedInLaunchQuality(request, route, mode)
+		if !ok {
+			return
+		}
 		b.openPlayerAfterProgress(request, route, mode, func() {
-			b.showPlayer(raw, route, mode, historyTarget)
+			b.showPlayer(raw, route, mode, historyTarget, quality)
 		})
 	})
 }
@@ -255,7 +259,7 @@ func (b *browser) reportPlaybackProgressAcceptance(p *playerWindow, accepted boo
 	return true
 }
 
-func (b *browser) showPlayer(raw string, route screenRoute, mode playbackMode, historyTarget string) {
+func (b *browser) showPlayer(raw string, route screenRoute, mode playbackMode, historyTarget string, quality streamQuality) {
 	var restore *webPlaybackRestore
 	var previousView time.Time
 	preservePreviousView := false
@@ -277,7 +281,7 @@ func (b *browser) showPlayer(raw string, route screenRoute, mode playbackMode, h
 		p.historyTarget = historyTarget
 		if p.mode == nativePlayback {
 			b.rememberPlayerPreviousView(p, route.link)
-			b.loadNativePlayer(p, route)
+			b.loadNativePlayer(p, route, quality)
 			p.win.Show()
 			p.win.Focus()
 			return
@@ -326,7 +330,7 @@ func (b *browser) showPlayer(raw string, route screenRoute, mode playbackMode, h
 		p.stopNative()
 	})
 	if mode == nativePlayback {
-		b.loadNativePlayer(p, route)
+		b.loadNativePlayer(p, route, quality)
 	} else {
 		b.attachPlayer(p)
 	}
@@ -387,7 +391,7 @@ func (b *browser) recoverPlayer(p *playerWindow, mode playbackMode) {
 			p.failedWebTarget = ""
 			p.discardWebView()
 			p.mode = nativePlayback
-			b.loadNativePlayer(p, route)
+			b.loadNativePlayer(p, route, qualityAuto)
 		} else {
 			b.startWebPlayer(p)
 		}

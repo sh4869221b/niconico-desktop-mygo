@@ -26,11 +26,19 @@ type nativeSignedInRun struct {
 	size     [2]int
 	reason   string
 	saving   bool
+	launch   signedInLaunch
 }
 
 func (b *browser) configureNativeSignedIn(args []string) error {
+	target, err := parseNativeSignedInPlay(args)
+	if err != nil {
+		return err
+	}
 	path := os.Getenv("MYGO_MF_SIGNED_IN_REPORT")
 	if path == "" {
+		if target != "" {
+			return errors.New("signed-in diagnostic Play requires MYGO_MF_SIGNED_IN_REPORT")
+		}
 		return nil
 	}
 	opts, err := parseNativeGuestOptions(args, b.nativeComparisonUI)
@@ -44,7 +52,7 @@ func (b *browser) configureNativeSignedIn(args []string) error {
 	if err != nil {
 		return errors.New("could not reserve the signed-in MF report")
 	}
-	b.nativeSignedIn = &nativeSignedInRun{output: output, done: make(chan error, 1)}
+	b.nativeSignedIn = &nativeSignedInRun{output: output, done: make(chan error, 1), launch: signedInLaunch{target: target}}
 	return nil
 }
 
@@ -60,6 +68,10 @@ func (b *browser) startNativeSignedInAttempt(p *playerWindow, n *nativePlayer) {
 		return
 	}
 	if n.quality != qualityHigh {
+		return
+	}
+	if g.launch.target != "" && (!g.launch.highGranted || p.target != g.launch.target) {
+		g.end("different-play-started")
 		return
 	}
 	if b.loginState != loginAuthenticated {
@@ -82,6 +94,9 @@ func (b *browser) startNativeSignedInAttempt(p *playerWindow, n *nativePlayer) {
 		return
 	}
 	g.player, g.attempt = p, n
+	if g.watchdog != nil {
+		g.watchdog.Stop()
+	}
 	g.watchdog = time.AfterFunc(guestWatchdog, func() {
 		mygo.RunOnMain(func() { g.end("watchdog-timeout") })
 	})

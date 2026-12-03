@@ -91,8 +91,7 @@ func (p *playerWindow) cancelNativeScrub() {
 	}
 }
 
-func (b *browser) loadNativePlayer(p *playerWindow, route screenRoute) {
-	quality := qualityAuto
+func (b *browser) loadNativePlayer(p *playerWindow, route screenRoute, quality streamQuality) {
 	if b.nativeGuest != nil {
 		quality = qualityHigh
 	}

@@ -1,7 +1,7 @@
 name: MF long guest diagnostics
 on:
   push:
-    branches: [diagnostics/backend-mf-guest-long-v0111, diagnostics/backend-mf-warm-flight-v044, diagnostics/backend-mf-signed-in-flight-v044]
+    branches: [diagnostics/backend-mf-guest-long-v0111, diagnostics/backend-mf-warm-flight-v044, diagnostics/backend-mf-signed-in-flight-v044, diagnostics/backend-mf-signed-in-startup-v044]
 permissions:
   contents: read
 jobs:

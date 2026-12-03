@@ -27,3 +27,10 @@ func (*browser) closeNativeSignedInPlayer(*playerWindow)                 {}
 func (*browser) observeNativeSignedInPlayback(*playerWindow, *nativePlayer, *ui.Context, time.Duration, time.Duration, bool) {
 }
 func (*browser) finishNativeSignedIn() error { return nil }
+
+func (*browser) nativeSignedInInitialTarget(target string) string { return target }
+func (*browser) waitForNativeSignedInGUI()                        {}
+func (*browser) playNativeSignedInDetail(screenRoute)             {}
+func (*browser) nativeSignedInLaunchQuality(uint64, screenRoute, playbackMode) (streamQuality, bool) {
+	return qualityAuto, true
+}

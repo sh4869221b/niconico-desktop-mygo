@@ -126,6 +126,7 @@ func main() {
 	if len(os.Args) > 1 && nicourl.ParseNavigation(os.Args[1]) != nil {
 		initial = os.Args[1]
 	}
+	initial = b.nativeSignedInInitialTarget(initial)
 	mygo.App.WhenReady(func() { b.start(initial) })
 	err := mygo.App.Run()
 	if receiptErr := b.finishNativeGuest(err); err == nil {
@@ -188,6 +189,7 @@ func (b *browser) start(initial string) {
 		Content: ui.View(b.draw), Page: mygo.PageOptions{DevTools: mygo.DevToolsDisabled},
 	})
 	b.waitForNativeGuestGUI()
+	b.waitForNativeSignedInGUI()
 	_ = b.win.SetIcon(appIconPNG)
 	if b.storeWarning == "" {
 		b.startLibrarySaves(mygo.RunOnMain)

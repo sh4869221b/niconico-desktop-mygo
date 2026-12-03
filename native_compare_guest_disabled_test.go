@@ -28,6 +28,13 @@ func TestNativeSignedInDisabledWithoutDiagnosticTag(t *testing.T) {
 	if err := b.configureNativeSignedIn(nil); err != nil || b.nativeSignedIn != nil {
 		t.Fatal("ordinary build enabled signed-in observation")
 	}
+	if err := b.configureNativeSignedIn([]string{"--diagnostic-signed-in-play", "so41178183"}); err != nil ||
+		b.nativeSignedIn != nil || b.nativeSignedInInitialTarget(home) != home {
+		t.Fatal("ordinary build accepted the diagnostic startup target")
+	}
+	if quality, ok := b.nativeSignedInLaunchQuality(1, routeFor(home+"watch/so41178183"), nativePlayback); !ok || quality != qualityAuto {
+		t.Fatal("ordinary build changed initial playback quality")
+	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("ordinary build created a report")
 	}
