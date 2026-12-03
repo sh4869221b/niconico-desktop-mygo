@@ -18,6 +18,8 @@ const (
 	Close
 	DanmakuWork
 	CommentInstall
+	ReadRelease
+	Readback
 	stageCount
 )
 

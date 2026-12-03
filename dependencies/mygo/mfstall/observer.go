@@ -15,6 +15,8 @@ var current atomic.Pointer[Recorder]
 
 func Active() bool { return current.Load() != nil }
 
+const keptResources = 32
+
 type Recorder struct {
 	origin              time.Time
 	mu                  sync.Mutex
@@ -23,7 +25,7 @@ type Recorder struct {
 	phase               int
 	engine              uint64
 	renderer            uintptr // in-memory equality only
-	targetResources     [32]uint64
+	targetResources     [keptResources]uint64
 	resourceCount       int
 	scopeIncomplete     bool
 	meters              [3]phaseMeter
@@ -85,16 +87,17 @@ type Event struct {
 }
 
 type WriterEvent struct {
-	Engine         uint64            `json:"engine"`
-	Resource       uint64            `json:"resource"`
-	SeekGeneration Generation        `json:"seek_request_generation"`
-	StartNS        int64             `json:"acquire_enter_ns"`
-	AtNS           [boundaries]int64 `json:"acquire_return_transfer_enter_transfer_return_release_enter_release_return_ns"`
-	AcquiredHR     uint32            `json:"acquire_hresult"`
-	TransferHR     uint32            `json:"transfer_hresult"`
-	ReleaseHR      uint32            `json:"release_hresult"`
-	Injected       bool              `json:"injected"`
-	Paired         bool              `json:"paired"`
+	Engine            uint64               `json:"engine"`
+	Resource          uint64               `json:"resource"`
+	SeekGeneration    Generation           `json:"seek_request_generation"`
+	StartNS           int64                `json:"acquire_enter_ns"`
+	AtNS              [boundaries]int64    `json:"acquire_return_transfer_enter_transfer_return_release_enter_release_return_ns"`
+	AcquiredHR        uint32               `json:"acquire_hresult"`
+	TransferHR        uint32               `json:"transfer_hresult"`
+	ReleaseHR         uint32               `json:"release_hresult"`
+	Injected          bool                 `json:"injected"`
+	Paired            bool                 `json:"paired"`
+	RendererAtAcquire ReaderKeyObservation `json:"renderer_at_acquire,omitzero"`
 }
 
 type Report struct {
@@ -116,7 +119,7 @@ type Report struct {
 }
 
 var stageNames = [stageCount]string{"native-view", "overlay-scene", "mf-tick", "renderer-read-key", "dxgi-present",
-	"first-presented", "startup-seek", "seek", "new-surface", "resize-observed", "close", "danmaku-work", "comment-install"}
+	"first-presented", "startup-seek", "seek", "new-surface", "resize-observed", "close", "danmaku-work", "comment-install", "renderer-release-key", "cpu-video-readback"}
 
 func Start() *Recorder { return start(false, false) }
 
@@ -200,11 +203,19 @@ func begin(r *Recorder, stage Stage, resource uint64, renderer uintptr) Span {
 	if r.guest && r.activeFlight() != nil && stage == Tick && r.engine != resource {
 		return Span{}
 	}
-	if r.guest && stage == ReadKey && !r.targetResource(resource) {
+	if (stage == ReadRelease || stage == Readback) && r.flight == nil {
+		return Span{}
+	}
+	if r.guest && (stage == ReadKey || stage == ReadRelease || stage == Readback) && !r.targetResource(resource) {
 		return Span{}
 	}
 	r.meters[r.phase].inFlight++
 	start := r.now()
+	if stage == ReadKey || stage == ReadRelease {
+		if state := r.readerKey(resource); state != nil {
+			state.begin(stage, start)
+		}
+	}
 	return Span{r: r, stage: stage, resource: resource, start: start, phase: r.phase, flightToken: r.activeFlight().begin(start)}
 }
 
@@ -229,6 +240,11 @@ func (r *Recorder) recordPhase(phase int, stage Stage, resource uint64, start, e
 		defer r.flight.release(flightToken)
 	}
 	m := &r.meters[phase]
+	if tracked && (stage == ReadKey || stage == ReadRelease) {
+		if state := r.readerKey(resource); state != nil {
+			state.end(stage, start, end, hr)
+		}
+	}
 	if tracked {
 		m.inFlight--
 	}
@@ -320,9 +336,15 @@ func BeginWriter(engine, resource uint64, generation Generation) Writer {
 		return Writer{}
 	}
 	r.meters[r.phase].inFlight++
-	start := r.now()
-	return Writer{r: r, phase: r.phase, tracked: true, flightToken: r.activeFlight().begin(start),
-		event: WriterEvent{Engine: engine, Resource: resource, SeekGeneration: generation, StartNS: start}}
+	event := WriterEvent{Engine: engine, Resource: resource, SeekGeneration: generation}
+	if state := r.readerKey(resource); state != nil {
+		event.RendererAtAcquire = *state
+		if event.RendererAtAcquire.State == "" {
+			event.RendererAtAcquire.State = "unobserved"
+		}
+	}
+	event.StartNS = r.now()
+	return Writer{r: r, phase: r.phase, tracked: true, flightToken: r.activeFlight().begin(event.StartNS), event: event}
 }
 
 func (w *Writer) At(boundary int, hr uintptr) {

@@ -83,6 +83,7 @@ type flightRecorder struct {
 	maxBookkeep       int64
 	pending           uint32
 	starts            [32]int64
+	readerKeys        [keptResources]ReaderKeyObservation
 }
 
 func (r *Recorder) addFlight(f *flightRecorder, row flightRow, previousPresent int64) {
@@ -282,8 +283,12 @@ func (w *flightWindow) signature() string {
 				count(name, start, v.AtNS[i])
 				start = v.AtNS[i]
 			}
-		case Present, Tick, ReadKey, DanmakuWork, CommentInstall:
-			failed = failed || intersects && (e.result > 1 || e.stage == ReadKey && e.result != 0)
+		case Readback:
+			// This is existing CPU fallback work, with no matching
+			// GPU-only stage attribution inside an overlapping gap.
+			failed = failed || intersects
+		case Present, Tick, ReadKey, ReadRelease, DanmakuWork, CommentInstall:
+			failed = failed || intersects && (e.result > 1 || (e.stage == ReadKey || e.stage == ReadRelease) && e.result != 0)
 			count(stageNames[e.stage], e.start, e.end)
 		}
 	}
@@ -293,7 +298,7 @@ func (w *flightWindow) signature() string {
 	if injected == 1 && w.viewEncloses(injectionFrom, injectionTo) {
 		return "injected-writer-post-transfer"
 	}
-	if matches == 1 && !crossesGap && (candidate == stageNames[Present] || candidate == stageNames[ReadKey] || w.viewEncloses(candidateFrom, candidateTo)) {
+	if matches == 1 && !crossesGap && (candidate == stageNames[Present] || candidate == stageNames[ReadKey] || candidate == stageNames[ReadRelease] || w.viewEncloses(candidateFrom, candidateTo)) {
 		return candidate
 	}
 	return "unknown"
