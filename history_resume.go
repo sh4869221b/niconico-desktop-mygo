@@ -125,8 +125,9 @@ func (b *browser) savePlaybackProgress(p *playerWindow, now time.Time, force, fi
 	var accepted bool
 	if b.librarySaves != nil {
 		request := librarySaveRequest{edit: edit, complete: complete, finalProgress: final}
-		if !force && !final && queuedVisit == nil {
+		if !force && !final {
 			request.progress = progress
+			request.progressVisit = queuedVisit
 		}
 		accepted = b.submitLibrarySave(request)
 	} else {

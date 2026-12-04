@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 )
 
 const maxLibraryBytes = 2_000_000
@@ -33,14 +35,32 @@ type library struct {
 	History []entry
 }
 
+type entryURL struct {
+	raw, canonical, kind string
+	parsed               *url.URL
+}
+
+func classifyEntryURL(raw string) entryURL {
+	parsed := nicourl.ParseNavigation(raw)
+	link, kind := canonicalNavigation(parsed)
+	return entryURL{raw: raw, canonical: link, kind: kind, parsed: parsed}
+}
+
 func makeEntry(raw, title string) (entry, bool) {
-	u, k := canonical(raw)
-	if u == "" {
+	x := classifyEntryURL(raw)
+	if x.canonical == "" {
 		return entry{}, false
 	}
-	if routeFor(raw).officialBrowse {
+	e, _ := x.makeEntry(title)
+	return e, true
+}
+
+func (x entryURL) makeEntry(title string) (entry, screenRoute) {
+	r := routeForNavigation(x.raw, x.parsed, x.canonical, x.kind)
+	u := x.canonical
+	if r.officialBrowse {
 		// Preserve the conditions that require an official browse page.
-		u = raw
+		u = x.raw
 	}
 	title = strings.TrimSpace(strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
@@ -51,8 +71,7 @@ func makeEntry(raw, title string) (entry, bool) {
 	if title == "" {
 		title = u
 	}
-	e := entry{URL: u, Title: truncateEntryTitle(title), Kind: k}
-	r := routeFor(raw)
+	e := entry{URL: u, Title: truncateEntryTitle(title), Kind: x.kind}
 	target, _ := url.Parse(u)
 	if r.kind == screenSearch {
 		// An explicit empty sort keeps the saved default ranking independent of later preferences.
@@ -73,10 +92,10 @@ func makeEntry(raw, title string) (entry, bool) {
 		q.Set("page", strconv.Itoa(r.page+1))
 		target.RawQuery = q.Encode()
 	}
-	if target.String() != u {
-		e.Target = target.String()
+	if link := target.String(); link != u {
+		e.Target = link
 	}
-	return e, true
+	return e, r
 }
 func putFirst(xs []entry, x entry, limit int) []entry {
 	xs = slices.DeleteFunc(xs, func(e entry) bool { return e.URL == x.URL })
@@ -85,18 +104,28 @@ func putFirst(xs []entry, x entry, limit int) []entry {
 func normalize(xs []entry, limit int, videosOnly bool) []entry {
 	seen := make(map[string]bool)
 	out := make([]entry, 0, min(len(xs), limit))
-	for _, e := range xs {
-		original := e
-		e, ok := makeEntry(e.baseOpenURL(), e.Title)
-		if r := routeFor(e.baseOpenURL()); r.kind == screenSearch && !r.officialBrowse {
+	for _, original := range xs {
+		var x entryURL
+		if original.Target != "" {
+			x = classifyEntryURL(original.Target)
+		}
+		// A persisted target must still identify the stored resource.
+		if x.canonical == "" || x.canonical != original.URL {
+			x = classifyEntryURL(original.URL)
+		}
+		if x.canonical == "" || videosOnly && x.kind != "動画" {
+			continue
+		}
+		e, r := x.makeEntry(original.Title)
+		if seen[e.URL] {
+			continue
+		}
+		if r.kind == screenSearch {
 			e.SearchOrder = validSearchPreference(original.SearchOrder)
 		}
 		if videosOnly {
 			e.LastViewedAt = original.LastViewedAt.UTC()
 			e = copyHistoryProgress(e, original)
-		}
-		if !ok || seen[e.URL] || videosOnly && e.Kind != "動画" {
-			continue
 		}
 		seen[e.URL] = true
 		out = append(out, e)

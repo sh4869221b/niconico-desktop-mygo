@@ -35,6 +35,7 @@ type nativePlayer struct {
 	publisher             videoPublisher
 	allComments           []timedComment
 	allCues               []danmakuCue
+	filteredCues          []danmakuCue
 	commentRows           []int
 	commentList           ui.ListState
 	manageNG              bool
@@ -51,6 +52,7 @@ type nativePlayer struct {
 	videoID               string
 	handoffKnown          bool
 	retryAt               time.Duration
+	sharePositionInvalid  bool
 	retryPaused           bool
 	showKeys              bool
 	displayPending        bool
@@ -171,7 +173,7 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 				n.description = description
 				p.win.Invalidate()
 				b.fetchNativeTags(p, n)
-				b.fetchNativeComments(p, n)
+				b.fetchVisibleNativeComments(p, n)
 			}
 		})
 	}()
@@ -246,6 +248,7 @@ func (n *nativePlayer) installComments(blocked map[commentAuthor]bool) {
 	if data := n.stagedComments; data != nil && n.stream.Ready() && !n.stream.Preparing() {
 		n.stagedComments = nil
 		n.allComments, n.allCues, n.commentNotice = data.rows, data.cues, data.notice
+		n.filteredCues = nil
 		n.applyCommentNG(blocked)
 	}
 }
@@ -270,7 +273,7 @@ func readPlaybackCookie(list func(mygo.CookieFilter) ([]mygo.Cookie, error), now
 }
 
 func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
-	c.SetTheme(readableAppTheme(c.Theme()))
+	c.SetTheme(p.themeCache.theme(c.Theme()))
 	n := p.native
 	if n == nil {
 		p.draw(c, func(mode playbackMode) { b.recoverPlayer(p, mode) })
@@ -279,6 +282,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 	if n.displayPending {
 		b.applyNativeDisplay(n, c.Preferences().ReduceMotion)
 		n.displayPending = false
+		b.fetchVisibleNativeComments(p, n)
 	}
 	t := c.Theme()
 	w, h := c.Size()
@@ -311,16 +315,20 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 					b.nativeDisplay.Danmaku = "hide"
 					if n.showComments {
 						b.nativeDisplay.Danmaku = "show"
+						b.fetchVisibleNativeComments(p, n)
 					}
 					b.saveNativeDisplay()
 				}
 				if n.stream != nil && ui.Button(c, "コメント一覧").Checked(!n.hideCommentPanel).Clicked() {
 					n.hideCommentPanel = !n.hideCommentPanel
+					if !n.hideCommentPanel {
+						b.fetchVisibleNativeComments(p, n)
+					}
 					b.nativeDisplay.HideComments = n.hideCommentPanel
 					b.saveNativeDisplay()
 					n.follow.positioned = false
 				}
-				p.drawSharing(c, nil)
+				p.drawNativeSharing(c, n)
 				if n.loadingStream {
 					label := "一時停止"
 					if n.pauseRequested {
@@ -390,6 +398,9 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 		} else {
 			current = s.Position()
 		}
+		// Reuse the position already sampled for video and controls. The
+		// share button samples again only when it is activated.
+		n.sharePositionInvalid = !validPlayerShareTime(current.Seconds())
 		compact := w < 780
 		var body ui.Element
 		if compact {

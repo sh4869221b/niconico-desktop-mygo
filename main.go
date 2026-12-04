@@ -23,6 +23,7 @@ const appName = "Niconico Desktop MyGo"
 var version = "dev"
 
 type browser struct {
+	themeCache                    appThemeCache
 	win                           *mygo.Window
 	web                           *mygo.WebView
 	source, title, status         string
@@ -34,6 +35,9 @@ type browser struct {
 	librarySaves                  *librarySaveSession
 	libraryCloseReady             bool
 	libraryClosePreparing         bool
+	resumingSaveClose             func()
+	checkingSaveClose             bool
+	saveCloseNotice               string
 	librarySessionEnding          bool
 	undoPending                   *libraryRemoval
 	pendingPinAdds                map[string]int
@@ -97,6 +101,7 @@ type browser struct {
 	playbackPath, playbackNotice string
 	commentNG                    commentNG
 	settingsNG                   nativePlayer
+	commentNGSaves               *commentNGSaver
 	nativeVolume                 float64
 	statusAnnouncements          []string
 	announcedResult              string
@@ -105,8 +110,10 @@ type browser struct {
 	nativeDisplayNotice          string
 	nativeMuted                  bool
 	nativeAudioNotice            string
+	nativeAudioSaves             *nativeAudioSaver
 	nativeQuality                streamQuality
 	nativeQualityNotice          string
+	nativeQualitySaves           *nativeQualitySaver
 
 	searchFocus, libraryFocus, contentFocus ui.Handle
 	libraryRegion, contentRegion            ui.Handle
@@ -181,17 +188,21 @@ func (b *browser) start(initial string) {
 	if b.storeWarning == "" {
 		b.startLibrarySaves(mygo.RunOnMain)
 	}
+	b.startNativeAudioSaves(mygo.RunOnMain)
+	b.startCommentNGSaves(mygo.RunOnMain)
+	b.startNativeQualitySaves(mygo.RunOnMain)
 	b.win.OnClose(func(event *mygo.CloseEvent) {
-		if !b.requestLibraryClose() {
+		if !b.requestAppSaveClose(b.win.Close) {
 			event.PreventDefault()
 		}
 	})
 	removeQuitListener := mygo.App.OnBeforeQuit(func(event *mygo.QuitEvent) {
 		if event.SessionEnding {
 			b.librarySessionEnding = true
+			b.nativeAudioSaves.finishSession()
 			return
 		}
-		if !b.requestLibraryClose() {
+		if !b.requestAppSaveClose(b.win.Close) {
 			event.PreventDefault()
 		}
 	})
@@ -671,11 +682,16 @@ func (b *browser) copyCurrent() {
 }
 
 func (b *browser) draw(c *ui.Context) {
-	c.SetTheme(readableAppTheme(c.Theme()))
+	c.SetTheme(b.themeCache.theme(c.Theme()))
 	b.focusRegionShortcut(c)
 	t := c.Theme()
 	ui.Column(c).Fill().Background(t.Background).Children(func() {
 		b.toolbar(c)
+		if b.saveCloseNotice != "" {
+			ui.Row(c).FillWidth().Padding(8, 12).Children(func() {
+				ui.Text(c, b.saveCloseNotice).Wrap().Role(ui.RoleStatus)
+			})
+		}
 		if !b.closeHelpAcknowledged {
 			b.drawCloseHelp(c)
 		}

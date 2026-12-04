@@ -15,7 +15,10 @@ const login = "https://account.nicovideo.jp/login"
 var sortKey = regexp.MustCompile("^[a-z]{1,4}$")
 
 func canonical(raw string) (string, string) {
-	u := nicourl.ParseNavigation(raw)
+	return canonicalNavigation(nicourl.ParseNavigation(raw))
+}
+
+func canonicalNavigation(u *url.URL) (string, string) {
 	if u == nil {
 		return "", ""
 	}

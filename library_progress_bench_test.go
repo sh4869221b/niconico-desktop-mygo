@@ -11,7 +11,7 @@ func pausedProgressFixture(t testing.TB, path string, pins int) (*browser, *play
 	t.Helper()
 	r := routeFor(home + "watch/sm9")
 	visit := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	p := &playerWindow{historyVisitURL: r.link, historyVisitAt: visit}
+	p := &playerWindow{}
 	p.recordWebSnapshot([]any{r.target, r.key, 41.0, true, 100.0, false}, r)
 	l := library{History: []entry{{URL: r.link, Title: "Alpha", Kind: "動画", LastViewedAt: visit, PositionKnown: true, PositionSeconds: 40, DurationSeconds: 100}}}
 	for i := range pins {
@@ -21,7 +21,19 @@ func pausedProgressFixture(t testing.TB, path string, pins int) (*browser, *play
 		t.Fatal(err)
 	}
 	b := &browser{player: p, libraryPath: path, data: l, librarySaves: &librarySaveSession{queue: newLibrarySaveQueue(path, nil)}}
-	return b, p, visit
+	if !b.recordVideo(p, r.link, l.History[0].Title) || p.queuedHistoryVisit == nil {
+		t.Fatal("the ordinary record-video handler did not queue a playback visit")
+	}
+	select {
+	case result := <-b.librarySaves.queue.results:
+		b.receiveLibrarySave(b.librarySaves, result)
+		if result.err != nil || !result.changed || len(b.data.History) != 1 || !b.data.History[0].LastViewedAt.After(visit) {
+			t.Fatalf("playback visit was not committed: %v", result.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("playback visit was not acknowledged")
+	}
+	return b, p, b.data.History[0].LastViewedAt
 }
 
 func samplePausedProgress(t testing.TB, b *browser, p *playerWindow, at time.Time, force bool) (librarySaveResult, bool) {

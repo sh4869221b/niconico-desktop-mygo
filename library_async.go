@@ -21,6 +21,8 @@ type librarySaveRequest struct {
 	finalProgress bool
 	// Only an ordinary progress sample for a confirmed visit can reuse a snapshot.
 	progress libraryProgress
+	// Like the edit closure, only the save worker reads the queued visit time.
+	progressVisit *time.Time
 }
 
 type librarySaveResult struct {
@@ -70,14 +72,18 @@ func (q *librarySaveQueue) run(path string) {
 			default:
 			}
 			result := librarySaveResult{request: request}
+			progress := request.progress
+			if request.progressVisit != nil {
+				progress.visit = *request.progressVisit
+			}
 			if request.settings != nil {
 				snapshot = libraryProgressSnapshot{}
 				result.err = request.settings()
-			} else if request.progress.key == "" {
+			} else if progress.key == "" || progress.visit.IsZero() {
 				snapshot = libraryProgressSnapshot{}
 				result.library, result.changed, result.err = persistLibraryEdits(path, nil, request.edit)
 			} else {
-				result.library, result.changed, result.unchangedSnapshot, result.err = persistLibraryTransaction(path, nil, request.edit, request.progress, &snapshot)
+				result.library, result.changed, result.unchangedSnapshot, result.err = persistLibraryTransaction(path, nil, request.edit, progress, &snapshot)
 			}
 			if result.err != nil {
 				snapshot = libraryProgressSnapshot{}
