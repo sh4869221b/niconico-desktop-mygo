@@ -81,6 +81,7 @@ func (b *browser) trackOfficialLogin(visit *officialLoginVisit, raw string) {
 
 func (b *browser) invalidateLoginEvidence() {
 	b.loginEvidence.barrier = b.loginEvidence.issue()
+	b.searchTagCache.clear()
 	if b.loginCancel != nil {
 		b.loginCancel()
 		b.loginCancel = nil
