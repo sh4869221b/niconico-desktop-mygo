@@ -54,4 +54,13 @@ if ($env:VERIFY_PACKAGE -eq 'true') {
     }
     Remove-Item $expanded -Recurse
   }
+  Expand-Archive $debugZip -DestinationPath $expanded
+  $unpackedDebug = Join-Path $expanded 'NiconicoDesktopMyGo-debug.exe'
+  if ((Get-FileHash $unpackedDebug -Algorithm SHA256).Hash.ToLowerInvariant() -cne $debugHash -or
+      (Get-Content (Join-Path $expanded 'BUILD-MATCH.txt') -Raw) -cne (Get-Content (Join-Path $debugDir 'BUILD-MATCH.txt') -Raw)) {
+    throw 'The extracted debug package does not match the validated build pair.'
+  }
+  go run -mod=readonly ./tools/releasecheck $dist $unpackedDebug
+  if ($LASTEXITCODE) { throw 'The packaged debug executable could not symbolicate the distribution.' }
+  Write-Output 'Verified the packaged debug executable and build-match manifest.'
 }
