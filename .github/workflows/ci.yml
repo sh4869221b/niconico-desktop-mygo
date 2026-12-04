@@ -35,6 +35,27 @@ jobs:
         run: go test -mod=readonly -tags mygo_webview_regression -v github.com/egoist/mygo
       - name: Vet
         run: go vet -mod=readonly ./...
+      - name: Compare Windows comment decode budget
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/diagnostics/mygo-comment-cap-windows'
+        shell: pwsh
+        run: |
+          $baseline = 'b67dd4a94070f93862528752a9daec714a547c74'
+          $fixture = (Resolve-Path 'comment_cap_windows_bench_test.go').Path
+          $before = Join-Path $env:RUNNER_TEMP 'mygo-comment-baseline'
+          git fetch --depth=1 origin $baseline
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git worktree add --detach $before $baseline
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item $fixture (Join-Path $before 'comment_cap_windows_bench_test.go')
+          foreach ($arm in @('baseline','bounded')) {
+            Write-Output "Fixture arm: $arm"
+            if ($arm -eq 'baseline') { Push-Location $before }
+            go test -mod=readonly -run '^TestAuditCommentPeak$' -v -count=5 .
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            go test -mod=readonly -run '^$' -bench '^BenchmarkAuditCommentInput$' -benchmem -benchtime=15x -count=5 .
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            if ($arm -eq 'baseline') { Pop-Location }
+          }
       - name: Build and package
         shell: pwsh
         run: |
