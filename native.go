@@ -65,9 +65,7 @@ func (b *browser) openNative(r screenRoute, add bool) {
 	b.libraryExpanded = false
 	b.loginHelp = false
 	b.showSearchRoute(r)
-	if b.official {
-		b.closeOfficial()
-	}
+	checkLogin := b.official && b.closeOfficial()
 	if add && (b.index == -1 || b.navigation[b.index] != r) {
 		b.cancelSearchTagLookup(errSearchTagDeparture)
 		if b.index >= 0 {
@@ -85,6 +83,9 @@ func (b *browser) openNative(r screenRoute, add bool) {
 		}
 	}
 	b.refreshNative()
+	if checkLogin {
+		b.checkLogin()
+	}
 }
 
 func (b *browser) moveNative(delta int) {
@@ -140,9 +141,15 @@ func (b *browser) refreshNative() {
 	}
 	r, epoch := b.navigation[b.index], b.epoch
 	fallback := b.knownVideoDetails[r.link]
+	ticket := uint64(0)
+	if r.ownList() {
+		ticket = b.loginEvidence.issue()
+	}
 	b.result, b.resultErr, b.busy, b.status = catalogPage{}, nil, r.kind != screenHome, ""
 	if !b.busy {
-		b.win.Invalidate()
+		if b.win != nil {
+			b.win.Invalidate()
+		}
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -157,19 +164,34 @@ func (b *browser) refreshNative() {
 			if b.closed || b.official || b.epoch != epoch {
 				return
 			}
+			if ticket != 0 {
+				result, retry := b.ownListLoginResult(ticket, err)
+				if retry {
+					b.refreshNative()
+					return
+				}
+				if ticket < b.loginEvidence.barrier || errors.Is(result, errSignIn) {
+					p = catalogPage{}
+				}
+				err = result
+			}
 			b.applyCatalogContext(r, &p)
 			b.presentNativeResult(p, err)
 			if err == nil {
 				b.updatePinTitle(r.target, b.currentTitle())
 			}
-			b.win.Invalidate()
+			if b.win != nil {
+				b.win.Invalidate()
+			}
 			if err == nil && r.kind == screenSearch && supportsSearchTagBatch(p.searchMode) &&
 				slices.ContainsFunc(p.items, func(item card) bool { return missingSearchTagID(item) != "" }) {
 				b.startSearchTagLookup(b.nativeVisit(), false)
 			}
 		})
 	}()
-	b.win.Invalidate()
+	if b.win != nil {
+		b.win.Invalidate()
+	}
 }
 
 func (b *browser) onCatalogMain(fn func()) {
@@ -213,6 +235,9 @@ func (b *browser) playOfficialLink(view *mygo.WebView, raw string, alreadyNaviga
 			view.Destroy()
 			b.openOfficial(target)
 		}
+		// A watch redirect can be intercepted before it can finish loading.
+		// Complete the account visit before handing the URL to the player.
+		b.finishOfficialLogin(&b.officialLogin, raw)
 		b.openPlayer(r.target)
 	})
 	return true
@@ -229,6 +254,7 @@ func (b *browser) openOfficial(target string) {
 		return
 	}
 	b.cancelLoad()
+	b.trackOfficialLogin(&b.officialLogin, target)
 	b.showSearchRoute(routeFor(target))
 	b.official, b.officialTarget = true, target
 	b.beginOfficialLoading()
@@ -245,7 +271,8 @@ func (b *browser) openOfficial(target string) {
 	})
 }
 
-func (b *browser) closeOfficial() {
+func (b *browser) closeOfficial() bool {
+	checkLogin := b.leaveOfficialLogin(&b.officialLogin)
 	view := b.web
 	b.loginHelp = false
 	b.officialLoading = false
@@ -255,16 +282,19 @@ func (b *browser) closeOfficial() {
 		// Destroy the previous view rather than leaving hidden playback running.
 		go mygo.RunOnMain(view.Destroy)
 	}
-	b.checkLogin()
+	return checkLogin
 }
 
 func (b *browser) leaveOfficial() {
 	b.libraryExpanded = false
-	b.closeOfficial()
+	checkLogin := b.closeOfficial()
 	if b.index >= 0 {
 		b.showSearchRoute(b.navigation[b.index])
 	}
 	b.refreshNative()
+	if checkLogin {
+		b.checkLogin()
+	}
 }
 
 func (b *browser) drawNative(c *ui.Context) {
@@ -350,9 +380,6 @@ func (b *browser) drawNative(c *ui.Context) {
 					b.navigate(home + "user/" + r.key + "/video")
 				}
 			case screenOwnLists, screenOwnList:
-				if errors.Is(b.resultErr, errSignIn) && ui.PrimaryButton(scope, "ニコニコにログイン").Clicked() {
-					b.navigate(login)
-				}
 				if r.kind == screenOwnList && ui.Button(scope, "自分のマイリスト").Clicked() {
 					b.navigate(mylists)
 				}
@@ -423,11 +450,6 @@ func (b *browser) drawNative(c *ui.Context) {
 		if b.resultErr != nil {
 			if r.kind == screenSearch {
 				ui.Text(scope, "同じ条件で「再試行」するか、「公式ページ」を開いてください。並べ替えを変更する場合は上の選択欄から選べます。").Wrap()
-			}
-			if (r.kind == screenOwnLists || r.kind == screenOwnList) && !errors.Is(b.resultErr, errSignIn) {
-				if ui.Button(scope, "ログイン状態を再確認して再取得").Disabled(b.loginBusy).Clicked() {
-					b.checkLogin()
-				}
 			}
 			ui.Text(scope, b.resultErr.Error()).Wrap()
 			if !errors.Is(b.resultErr, errSignIn) && ui.Button(scope, "再試行").Clicked() {

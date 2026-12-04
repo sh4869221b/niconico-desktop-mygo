@@ -64,7 +64,11 @@ type browser struct {
 	loginState                   loginState
 	loginBusy                    bool
 	loginCheck                   uint64
-	loginCancel, stopLoginWatch  context.CancelFunc
+	loginCancel                  context.CancelFunc
+	loginEvidence                loginEvidence
+	loginRequired                bool
+	loginCheckUncertain          bool
+	officialLogin                officialLoginVisit
 	official, openingOfficial    bool
 	officialLoading              bool
 	loginHelp                    bool
@@ -101,10 +105,6 @@ type browser struct {
 	nativeAudioNotice            string
 	nativeQuality                streamQuality
 	nativeQualityNotice          string
-
-	loginDeferred, loginDrainQueued, loginDrainInvalid bool
-	nativeOpenQueued                                   bool
-	nativeQualityQueued, nativeQualityGeneration       uint64
 
 	searchFocus, libraryFocus, contentFocus ui.Handle
 	libraryRegion, contentRegion            ui.Handle
@@ -204,11 +204,7 @@ func (b *browser) start(initial string) {
 	})
 	b.win.OnClosed(func() {
 		b.closed = true
-		b.loginDeferred = false
 		removeQuitListener()
-		if b.stopLoginWatch != nil {
-			b.stopLoginWatch()
-		}
 		if b.loginCancel != nil {
 			b.loginCancel()
 		}
@@ -221,7 +217,6 @@ func (b *browser) start(initial string) {
 		}
 	})
 	b.openNative(routeFor(home), true)
-	b.watchLogin()
 	b.checkLogin()
 	if initial != home {
 		b.navigate(initial)
@@ -275,6 +270,7 @@ func (b *browser) attachOfficial() {
 		} else if b.playOfficialLink(view, e.URL, false) {
 			e.PreventDefault()
 		} else {
+			b.trackOfficialLogin(&b.officialLogin, e.URL)
 			b.loading()
 		}
 		b.win.Invalidate()
@@ -310,6 +306,7 @@ func (b *browser) attachOfficial() {
 		if !active() {
 			return
 		}
+		b.trackOfficialLogin(&b.officialLogin, raw)
 		b.loading()
 		b.playOfficialLink(view, raw, true)
 		b.win.Invalidate()
@@ -333,9 +330,9 @@ func (b *browser) attachOfficial() {
 		if b.playOfficialLink(view, raw, true) {
 			return
 		}
+		b.finishOfficialLogin(&b.officialLogin, raw)
 		b.finishOfficialPage(raw)
 		b.showSearchRoute(routeFor(raw))
-		b.checkLogin()
 		if b.loaded {
 			b.reportStatus("ニコニコ公式ページ")
 		} else {
@@ -391,6 +388,7 @@ func (b *browser) loadOfficial(target string) {
 	if b.web == nil || nicourl.ParseNavigation(target) == nil {
 		return
 	}
+	b.trackOfficialLogin(&b.officialLogin, target)
 	b.loading()
 	if err := b.web.Page().LoadURL(target); err != nil {
 		b.officialLoading = false
@@ -824,16 +822,23 @@ func (b *browser) toolbar(c *ui.Context) {
 			if ui.Button(c, "設定").Clicked() {
 				b.showPlaybackSettings = !b.showPlaybackSettings
 			}
+			if b.loginState == loginAuthenticated && ui.Button(c, "アカウント").Clicked() {
+				b.navigate(accountSettings)
+			}
 			loginLabel := "ログイン"
-			loginTarget := login
-			if b.loginState == loginAuthenticated {
-				loginLabel = "アカウント"
-				loginTarget = "https://account.nicovideo.jp/my/account"
+			if b.loginRequired {
+				loginLabel = "ニコニコにログイン"
 			}
 			if ui.Button(c, loginLabel).Clicked() {
-				b.navigate(loginTarget)
+				b.navigate(login)
 			}
-			ui.Text(c, b.loginState.label()).Role(ui.RoleStatus).TextColor(t.TextMuted)
+			status := b.loginState
+			if b.loginBusy {
+				status = loginChecking
+			} else if b.loginCheckUncertain && !b.loginRequired {
+				status = loginUnknown
+			}
+			ui.Text(c, status.label()).Role(ui.RoleStatus).TextColor(t.TextMuted)
 			if ui.Button(c, "再確認").Label("ログイン状態を再確認").Disabled(b.loginBusy).Clicked() {
 				b.checkLogin()
 			}

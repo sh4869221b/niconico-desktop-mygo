@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
-
-	"github.com/egoist/mygo"
 )
 
 const accountStatusPath = "/v1/users/me"
@@ -59,59 +57,141 @@ func (c catalog) checkLogin(ctx context.Context) loginState {
 	return loginUnknown
 }
 
+// loginEvidence orders completed checks and protected operations, and makes
+// everything issued before a visit to the account site obsolete.
+type loginEvidence struct {
+	next, applied, barrier uint64
+}
+
+func (e *loginEvidence) issue() uint64 {
+	e.next++
+	return e.next
+}
+
+func (e *loginEvidence) accepts(ticket uint64) bool {
+	return ticket > e.applied && ticket >= e.barrier
+}
+
+func (b *browser) setLoginFromEvidence(ticket uint64, state loginState) bool {
+	if !b.loginEvidence.accepts(ticket) {
+		return false
+	}
+	b.loginCheckUncertain = state == loginUnknown
+	if b.loginCheckUncertain {
+		return false
+	}
+	b.loginEvidence.applied = ticket
+	if state == loginAuthenticated {
+		b.loginRequired = false
+	} else {
+		b.dropOwnListPages()
+		if b.clearVisibleOwnList(errSignIn) {
+			b.loginRequired = true
+		}
+	}
+	b.loginState = state
+	return true
+}
+
+func (b *browser) requireLogin(ticket uint64) bool {
+	if !b.setLoginFromEvidence(ticket, loginGuest) {
+		return false
+	}
+	b.loginRequired = true
+	if b.win != nil {
+		b.win.Invalidate()
+	}
+	return true
+}
+
+func (r screenRoute) ownList() bool { return r.kind == screenOwnLists || r.kind == screenOwnList }
+
+func (b *browser) ownListOpen() bool {
+	return !b.official && b.index >= 0 && b.index < len(b.navigation) && b.navigation[b.index].ownList()
+}
+
+func (b *browser) dropOwnListPages() {
+	for i, visit := range b.nativeVisits {
+		if visit != nil && b.navigation[i].ownList() {
+			visit.dropPage()
+		}
+	}
+}
+
+func (b *browser) clearVisibleOwnList(err error) bool {
+	if !b.ownListOpen() || b.busy || b.resultErr != nil {
+		return false
+	}
+	b.presentNativeResult(catalogPage{}, err)
+	return true
+}
+
+// Only the caller with the current navigation epoch may present a result.
+// A response that straddled a newer sign-in may retry with a fresh ticket.
+func (b *browser) ownListLoginResult(ticket uint64, err error) (result error, retry bool) {
+	if ticket < b.loginEvidence.barrier {
+		if b.loginEvidence.applied >= b.loginEvidence.barrier && b.loginState == loginAuthenticated {
+			return nil, true
+		}
+		return errSessionUnavailable, false
+	}
+	if errors.Is(err, errSignIn) {
+		if b.requireLogin(ticket) || b.loginRequired {
+			return err, false
+		}
+		if ticket < b.loginEvidence.applied && b.loginState == loginAuthenticated {
+			return nil, true
+		}
+		return errSessionUnavailable, false
+	}
+	if err == nil {
+		if ticket < b.loginEvidence.applied {
+			// A newer check may have observed a different profile session.
+			// Discard these rows even when both requests succeeded.
+			if b.loginState == loginGuest {
+				b.loginRequired = true
+				return errSignIn, false
+			}
+			return nil, true
+		}
+		b.setLoginFromEvidence(ticket, loginAuthenticated)
+	}
+	return err, false
+}
+
 func (b *browser) checkLogin() {
 	if b.closed || b.session == nil {
 		return
 	}
-	// Explicit checks also service any pending periodic refresh.
-	b.loginDeferred = false
-	b.loginDrainInvalid = true
 	if b.loginCancel != nil {
 		b.loginCancel()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	b.loginCancel = cancel
-	b.loginCheck++
-	check := b.loginCheck
-	retryList := !b.official && b.index >= 0 && (b.navigation[b.index].kind == screenOwnLists || b.navigation[b.index].kind == screenOwnList) && b.resultErr != nil
+	ticket := b.loginEvidence.issue()
+	b.loginCheck = ticket
 	epoch := b.epoch
+	catalog := b.catalog
 	b.loginBusy = true
-	b.win.Invalidate()
+	if b.win != nil {
+		b.win.Invalidate()
+	}
 	go func() {
 		defer cancel()
-		state := b.catalog.checkLogin(ctx)
-		mygo.RunOnMain(func() {
-			if b.closed || b.loginCheck != check {
+		state := catalog.checkLogin(ctx)
+		b.onCatalogMain(func() {
+			if b.closed || b.loginCheck != ticket {
 				return
 			}
 			b.loginCancel = nil
 			b.loginBusy = false
-			b.loginState = state
-			b.scheduleDeferredLogin()
-			if retryList && !b.official && b.epoch == epoch {
+			applied := b.setLoginFromEvidence(ticket, state)
+			if applied && state == loginAuthenticated && b.epoch == epoch && b.ownListOpen() && b.resultErr != nil {
 				b.refreshNative()
 			}
-			b.win.Invalidate()
-		})
-	}()
-}
-
-// The shared profile can change without a full document navigation.
-func (b *browser) watchLogin() {
-	ctx, cancel := context.WithCancel(context.Background())
-	b.stopLoginWatch = cancel
-	go func() {
-		ticker := time.NewTicker(time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				mygo.RunOnMain(func() {
-					b.periodicLoginTick(b.checkLogin, b.scheduleDeferredLogin)
-				})
+			if b.win != nil {
+				b.win.Invalidate()
 			}
-		}
+		})
 	}()
 }

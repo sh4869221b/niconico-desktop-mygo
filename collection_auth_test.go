@@ -104,7 +104,16 @@ func TestOwnCollectionFilterThroughAuthenticatedRoute(t *testing.T) {
 	load := func() error {
 		t.Helper()
 		// Apply catalog results synchronously to the headless view.
-		page, err := client.load(t.Context(), b.navigation[b.index])
+		route := b.navigation[b.index]
+		ticket := b.loginEvidence.issue()
+		page, err := client.load(t.Context(), route)
+		if route.ownList() {
+			var retry bool
+			err, retry = b.ownListLoginResult(ticket, err)
+			if retry {
+				t.Fatal("a synchronous result requested a retry")
+			}
+		}
 		b.presentNativeResult(page, err)
 		view.Frame()
 		return err
