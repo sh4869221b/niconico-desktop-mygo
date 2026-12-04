@@ -36,11 +36,19 @@ func (p playbackPreferences) streamQuality() streamQuality {
 func (b *browser) rememberNativeQuality(quality streamQuality) {
 	b.nativeQuality = quality
 	b.nativeQualityNotice = ""
-	if err := updatePlayback(b.playbackPath, func(prefs *playbackPreferences) {
-		prefs.NativeQuality = json.RawMessage(savedQuality[quality])
-	}); err != nil {
-		b.nativeQualityNotice = "画質設定を保存できませんでした。この起動中だけ適用します。"
+	token := savedQuality[quality]
+	if saver := b.nativeQualitySaves; saver != nil {
+		saver.pending = token
+		b.startNextNativeQualitySave()
+		return
 	}
+	b.reportNativeQualitySave(saveNativeQuality(b.playbackPath, token))
+}
+
+func saveNativeQuality(path, token string) error {
+	return updatePlayback(path, func(prefs *playbackPreferences) {
+		prefs.NativeQuality = json.RawMessage(token)
+	})
 }
 
 // Auto exposes all permitted combinations to the HLS player. Manual modes

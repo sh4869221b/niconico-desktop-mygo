@@ -105,6 +105,7 @@ type browser struct {
 	nativeAudioNotice            string
 	nativeQuality                streamQuality
 	nativeQualityNotice          string
+	nativeQualitySaves           *nativeQualitySaver
 
 	searchFocus, libraryFocus, contentFocus ui.Handle
 	libraryRegion, contentRegion            ui.Handle
@@ -179,8 +180,9 @@ func (b *browser) start(initial string) {
 	if b.storeWarning == "" {
 		b.startLibrarySaves(mygo.RunOnMain)
 	}
+	b.startNativeQualitySaves(mygo.RunOnMain)
 	b.win.OnClose(func(event *mygo.CloseEvent) {
-		if !b.requestLibraryClose() {
+		if !b.requestNativeQualityClose() || !b.requestLibraryClose() {
 			event.PreventDefault()
 		}
 	})
@@ -189,7 +191,7 @@ func (b *browser) start(initial string) {
 			b.librarySessionEnding = true
 			return
 		}
-		if !b.requestLibraryClose() {
+		if !b.requestNativeQualityClose() || !b.requestLibraryClose() {
 			event.PreventDefault()
 		}
 	})
