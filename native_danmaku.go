@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/egoist/mygo/mfstage"
 	"slices"
 	"strconv"
 	"strings"
@@ -136,6 +137,10 @@ func (l *commentLanes) reset(height float32) {
 }
 
 func (l *commentLanes) place(c commentBox, pos commentPosition, width, height float32) float32 {
+	if mfstage.Enabled {
+		span := mfstage.Begin(mfstage.LanePlace)
+		defer span.End(0)
+	}
 	rows := l.rows[pos]
 	slots := min(len(rows), max(1, int((c.height+2+l.rowHeight-0.001)/l.rowHeight)))
 	conflicts := func(previous commentBox) bool {
@@ -300,6 +305,7 @@ func (d *danmakuOverlay) measure(c danmakuCue) commentMeasure {
 	if m, ok := d.measures[key]; ok {
 		return m
 	}
+	span := mfstage.Begin(mfstage.TextMeasure)
 	size := max(6, c.style.size*d.height/360)
 	font := ui.Font{Family: "Arial", Size: size, Weight: 700, Lang: "ja", LineHeight: 1.15}
 	width, height := ui.ShapeText(c.body, font, 0).Size()
@@ -321,6 +327,7 @@ func (d *danmakuOverlay) measure(c danmakuCue) commentMeasure {
 		d.measures = make(map[commentMeasureKey]commentMeasure)
 	}
 	d.measures[key] = m
+	span.End(0)
 	return m
 }
 

@@ -5,6 +5,7 @@ package d3d11
 import (
 	"errors"
 	"fmt"
+	"github.com/egoist/mygo/mfstage"
 	"time"
 	"unsafe"
 )
@@ -318,7 +319,13 @@ var errAside = errors.New("d3d11: the buffers resize on another thread")
 // as DXGI has it wait, on another goroutine (goAside).
 func (r *Renderer) presentAside() {
 	sc, flags, params := r.swapChain, r.presentFlags(0)&^presentDoNotWait, r.presentParams()
-	r.goAside("Present", func() uintptr { return presentCall(sc, 0, flags, params) }, func(hr uintptr) error {
+	capture := r.stageCapture()
+	r.goAside("Present", func() uintptr {
+		span := capture.Begin(mfstage.Present)
+		hr := presentCall(sc, 0, flags, params)
+		span.End(hr)
+		return hr
+	}, func(hr uintptr) error {
 		if failed(hr) {
 			return fmt.Errorf("d3d11: present failed: %#x", uint32(hr))
 		}

@@ -5,6 +5,7 @@ package video
 import (
 	"errors"
 	"fmt"
+	"github.com/egoist/mygo/mfstage"
 	"math"
 	"runtime"
 	"sync"
@@ -244,6 +245,7 @@ func notifyEvent(this, event, param1, param2 uintptr) uintptr {
 
 // mfEngine plays a video with an IMFMediaEngine.
 type mfEngine struct {
+	stage                 mfStageBinding
 	id                    uint64
 	engine, ex            uintptr // IMFMediaEngine, IMFMediaEngineEx
 	notify                uintptr // the IMFMediaEngineNotify, CoTaskMemAlloc'd
@@ -302,6 +304,9 @@ func newEngine(s source) (media.Engine, error) {
 	procCoInitializeEx.Call(0, 2) // COINIT_APARTMENTTHREADED
 
 	e := &mfEngine{id: lastEngine.Add(1), shown: -1}
+	if mfstage.Enabled {
+		e.stage.bind()
+	}
 	ok := false
 	defer func() {
 		if !ok {
@@ -427,6 +432,15 @@ func (e mfPlaybackError) MediaFoundationCodes() (code, extended uint32) {
 // event takes an event of the engine, on a thread of Media Foundation's.
 func (e *mfEngine) event(event uint32, param1 uintptr, param2 uint32) {
 	e.mu.Lock()
+	if mfstage.Enabled {
+		// MF_MEDIA_ENGINE_EVENT_BUFFERINGSTARTED / BUFFERINGENDED.
+		switch event {
+		case 1005:
+			e.stage.recording().Signal(mfstage.MFBuffering, true)
+		case 1006:
+			e.stage.recording().Signal(mfstage.MFBuffering, false)
+		}
+	}
 	switch event {
 	case eventError:
 		e.state = media.Failed
@@ -461,6 +475,9 @@ func (e *mfEngine) event(event uint32, param1 uintptr, param2 uint32) {
 		e.recordMeasure58WakeEvent(event, false)
 		e.mu.Unlock()
 		return
+	}
+	if mfstage.Enabled {
+		e.stage.recording().Signal(mfstage.MFWaiting, e.state == media.Buffering)
 	}
 	wake := e.wake
 	e.recordMeasure58WakeEvent(event, wake != nil)
@@ -499,7 +516,9 @@ func (e *mfEngine) Frame(now time.Time) (media.Picture, bool, bool) {
 	}
 	changed := false
 	var pts int64
+	tickSpan := e.stage.recording().Begin(mfstage.MFTick)
 	tick := call(e.engine, engineOnVideoStreamTick, uintptr(unsafe.Pointer(&pts)))
+	tickSpan.End(tick)
 	fresh := tick == 0 // S_OK: a new picture
 	var step uintptr
 	var stepStamp measure58Stamp
@@ -565,7 +584,10 @@ func (e *mfEngine) Frame(now time.Time) (media.Picture, bool, bool) {
 
 func (e *mfEngine) captureFrame() bool {
 	var w, h uint32
-	call(e.engine, engineGetNativeVideoSize, uintptr(unsafe.Pointer(&w)), uintptr(unsafe.Pointer(&h)))
+	hr := call(e.engine, engineGetNativeVideoSize, uintptr(unsafe.Pointer(&w)), uintptr(unsafe.Pointer(&h)))
+	if mfstage.Enabled {
+		e.stage.recording().Picture(w, h, hr)
+	}
 	if w == 0 || h == 0 {
 		return false
 	}
@@ -637,13 +659,19 @@ func (e *mfEngine) transfer(i, w, h int) bool {
 		}
 	}
 	const acquireTimeout = 100 // ms: the renderer reads the texture meanwhile
-	if hr := call(f.mutex, keyedAcquireSync, 0, acquireTimeout); failed(hr) || hr == 0x102 {
+	acquire := e.stage.recording().Begin(mfstage.MFAcquire)
+	acquired := call(f.mutex, keyedAcquireSync, 0, acquireTimeout)
+	acquire.End(acquired)
+	if failed(acquired) || acquired == 0x102 {
 		return false
 	}
 	rect := [4]int32{0, 0, int32(w), int32(h)}
 	border := uint32(0xff000000) // opaque black, MFARGB
+	transfer := e.stage.recording().Begin(mfstage.MFTransfer)
 	hr := call(e.engine, engineTransferVideoFrame, f.tex, 0, uintptr(unsafe.Pointer(&rect)), uintptr(unsafe.Pointer(&border)))
-	call(f.mutex, keyedReleaseSync, 0)
+	transfer.End(hr)
+	release := e.stage.recording().Begin(mfstage.MFRelease)
+	release.End(call(f.mutex, keyedReleaseSync, 0))
 	return !failed(hr)
 }
 
