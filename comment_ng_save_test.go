@@ -113,6 +113,50 @@ func TestAsyncNGSaveFailureLeavesRowsAndAllowsExplicitRetry(t *testing.T) {
 	}
 }
 
+func TestNGSaveFailureCancelsDeferredCloseWhileOtherEditsDrain(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "comment-ng.json")
+	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	b := &browser{commentNG: commentNG{path: path}}
+	queue := make(chan func(), 1)
+	b.startCommentNGSaves(func(fn func()) { queue <- fn })
+	takeResult := func() func() {
+		t.Helper()
+		select {
+		case fn := <-queue:
+			return fn
+		case <-time.After(5 * time.Second):
+			t.Fatal("no comment NG save result")
+			return nil
+		}
+	}
+	first, second := commentAuthor{ID: "123"}, commentAuthor{ID: "456"}
+	b.submitCommentNGEdit(&b.settingsNG, commentNGEdit{first, true})
+	b.submitCommentNGEdit(&b.settingsNG, commentNGEdit{second, true})
+	if b.requestCommentNGClose() {
+		t.Fatal("accepted edits should postpone closing")
+	}
+	failed := takeResult()
+	// Repair the file after the first worker failed and before its UI
+	// completion dispatches the second worker.
+	if err := os.WriteFile(path, []byte("[]"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	failed()
+	if b.commentNGSaves.closing || b.status == "" || !b.commentNGSaves.running {
+		t.Fatal("failure did not cancel automatic close and leave the remaining edits running")
+	}
+	warning := b.status
+	takeResult()()
+	if b.commentNGSaves.closing || b.status != warning || b.commentNG.blocked[first] || !b.commentNG.blocked[second] {
+		t.Fatal("a later success hid the earlier failure or did not drain its edit")
+	}
+	if !b.requestCommentNGClose() {
+		t.Fatal("a subsequent explicit close should be allowed")
+	}
+}
+
 func startNGSaveTest(t *testing.T, b *browser) func() {
 	t.Helper()
 	queue := make(chan func(), maxPendingCommentNGEdits)
