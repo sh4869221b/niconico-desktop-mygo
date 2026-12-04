@@ -23,6 +23,7 @@ const appName = "Niconico Desktop MyGo"
 var version = "dev"
 
 type browser struct {
+	themeCache                    appThemeCache
 	win                           *mygo.Window
 	web                           *mygo.WebView
 	source, title, status         string
@@ -34,6 +35,9 @@ type browser struct {
 	librarySaves                  *librarySaveSession
 	libraryCloseReady             bool
 	libraryClosePreparing         bool
+	resumingSaveClose             func()
+	checkingSaveClose             bool
+	saveCloseNotice               string
 	librarySessionEnding          bool
 	undoPending                   *libraryRemoval
 	pendingPinAdds                map[string]int
@@ -41,6 +45,7 @@ type browser struct {
 	showLibrary                   bool
 	libraryQuery, libraryKind     string
 	libraryExpanded, focusContent bool
+	pinnedLibrary, watchedLibrary libraryList
 	undoRemoval                   *libraryRemoval
 
 	historySettingsPath, historyPeriod, historyNotice string
@@ -79,6 +84,7 @@ type browser struct {
 	navigation                   []screenRoute
 	nativeVisits                 []*catalogVisit
 	activeSearchTagLookup        *searchTagLookup
+	searchTagCache               searchTagCache
 	dispatchCatalog              func(func())
 	index                        int
 	userNames                    map[string]string
@@ -94,8 +100,8 @@ type browser struct {
 	showPlaybackSettings         bool
 	playbackPath, playbackNotice string
 	commentNG                    commentNG
-	commentNGSaves               *commentNGSaver
 	settingsNG                   nativePlayer
+	commentNGSaves               *commentNGSaver
 	nativeVolume                 float64
 	statusAnnouncements          []string
 	announcedResult              string
@@ -104,6 +110,7 @@ type browser struct {
 	nativeDisplayNotice          string
 	nativeMuted                  bool
 	nativeAudioNotice            string
+	nativeAudioSaves             *nativeAudioSaver
 	nativeQuality                streamQuality
 	nativeQualityNotice          string
 
@@ -180,18 +187,20 @@ func (b *browser) start(initial string) {
 	if b.storeWarning == "" {
 		b.startLibrarySaves(mygo.RunOnMain)
 	}
+	b.startNativeAudioSaves(mygo.RunOnMain)
 	b.startCommentNGSaves(mygo.RunOnMain)
 	b.win.OnClose(func(event *mygo.CloseEvent) {
-		if !b.requestCommentNGClose() || !b.requestLibraryClose() {
+		if !b.requestAppSaveClose(b.win.Close) {
 			event.PreventDefault()
 		}
 	})
 	removeQuitListener := mygo.App.OnBeforeQuit(func(event *mygo.QuitEvent) {
 		if event.SessionEnding {
 			b.librarySessionEnding = true
+			b.nativeAudioSaves.finishSession()
 			return
 		}
-		if !b.requestCommentNGClose() || !b.requestLibraryClose() {
+		if !b.requestAppSaveClose(b.win.Close) {
 			event.PreventDefault()
 		}
 	})
@@ -447,6 +456,7 @@ func persistLibraryEdits(path string, pendingEdits []func(*library) bool, edit f
 
 func (b *browser) changeLibrary(edit func(*library) bool) (changed, saved bool) {
 	defer b.forgetRemovedPlayerPreviousView()
+	defer b.invalidateLibraryLists()
 	if b.storeWarning != "" {
 		return edit(&b.data), false
 	}
@@ -649,11 +659,16 @@ func (b *browser) copyCurrent() {
 }
 
 func (b *browser) draw(c *ui.Context) {
-	c.SetTheme(readableAppTheme(c.Theme()))
+	c.SetTheme(b.themeCache.theme(c.Theme()))
 	b.focusRegionShortcut(c)
 	t := c.Theme()
 	ui.Column(c).Fill().Background(t.Background).Children(func() {
 		b.toolbar(c)
+		if b.saveCloseNotice != "" {
+			ui.Row(c).FillWidth().Padding(8, 12).Children(func() {
+				ui.Text(c, b.saveCloseNotice).Wrap().Role(ui.RoleStatus)
+			})
+		}
 		if !b.closeHelpAcknowledged {
 			b.drawCloseHelp(c)
 		}
@@ -885,57 +900,7 @@ func (b *browser) sidebar(c *ui.Context) {
 		if ui.Select(c, &kind, libraryKinds).Label("保存した項目の種類").FillWidth().Changed() {
 			b.libraryKind = kind
 		}
-		items := b.data.Pins
-		if b.history {
-			items = b.data.History
-		}
-		visible := filterLibrary(items, b.libraryQuery, kind)
-		ui.Text(c, fmt.Sprintf("%d / %d 件", len(visible), len(items))).TextColor(c.Theme().TextMuted)
-		if len(visible) == 0 {
-			notice := "条件に一致する項目はありません。"
-			if len(items) == 0 {
-				notice = "視聴履歴はありません。"
-				if !b.history {
-					notice = "動画や検索結果を開き、上の「☆ 登録」でここに保存できます。"
-				}
-			}
-			ui.Text(c, notice).TextColor(c.Theme().TextMuted).Wrap()
-			return
-		}
-
-		ui.Scroll(c.Key(libraryResultKey{b.history, normalizeLibraryQuery(b.libraryQuery), kind})).Grow(1).MinHeight(0).Children(func() {
-			ui.Column(c).FillWidth().Gap(4).Children(func() {
-				for _, item := range visible {
-					row := c.Key(item.URL)
-					ui.Row(row).Gap(4).AlignItems(ui.Center).Children(func() {
-						displayItem := b.savedSearchEntry(item)
-						label := libraryEntryLabel(displayItem, b.history)
-						button := ui.Button(row, "").Label(label).Tooltip(label).Grow(1).MinWidth(0).Justify(ui.Start).Children(func() {
-							line := ui.Text(row, label).Wrap()
-							if !b.libraryExpanded {
-								line.MaxLines(2)
-							}
-						})
-						if button.Clicked() {
-							b.navigate(b.savedSearchURL(item))
-							if !b.history && !b.official && b.index >= 0 && b.navigation[b.index].kind == screenSearch {
-								b.nativeVisit().searchPin = item.URL
-							}
-						}
-						if ui.Button(row, "×").Label(libraryDeleteLabel(displayItem, b.history)).Clicked() {
-							b.remove(item)
-							return
-						}
-					})
-					if b.libraryExpanded {
-						ui.Text(row, item.openURL()).TextColor(c.Theme().TextMuted).Wrap()
-					}
-					if b.history {
-						b.drawHistoryResume(row, item)
-					}
-				}
-			})
-		})
+		b.drawLibraryList(c, kind)
 	})
 }
 

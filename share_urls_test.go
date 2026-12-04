@@ -1,7 +1,9 @@
 package main
 
 import (
+	"math"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -85,6 +87,80 @@ func TestOrdinaryShareDoesNotOfferAccountPages(t *testing.T) {
 	for _, raw := range []string{login, mylists, mylists + "#/1"} {
 		if got, _ := ordinaryShareURL(raw); got != "" {
 			t.Fatalf("account page exposed as a share URL: %q", got)
+		}
+	}
+}
+
+func TestNativeSharingUsesTheVideoAndPositionAtClick(t *testing.T) {
+	stream, err := testNativePlaybackStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	stream.Pause()
+	p := &playerWindow{target: "https://nico.ms/SM9?from=4", native: &nativePlayer{loadingStream: true, recorded: true}}
+	b := &browser{player: p}
+	v := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 1280, 700)
+	if err := v.Click("動画URLをコピー"); err != nil || v.Clipboard() != home+"watch/sm9" {
+		t.Fatalf("ordinary loading URL = %q, %v", v.Clipboard(), err)
+	}
+	_ = v.Click("この時点のURLをコピー")
+	if v.Clipboard() != home+"watch/sm9" {
+		t.Fatal("unready player copied a timestamp")
+	}
+	p.native.stream, p.native.loadingStream = stream, false
+	stream.Seek(17*time.Second + 900*time.Millisecond)
+	v.Frame()
+	if err := v.Click("この時点のURLをコピー"); err != nil || v.Clipboard() != home+"watch/sm9?from=17" {
+		t.Fatalf("share after seek = %q, %v", v.Clipboard(), err)
+	}
+	p.target = home + "watch/so411?from=3"
+	stream.Seek(24 * time.Second)
+	if err := v.Click("この時点のURLをコピー"); err != nil || v.Clipboard() != home+"watch/so411?from=24" {
+		t.Fatalf("new video share = %q, %v", v.Clipboard(), err)
+	}
+}
+
+func TestShareButtonsReadTheTimestampOnlyForTimedCopy(t *testing.T) {
+	var reads int
+	seconds := 12.5
+	p := &playerWindow{}
+	base := home + "watch/sm9"
+	v := ui.NewTester(func(c *ui.Context) {
+		p.drawShareButtons(c, base, true, func() string {
+			reads++
+			return timedPlayerShareURL(base, seconds)
+		})
+	}, 800, 300)
+	for range 20 {
+		v.Frame()
+	}
+	if err := v.Click("動画URLをコピー"); err != nil || reads != 0 || v.Clipboard() != base {
+		t.Fatalf("ordinary copy read the clock, reads=%d URL=%q error=%v", reads, v.Clipboard(), err)
+	}
+	if err := v.Click("この時点のURLをコピー"); err != nil || reads != 1 || v.Clipboard() != base+"?from=12" {
+		t.Fatalf("timed copy = %q, reads=%d, error=%v", v.Clipboard(), reads, err)
+	}
+	for _, invalid := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), -1, 1 << 33} {
+		seconds = invalid
+		if err := v.Click("この時点のURLをコピー"); err != nil || v.Clipboard() != base+"?from=12" {
+			t.Fatalf("invalid time %f wrote to clipboard, error=%v", invalid, err)
+		}
+	}
+}
+
+func BenchmarkNativeShareTarget(b *testing.B) {
+	stream, err := testNativePlaybackStream()
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer stream.Close()
+	p := &playerWindow{target: home + "watch/sm9?from=10", native: &nativePlayer{stream: stream}}
+	_ = p.nativeShareURL()
+	b.ReportAllocs()
+	for b.Loop() {
+		if p.nativeShareURL() == "" || !p.native.canSharePosition() {
+			b.Fatal("sharing buttons are unavailable")
 		}
 	}
 }

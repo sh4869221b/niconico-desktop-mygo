@@ -333,6 +333,7 @@ func TestNativePlayerCommentMenuRemovesActiveAuthorAndRestores(t *testing.T) {
 		{Body: "IDなし", VposMs: 1000, Commands: []string{"ue"}},
 	}
 	n.allCues = makeDanmakuCues(n.allComments)
+	original := slices.Clone(n.allCues)
 	n.applyCommentNG(nil)
 	b := &browser{commentNG: commentNG{path: filepath.Join(t.TempDir(), "comment-ng.json")}}
 	player := &playerWindow{native: n}
@@ -342,6 +343,9 @@ func TestNativePlayerCommentMenuRemovesActiveAuthorAndRestores(t *testing.T) {
 	}
 	if len(n.danmaku.active) != 4 {
 		t.Fatalf("active comments before NG: %d", len(n.danmaku.active))
+	}
+	if len(n.filteredCues) != 0 || &n.comments[0] != &n.allCues[0] {
+		t.Fatal("the unfiltered overlay duplicated the source cue array")
 	}
 	if err := view.RightClick("IDなし"); err != nil {
 		t.Fatal(err)
@@ -373,6 +377,9 @@ func TestNativePlayerCommentMenuRemovesActiveAuthorAndRestores(t *testing.T) {
 	view.Frame()
 	if len(n.commentRows) != 4 || len(n.danmaku.active) != 4 || b.commentNG.blocked[author] {
 		t.Fatal("NG removal did not restore the list and currently active comments")
+	}
+	if n.filteredCues != nil || &n.comments[0] != &n.allCues[0] || !slices.Equal(n.allCues, original) {
+		t.Fatal("removing NG retained the copy or corrupted original cues")
 	}
 }
 func (danmakuTestVideo) Rewind() error           { return nil }

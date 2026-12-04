@@ -55,13 +55,12 @@ func (b *browser) startNextCommentNGSave() {
 			b.finishCommentNGSave(n, change.edit, latest, err)
 			if err != nil && q.closing {
 				q.closing = false
-				b.reportStatus("NG設定を保存できなかったため、終了を中止しました。")
+				b.cancelAppSaveClose()
+				b.reportSaveCloseError("NG設定を保存できなかったため、終了を中止しました。")
 			}
 			if q.closing && len(q.pending) == 0 {
 				q.closing = false
-				if b.win != nil {
-					b.win.Close()
-				}
+				b.continueAppSaveClose()
 				return
 			}
 			b.startNextCommentNGSave()

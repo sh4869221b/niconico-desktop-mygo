@@ -144,16 +144,54 @@ func TestNGSaveFailureCancelsDeferredCloseWhileOtherEditsDrain(t *testing.T) {
 		t.Fatal(err)
 	}
 	failed()
-	if b.commentNGSaves.closing || b.status == "" || !b.commentNGSaves.running {
+	if b.commentNGSaves.closing || b.saveCloseNotice == "" || !b.commentNGSaves.running {
 		t.Fatal("failure did not cancel automatic close and leave the remaining edits running")
 	}
-	warning := b.status
+	warning := b.saveCloseNotice
 	takeResult()()
-	if b.commentNGSaves.closing || b.status != warning || b.commentNG.blocked[first] || !b.commentNG.blocked[second] {
+	if b.commentNGSaves.closing || b.saveCloseNotice != warning || b.commentNG.blocked[first] || !b.commentNG.blocked[second] {
 		t.Fatal("a later success hid the earlier failure or did not drain its edit")
 	}
 	if !b.requestCommentNGClose() {
 		t.Fatal("a subsequent explicit close should be allowed")
+	}
+}
+
+func TestAppSaveCloseKeepsWindowOpenAfterNGFailure(t *testing.T) {
+	b, receiveLibrary := newLibrarySaveTestBrowser(t, library{})
+	root := filepath.Dir(b.libraryPath)
+	b.playbackPath = filepath.Join(root, "playback.json")
+	b.commentNG.path = filepath.Join(root, "comment-ng.json")
+	if err := os.WriteFile(b.commentNG.path, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	audio, ng := make(chan func(), 4), make(chan func(), 4)
+	b.startNativeAudioSaves(func(fn func()) { audio <- fn })
+	b.startCommentNGSaves(func(fn func()) { ng <- fn })
+	b.nativeVolume = 41
+	b.saveNativeAudio()
+	b.pinCurrent()
+	b.submitCommentNGEdit(&b.settingsNG, commentNGEdit{commentAuthor{ID: "123"}, true})
+	closes := 0
+	if b.requestAppSaveClose(func() { closes++ }) || b.librarySaves.pending != 1 || b.nativeAudioSaves.inFlight == nil || !b.commentNGSaves.closing {
+		t.Fatal("ordinary close did not initiate all three drains")
+	}
+	wait := func(q <-chan func()) {
+		t.Helper()
+		select {
+		case fn := <-q:
+			fn()
+		case <-time.After(5 * time.Second):
+			t.Fatal("a save completion did not arrive")
+		}
+	}
+	wait(ng)
+	receiveLibrary()
+	wait(audio)
+	b.continueAppSaveClose()
+	view := ui.NewTester(b.draw, 1000, 700)
+	if closes != 0 || b.resumingSaveClose != nil || !view.HasText("NG設定を保存できなかったため、終了を中止しました。") {
+		t.Fatalf("successful operations resumed a close or hid the NG failure: closes=%d status=%q", closes, b.status)
 	}
 }
 

@@ -45,11 +45,22 @@ func (n *nativePlayer) applyCommentNG(blocked map[commentAuthor]bool) {
 			n.commentRows = append(n.commentRows, i)
 		}
 	}
-	n.comments = n.comments[:0]
-	for _, cue := range n.allCues {
-		if !blocked[cue.author] {
-			n.comments = append(n.comments, cue)
+	// The overlay reads the source cues directly when nothing is blocked.
+	// Only the separate buffer can be overwritten by a later NG edit.
+	if len(blocked) == 0 {
+		n.filteredCues = nil
+		n.comments = n.allCues
+	} else {
+		filtered := n.filteredCues[:0]
+		for _, cue := range n.allCues {
+			if !blocked[cue.author] {
+				filtered = append(filtered, cue)
+			}
 		}
+		if len(filtered) < len(n.filteredCues) {
+			clear(n.filteredCues[len(filtered):])
+		}
+		n.filteredCues, n.comments = filtered, filtered
 	}
 	n.danmaku.prewarm.reset()
 	n.danmaku.cuesChanged = true
