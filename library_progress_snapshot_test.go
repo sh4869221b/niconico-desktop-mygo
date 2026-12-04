@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/settingsfile"
 )
 
@@ -33,6 +34,16 @@ func TestPausedProgressReusesOnlyTheExactFileAndVisit(t *testing.T) {
 	if requests != 5 || changes != 1 || reused != 3 || b.data.History[0].PositionSeconds != 41 {
 		t.Fatalf("requests=%d changes=%d reused=%d", requests, changes, reused)
 	}
+	b.navigation = []screenRoute{routeFor(home)}
+	b.history, b.showLibrary, b.closeHelpAcknowledged = true, true, true
+	view := ui.NewTester(b.draw, 850, 740)
+	if !b.watchedLibrary.cached || !view.HasText(libraryEntryLabel(b.data.History[0], true)) {
+		t.Fatal("the sidebar did not expose the stored history")
+	}
+	result, _ := samplePausedProgress(t, b, p, visit.Add(75*time.Second), false)
+	if result.err != nil || !result.unchangedSnapshot || !b.watchedLibrary.cached {
+		t.Fatal("an identical save invalidated the rendered sidebar list")
+	}
 	before, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
@@ -50,12 +61,16 @@ func TestPausedProgressReusesOnlyTheExactFileAndVisit(t *testing.T) {
 	if err != nil || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
 		t.Fatalf("second writer changed the test's file size or mtime: %v", err)
 	}
-	result, _ := samplePausedProgress(t, b, p, visit.Add(75*time.Second), false)
-	if result.err != nil || result.unchangedSnapshot || result.changed || b.data.History[0].Title != "Bravo" {
+	result, _ = samplePausedProgress(t, b, p, visit.Add(90*time.Second), false)
+	if result.err != nil || result.unchangedSnapshot || result.changed || b.data.History[0].Title != "Bravo" || b.watchedLibrary.cached {
 		t.Fatal("a same-size, same-mtime edit was not published")
 	}
+	view.Frame()
+	if !view.HasText(libraryEntryLabel(b.data.History[0], true)) {
+		t.Fatal("the sidebar did not render the external edit")
+	}
 	p.playedPosition.seconds = 42
-	if result, _ := samplePausedProgress(t, b, p, visit.Add(76*time.Second), true); result.err != nil || !result.changed || b.data.History[0].PositionSeconds != 42 {
+	if result, _ := samplePausedProgress(t, b, p, visit.Add(91*time.Second), true); result.err != nil || !result.changed || b.data.History[0].PositionSeconds != 42 {
 		t.Fatal("the final position was not saved")
 	}
 	// A later visit to the same video is a distinct history row.
@@ -65,7 +80,7 @@ func TestPausedProgressReusesOnlyTheExactFileAndVisit(t *testing.T) {
 	if err := saveLibrary(path, current); err != nil {
 		t.Fatal(err)
 	}
-	if result, _ := samplePausedProgress(t, b, p, visit.Add(91*time.Second), false); result.err != nil || result.unchangedSnapshot || result.changed || b.data.History[0].PositionSeconds != 5 {
+	if result, _ := samplePausedProgress(t, b, p, visit.Add(106*time.Second), false); result.err != nil || result.unchangedSnapshot || result.changed || b.data.History[0].PositionSeconds != 5 {
 		t.Fatal("a sample for an earlier visit changed the later one")
 	}
 }
