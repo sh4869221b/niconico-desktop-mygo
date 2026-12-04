@@ -565,7 +565,7 @@ func (e *mfEngine) Frame(now time.Time) (media.Picture, bool, bool) {
 
 func (e *mfEngine) captureFrame() bool {
 	var w, h uint32
-	call(e.engine, engineGetNativeVideoSize, uintptr(unsafe.Pointer(&w)), uintptr(unsafe.Pointer(&h)))
+	sizeHR := call(e.engine, engineGetNativeVideoSize, uintptr(unsafe.Pointer(&w)), uintptr(unsafe.Pointer(&h)))
 	if w == 0 || h == 0 {
 		return false
 	}
@@ -573,6 +573,7 @@ func (e *mfEngine) captureFrame() bool {
 	if !e.transfer(i, int(w), int(h)) {
 		return false
 	}
+	e.recordAuthNativeSize(sizeHR, w, h)
 	e.shown, e.w, e.h = i, int(w), int(h)
 	e.mu.Lock()
 	if e.state == media.Loading {

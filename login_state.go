@@ -60,6 +60,10 @@ func (c catalog) checkLogin(ctx context.Context) loginState {
 }
 
 func (b *browser) checkLogin() {
+	b.checkLoginWith(nil, 0)
+}
+
+func (b *browser) checkLoginWith(probe func(context.Context, catalog) (loginState, bool), source int) {
 	if b.closed || b.session == nil {
 		return
 	}
@@ -77,18 +81,30 @@ func (b *browser) checkLogin() {
 	epoch := b.epoch
 	b.loginBusy = true
 	b.win.Invalidate()
+	finishTiming := authCheckTiming(source)
 	go func() {
 		defer cancel()
-		state := b.catalog.checkLogin(ctx)
+		var state loginState
+		valid := true
+		if probe == nil {
+			state = b.catalog.checkLogin(ctx)
+		} else {
+			state, valid = probe(ctx, b.catalog)
+		}
+		finishTiming()
 		mygo.RunOnMain(func() {
 			if b.closed || b.loginCheck != check {
 				return
 			}
 			b.loginCancel = nil
 			b.loginBusy = false
-			b.loginState = state
+			if valid {
+				b.loginState = state
+			} else {
+				b.loginSTAUnavailable = true
+			}
 			b.scheduleDeferredLogin()
-			if retryList && !b.official && b.epoch == epoch {
+			if valid && retryList && !b.official && b.epoch == epoch {
 				b.refreshNative()
 			}
 			b.win.Invalidate()
@@ -109,7 +125,9 @@ func (b *browser) watchLogin() {
 				return
 			case <-ticker.C:
 				mygo.RunOnMain(func() {
-					b.periodicLoginTick(b.checkLogin, b.scheduleDeferredLogin)
+					if !b.tryDiagnosticAuthTick() {
+						b.periodicLoginTick(func() { b.checkLoginWith(nil, 1) }, b.scheduleDeferredLogin)
+					}
 				})
 			}
 		}

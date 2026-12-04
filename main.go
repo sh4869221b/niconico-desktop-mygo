@@ -103,6 +103,7 @@ type browser struct {
 	nativeQualityNotice          string
 
 	loginDeferred, loginDrainQueued, loginDrainInvalid bool
+	loginSTAUnavailable                                bool
 	nativeOpenQueued                                   bool
 	nativeQualityQueued, nativeQualityGeneration       uint64
 
@@ -835,7 +836,7 @@ func (b *browser) toolbar(c *ui.Context) {
 			}
 			ui.Text(c, b.loginState.label()).Role(ui.RoleStatus).TextColor(t.TextMuted)
 			if ui.Button(c, "再確認").Label("ログイン状態を再確認").Disabled(b.loginBusy).Clicked() {
-				b.checkLogin()
+				b.checkLoginWith(nil, 3)
 			}
 		})
 	})

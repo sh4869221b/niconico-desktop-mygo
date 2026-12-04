@@ -284,6 +284,7 @@ type canvasTexture struct {
 
 // Renderer draws scenes into a window.
 type Renderer struct {
+	authTiming authPresentTiming
 	// A startup video is silent until the renderer presents this image.
 	startImage                       uint64
 	startImageDrawn, startImageShown bool
@@ -1930,6 +1931,9 @@ func (r *Renderer) show(sync uintptr) error {
 		// as without it, from now on.
 		r.noWaitRefused = true
 		hr = presentCall(r.swapChain, sync, flags&^presentDoNotWait, params)
+	}
+	if hr == 0 {
+		r.authTiming.record(r.hwnd)
 	}
 	if uint32(hr) == dxgiErrorWasStillDrawing {
 		return errStillDrawing

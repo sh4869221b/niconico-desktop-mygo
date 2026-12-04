@@ -426,7 +426,7 @@ func (b *browser) drawNative(c *ui.Context) {
 			}
 			if (r.kind == screenOwnLists || r.kind == screenOwnList) && !errors.Is(b.resultErr, errSignIn) {
 				if ui.Button(scope, "ログイン状態を再確認して再取得").Disabled(b.loginBusy).Clicked() {
-					b.checkLogin()
+					b.checkLoginWith(nil, 3)
 				}
 			}
 			ui.Text(scope, b.resultErr.Error()).Wrap()

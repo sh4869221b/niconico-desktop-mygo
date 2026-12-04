@@ -6,9 +6,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
-	"runtime"
-	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -16,140 +13,6 @@ import (
 
 const staProbeDomain = "auth-sta.example.invalid"
 const staProbeCookie = "mygo_sta_probe"
-
-// Each owner creates and closes its own environment, HWND and controller.
-func runAuthProbeSTA(dir string, jobs <-chan func(uintptr), ready chan<- error) {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	hr, _, _ := procCoInitializeEx.Call(0, coinitApartmentThreaded)
-	if failed(hr) {
-		ready <- hresultError("initializing probe STA", hr)
-		return
-	}
-	defer procCoUninitialize.Call()
-	hwnd := createWindow(0, "STATIC", "", wsOverlapped, 0, 0, 32, 32, 0)
-	if hwnd == 0 {
-		ready <- errors.New("creating probe HWND")
-		return
-	}
-	defer procDestroyWindow.Call(hwnd)
-
-	var env, controller, view uintptr
-	var completed bool
-	var result error
-	err := createEnvironment(dir, "", browserArguments(false, false), func(p uintptr, _ bool, err error) {
-		env, result, completed = p, err, true
-	})
-	if err == nil {
-		err = pumpAuthProbeUntil(func() bool { return completed })
-	}
-	if env != 0 {
-		defer release(env)
-	}
-	if err == nil {
-		err = result
-	}
-	if err != nil {
-		ready <- err
-		return
-	}
-	// Validate the effective directory before creating a controller. A policy
-	// can redirect the environment even when no environment override is set.
-	env10 := queryInterface(env, &iidICoreWebView2Environment10)
-	if env10 == 0 {
-		ready <- errNoProfiles
-		return
-	}
-	const env7GetUserDataFolder = 15
-	effective, err := cookieString(env10, env7GetUserDataFolder)
-	release(env10)
-	if err != nil || !strings.EqualFold(filepath.Clean(effective), filepath.Clean(dir)) {
-		ready <- errors.New("WebView2 probe directory could not be verified")
-		return
-	}
-	// Only the environment field is used by createController.
-	owner := Backend{env: env}
-	completed = false
-	hr = withHandler(func(hr, p uintptr) {
-		if failed(hr) || p == 0 {
-			result = hresultError("creating probe controller", hr)
-		} else {
-			addRef(p)
-			controller = p
-		}
-		completed = true
-	}, func(h uintptr) uintptr {
-		return owner.createController(&dataStore{profile: "MyGoSTAProbe"}, hwnd, false, h)
-	})
-	if failed(hr) {
-		ready <- hresultError("starting probe controller", hr)
-		return
-	}
-	err = pumpAuthProbeUntil(func() bool { return completed })
-	if controller != 0 {
-		defer release(controller)
-		defer comCall(controller, ctlClose)
-	}
-	if err == nil {
-		err = result
-	}
-	if err != nil {
-		ready <- err
-		return
-	}
-	hr = comCall(controller, ctlGetCoreWebView2, uintptr(unsafe.Pointer(&view)))
-	if failed(hr) || view == 0 {
-		ready <- hresultError("opening probe view", hr)
-		return
-	}
-	defer release(view)
-	manager, err := cookieManagerOf(view)
-	if err != nil {
-		ready <- err
-		return
-	}
-	defer release(manager)
-	ready <- nil
-	ticker := time.NewTicker(5 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case job, open := <-jobs:
-			if !open {
-				return
-			}
-			job(manager)
-		case <-ticker.C:
-			pumpAuthProbeMessages()
-		}
-	}
-}
-
-func pumpAuthProbeMessages() {
-	var m msg
-	for range 64 {
-		r, _, _ := procPeekMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0, pmRemove)
-		if r == 0 {
-			return
-		}
-		procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
-		procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
-	}
-}
-
-func pumpAuthProbeUntil(ready func() bool) error {
-	deadline := time.Now().Add(8 * time.Second)
-	for !ready() && time.Now().Before(deadline) {
-		pumpAuthProbeMessages()
-		if !ready() {
-			time.Sleep(5 * time.Millisecond)
-		}
-	}
-	if !ready() {
-		return errors.New("WebView2 probe completion timed out")
-	}
-	return nil
-}
 
 func setAuthProbeCookie(manager uintptr, present bool) error {
 	if !present {
@@ -221,7 +84,7 @@ func TestAuthSTASyntheticSharedProfile(t *testing.T) {
 		jobs := make(chan func(uintptr))
 		ready := make(chan error, 1)
 		done := make(chan struct{})
-		go func() { defer close(done); runAuthProbeSTA(dir, jobs, ready) }()
+		go func() { defer close(done); runAuthSTA(context.Background(), dir, "MyGoSTAProbe", jobs, ready) }()
 		t.Cleanup(func() {
 			close(jobs)
 			select {
@@ -257,6 +120,31 @@ func TestAuthSTASyntheticSharedProfile(t *testing.T) {
 		}
 	}
 	official, auth := start(), start()
+	// Exercise the application transaction helper while both existing
+	// controllers keep the named profile open.
+	run(official, func(manager uintptr) error { return setAuthProbeCookie(manager, true) })
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		values, err := readAuthSTA(ctx, dir, "MyGoSTAProbe", "https://"+staProbeDomain+"/", staProbeCookie)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(values) == 1 && values[0].Name == staProbeCookie {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("app transaction did not see synthetic marker")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	canceled, stop := context.WithCancel(context.Background())
+	stop()
+	if _, err := readAuthSTA(canceled, dir, "MyGoSTAProbe", "https://"+staProbeDomain+"/", staProbeCookie); !errors.Is(err, context.Canceled) {
+		t.Fatal("app transaction accepted an already canceled request")
+	}
+
 	for _, want := range []bool{false, true, false} {
 		run(official, func(manager uintptr) error { return setAuthProbeCookie(manager, want) })
 		run(auth, func(manager uintptr) error {
