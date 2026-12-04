@@ -65,8 +65,13 @@ type screenRoute struct {
 }
 
 func routeFor(raw string) screenRoute {
-	r := screenRoute{target: raw}
 	input := nicourl.ParseNavigation(raw)
+	link, kind := canonicalNavigation(input)
+	return routeForNavigation(raw, input, link, kind)
+}
+
+func routeForNavigation(raw string, input *url.URL, link, kind string) screenRoute {
+	r := screenRoute{target: raw}
 	if input == nil {
 		return r
 	}
@@ -74,7 +79,6 @@ func routeFor(raw string) screenRoute {
 		r.kind, r.link = screenHome, home
 		return r
 	}
-	link, kind := canonical(raw)
 	if link == mylists {
 		r.kind, r.link = screenOwnLists, link
 		return r
