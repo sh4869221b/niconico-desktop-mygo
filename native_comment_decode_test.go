@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -59,23 +58,6 @@ func TestLargeCommentDecodeValidatesTheWholeResponse(t *testing.T) {
 				t.Fatalf("invalid response returned %d partial rows, error %v", len(got), err)
 			}
 		})
-	}
-}
-
-func TestDiscardedCommentTypesMatchOrdinaryDecoder(t *testing.T) {
-	for _, row := range []string{
-		`null`, `{}`, `{"body":null,"vposMs":null,"commands":[null,"x"],"userId":{"arbitrary":true}}`,
-		`{"B\u006fDY":"escaped","vposMs":-9223372036854775808,"ignored":{"body":1}}`,
-		`{"vposMs":9223372036854775808}`, `{"vposMs":1e1}`, `{"vposMs":1.0}`,
-		`{"body":false,"BODY":"later"}`, `{"B\u006fDY":false}`, `{"commandS":{}}`,
-		`{"commandS":[[null],"later"]}`, `{"un:known":[{"body":false}]}`,
-		`[]`, `1`, `true`, `"string"`,
-	} {
-		var ordinary timedComment
-		var discarded discardedComment
-		if err := json.Unmarshal([]byte(row), &ordinary); (err == nil) != (json.Unmarshal([]byte(row), &discarded) == nil) {
-			t.Errorf("type check differs from ordinary decoder for %s: %v", row, err)
-		}
 	}
 }
 

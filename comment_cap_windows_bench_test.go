@@ -3,13 +3,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"runtime"
 	"runtime/metrics"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -18,6 +22,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/commenttext"
 )
 
 type auditCommentCase struct {
@@ -314,10 +319,77 @@ func measureAuditCommentDisplay(t *testing.T, fixture auditCommentCase) {
 			io.WriteString(sum, cue.body)
 			fmt.Fprintln(sum, cue.start, cue.end, cue.style, cue.author)
 		}
-		t.Logf("audit-parity rows=%d state=%x pixels=%x", len(n.allComments), sum.Sum(nil), sha256.Sum256(tester.Image().Pix))
+		auditPairedRaster(t, body, n.allComments, n.commentNotice)
+		t.Logf("audit-parity rows=%d state=%x pixel-match=true", len(n.allComments), sum.Sum(nil))
 	}
 	sort.Slice(gaps, func(i, j int) bool { return gaps[i] < gaps[j] })
 	t.Logf("audit-display rows=%d bytes=%d retained=%d requests=%d response-cues-us=%d result-ui-us=%d first-scene-us=%d scene-ci-p95-us=%d scene-ci-max-us=%d frames=%d",
 		fixture.rows, len(body), len(n.commentRows), calls(), ready.Microseconds(), install.Microseconds(), firstVisible.Microseconds(), gaps[(95*len(gaps)+99)/100-1].Microseconds(),
 		gaps[len(gaps)-1].Microseconds(), len(gaps))
+}
+
+// Compare the two outputs in one renderer and font environment, with a blank
+// frame between them, after latency and memory sampling has stopped. Distinct
+// Windows processes can choose different raster pixels for the same scene.
+func auditPairedRaster(t *testing.T, body string, got []timedComment, notice string) {
+	t.Helper()
+	var ref struct {
+		Data struct {
+			Threads []struct{ Comments []timedComment }
+		}
+	}
+	if err := json.Unmarshal([]byte(body), &ref); err != nil {
+		t.Fatal(err)
+	}
+	var want []timedComment
+	for _, thread := range ref.Data.Threads {
+		for _, row := range thread.Comments {
+			if row.VposMs < 0 || row.VposMs > 86_400_000 || len(want) >= 15000 {
+				continue
+			}
+			row.Body = commenttext.List(row.Body)
+			if row.Body == "" {
+				continue
+			}
+			row.author = authorForComment("sm9", row.UserID, row.Commands)
+			row.UserID = nil
+			want = append(want, row)
+		}
+	}
+	slices.SortStableFunc(want, func(a, b timedComment) int { return int(a.VposMs - b.VposMs) })
+	if !reflect.DeepEqual(want, got) {
+		t.Fatal("decoded rows differ from bulk reference")
+	}
+	var b browser
+	view := ui.NewTesterWith(func(c *ui.Context) {
+		if b.player != nil {
+			b.drawPlayer(b.player, c)
+		}
+	}, 960, 560, ui.TesterOptions{Now: time.Unix(946684800, 0)})
+	pixels := func(rows []timedComment) []byte {
+		stream, e := testNativePlaybackStream()
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer stream.Close()
+		stream.Pause()
+		stream.Seek(100 * time.Millisecond)
+		route := routeFor(home + "watch/sm9")
+		n := newNativeAttempt(route, 0, false, func() {})
+		n.recorded, n.loadingStream, n.displayPending = true, false, false
+		n.stream = stream
+		n.stagedComments = &nativeCommentData{rows: rows, cues: makeDanmakuCues(rows), notice: notice}
+		b.player = &playerWindow{native: n, target: route.target}
+		view.Frame()
+		if !view.HasText("synthetic-") || len(n.danmaku.active) == 0 || len(n.commentRows) != 15000 {
+			t.Fatal("comparison surfaces were not populated")
+		}
+		pix := bytes.Clone(view.Image().Pix)
+		b.player = nil
+		view.Frame()
+		return pix
+	}
+	if !bytes.Equal(pixels(want), pixels(got)) {
+		t.Fatal("bulk and tested rows paint different pixels in the same renderer")
+	}
 }

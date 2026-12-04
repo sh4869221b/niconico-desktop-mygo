@@ -78,7 +78,7 @@ jobs:
                 if ($LASTEXITCODE) { $invalid++ }
                 $output | Write-Output
                 if ($case.StartsWith('mixed-')) {
-                  $match = [regex]::Match(($output -join [Environment]::NewLine), 'audit-parity rows=15000 state=([a-f0-9]{64}) pixels=([a-f0-9]{64})')
+                  $match = [regex]::Match(($output -join [Environment]::NewLine), 'audit-parity rows=15000 state=([a-f0-9]{64}) pixel-match=true')
                   if (!$match.Success) { $invalid++ }
                   elseif ($expected -eq '') { $expected = $match.Value }
                   elseif ($expected -ne $match.Value) { $invalid++; Write-Output "Output mismatch in $case round $round" }
