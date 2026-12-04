@@ -43,6 +43,23 @@ func (b *browser) fetchNativeTags(p *playerWindow, n *nativePlayer) {
 	}()
 }
 
+// An attempt fetches comments once on demand. Further requests still come
+// from the explicit retry control in the comment list.
+func (b *browser) fetchVisibleNativeComments(p *playerWindow, n *nativePlayer) {
+	if n.commentGeneration != 0 {
+		return
+	}
+	show := n.showComments || !n.hideCommentPanel
+	if n.displayPending {
+		// The first draw resolves the system motion preference. Start early
+		// only when the saved settings guarantee a visible surface.
+		show = !b.nativeDisplay.HideComments || b.nativeDisplay.Danmaku == "show"
+	}
+	if show {
+		b.fetchNativeComments(p, n)
+	}
+}
+
 func (b *browser) fetchNativeComments(p *playerWindow, n *nativePlayer) {
 	if n.commentsLoading || !b.acceptsNativeMetadata(p, n, false, n.commentGeneration) {
 		return
@@ -63,13 +80,15 @@ func (b *browser) fetchNativeComments(p *playerWindow, n *nativePlayer) {
 		} else if len(rows) == 15000 {
 			details.notice = "取得したコメントのうち15,000件まで表示しています。"
 		}
-		mygo.RunOnMain(func() {
+		b.onCatalogMain(func() {
 			if !b.acceptsNativeMetadata(p, n, false, generation) {
 				return
 			}
 			n.commentsLoading, n.commentsFailed = false, err != nil
 			n.stagedComments = details
-			p.win.Invalidate()
+			if p.win != nil {
+				p.win.Invalidate()
+			}
 		})
 	}()
 }

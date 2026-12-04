@@ -171,7 +171,7 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 				n.description = description
 				p.win.Invalidate()
 				b.fetchNativeTags(p, n)
-				b.fetchNativeComments(p, n)
+				b.fetchVisibleNativeComments(p, n)
 			}
 		})
 	}()
@@ -279,6 +279,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 	if n.displayPending {
 		b.applyNativeDisplay(n, c.Preferences().ReduceMotion)
 		n.displayPending = false
+		b.fetchVisibleNativeComments(p, n)
 	}
 	t := c.Theme()
 	w, h := c.Size()
@@ -311,11 +312,15 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 					b.nativeDisplay.Danmaku = "hide"
 					if n.showComments {
 						b.nativeDisplay.Danmaku = "show"
+						b.fetchVisibleNativeComments(p, n)
 					}
 					b.saveNativeDisplay()
 				}
 				if n.stream != nil && ui.Button(c, "コメント一覧").Checked(!n.hideCommentPanel).Clicked() {
 					n.hideCommentPanel = !n.hideCommentPanel
+					if !n.hideCommentPanel {
+						b.fetchVisibleNativeComments(p, n)
+					}
 					b.nativeDisplay.HideComments = n.hideCommentPanel
 					b.saveNativeDisplay()
 					n.follow.positioned = false
