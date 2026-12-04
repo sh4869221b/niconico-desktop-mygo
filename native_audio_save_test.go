@@ -146,7 +146,7 @@ func TestNativeAudioCloseStaysOpenAfterPersistentWriteFailure(t *testing.T) {
 			t.Fatal("normal close did not retry the previous failure")
 		}
 		pump()
-		if writes != 2 || closes != 0 || b.nativeAudioNotice == "" || b.status == "" || b.resumingSaveClose != nil {
+		if writes != 2 || closes != 0 || b.nativeAudioNotice == "" || b.saveCloseNotice == "" || b.resumingSaveClose != nil {
 			t.Fatalf("persistent error resulted in %d writes and %d closes", writes, closes)
 		}
 	})

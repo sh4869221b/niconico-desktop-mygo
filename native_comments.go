@@ -67,6 +67,15 @@ func (n *nativePlayer) applyCommentNG(blocked map[commentAuthor]bool) {
 	n.follow.positioned = false
 }
 
+func (b *browser) submitCommentNGEdit(n *nativePlayer, edit commentNGEdit) {
+	n.pendingNG = edit
+	if b.commentNGSaves != nil {
+		// Preserve the order of actions across windows without waiting for
+		// the originating window to draw again.
+		b.applyPendingCommentNG(n)
+	}
+}
+
 func (b *browser) applyPendingCommentNG(n *nativePlayer) {
 	edit := n.pendingNG
 	if edit.author.ID == "" {
@@ -77,23 +86,46 @@ func (b *browser) applyPendingCommentNG(n *nativePlayer) {
 	if b.player != nil {
 		title = b.player.title
 	}
-	if err := b.commentNG.changeWithDetails(edit.author, edit.block, title, time.Now()); err != nil {
-		n.ngNotice = "NG設定を保存できませんでした。"
+	change := queuedCommentNGEdit{edit: edit, origin: n, title: title, at: time.Now()}
+	if q := b.commentNGSaves; q != nil {
+		if len(q.pending) >= maxPendingCommentNGEdits {
+			n.ngNotice = "NG設定の保存を待っています。完了してから再試行してください。"
+			return
+		}
+		n.ngNotice = "NG設定を保存しています…"
+		q.pending = append(q.pending, change)
+		b.startNextCommentNGSave()
 		return
 	}
-	selected := 0
-	if n.selectedComment >= 0 && n.selectedComment < len(n.commentRows) {
-		selected = n.commentRows[n.selectedComment]
-	}
-	n.applyCommentNG(b.commentNG.blocked)
-	if b.player != nil && b.player.native != nil && b.player.native != n {
-		b.player.native.applyCommentNG(b.commentNG.blocked)
-		if b.player.win != nil {
-			b.player.win.Invalidate()
+	latest, err := change.save(b.commentNG.path)
+	b.finishCommentNGSave(n, edit, latest, err)
+}
+
+func (b *browser) finishCommentNGSave(n *nativePlayer, edit commentNGEdit, latest commentNG, err error) {
+	if err != nil {
+		const message = "NG設定を保存できませんでした。"
+		if n == nil {
+			b.reportStatus(message)
+		} else {
+			n.ngNotice = message
 		}
+		b.invalidateCommentNGViews()
+		return
 	}
-	if n != &b.settingsNG && b.win != nil {
-		b.win.Invalidate()
+	b.commentNG = latest
+	selected := 0
+	if n != nil {
+		if n.selectedComment >= 0 && n.selectedComment < len(n.commentRows) {
+			selected = n.commentRows[n.selectedComment]
+		}
+		n.applyCommentNG(latest.blocked)
+	}
+	if b.player != nil && b.player.native != nil && b.player.native != n {
+		b.player.native.applyCommentNG(latest.blocked)
+	}
+	b.invalidateCommentNGViews()
+	if n == nil {
+		return
 	}
 	if edit.block {
 		next := min(sort.SearchInts(n.commentRows, selected), len(n.commentRows)-1)
@@ -105,6 +137,15 @@ func (b *browser) applyPendingCommentNG(n *nativePlayer) {
 		n.ngNotice = "NGに登録しました。" + commentNGScope(edit.author)
 	} else {
 		n.ngNotice = "NGを解除しました。"
+	}
+}
+
+func (b *browser) invalidateCommentNGViews() {
+	if b.win != nil {
+		b.win.Invalidate()
+	}
+	if b.player != nil && b.player.win != nil {
+		b.player.win.Invalidate()
 	}
 }
 
@@ -204,7 +245,7 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 			}
 			if m.Item("このユーザーを NG").Disabled(row.author.ID == "" || b.commentNG.path == "").Chosen() {
 				n.commentList.Choose(i)
-				n.pendingNG = commentNGEdit{row.author, true}
+				b.submitCommentNGEdit(n, commentNGEdit{row.author, true})
 				c.Invalidate()
 			}
 		}).Children(func() {
@@ -276,7 +317,7 @@ func (b *browser) drawCommentNG(c *ui.Context, n *nativePlayer) {
 				}
 			})
 			if ui.Button(c, "解除").Label("解除 " + label).Clicked() {
-				n.pendingNG = commentNGEdit{author, false}
+				b.submitCommentNGEdit(n, commentNGEdit{author, false})
 				c.Invalidate()
 			}
 		})

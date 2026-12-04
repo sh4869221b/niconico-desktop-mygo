@@ -37,6 +37,7 @@ type browser struct {
 	libraryClosePreparing         bool
 	resumingSaveClose             func()
 	checkingSaveClose             bool
+	saveCloseNotice               string
 	librarySessionEnding          bool
 	undoPending                   *libraryRemoval
 	pendingPinAdds                map[string]int
@@ -100,6 +101,7 @@ type browser struct {
 	playbackPath, playbackNotice string
 	commentNG                    commentNG
 	settingsNG                   nativePlayer
+	commentNGSaves               *commentNGSaver
 	nativeVolume                 float64
 	statusAnnouncements          []string
 	announcedResult              string
@@ -186,6 +188,7 @@ func (b *browser) start(initial string) {
 		b.startLibrarySaves(mygo.RunOnMain)
 	}
 	b.startNativeAudioSaves(mygo.RunOnMain)
+	b.startCommentNGSaves(mygo.RunOnMain)
 	b.win.OnClose(func(event *mygo.CloseEvent) {
 		if !b.requestAppSaveClose(b.win.Close) {
 			event.PreventDefault()
@@ -661,6 +664,11 @@ func (b *browser) draw(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).Fill().Background(t.Background).Children(func() {
 		b.toolbar(c)
+		if b.saveCloseNotice != "" {
+			ui.Row(c).FillWidth().Padding(8, 12).Children(func() {
+				ui.Text(c, b.saveCloseNotice).Wrap().Role(ui.RoleStatus)
+			})
+		}
 		if !b.closeHelpAcknowledged {
 			b.drawCloseHelp(c)
 		}
