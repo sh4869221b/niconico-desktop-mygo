@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -11,6 +12,64 @@ import (
 
 	"github.com/egoist/mygo/ui"
 )
+
+func TestCollectionRefilterAndSearchTagsSurviveHistoryNavigation(t *testing.T) {
+	tagBackSynctest(t, func(t *testing.T) {
+		b, view, pump := newTagBackFixture(t, nil)
+		b.catalog.session = func(string) (*http.Cookie, error) {
+			return &http.Cookie{Name: "user_session", Value: "synthetic", Secure: true}, nil
+		}
+		var primary, batches, scans int
+		b.catalog.http.Transport = requestFunc(func(req *http.Request) (*http.Response, error) {
+			switch {
+			case req.URL.Host == snapshotHost:
+				batches++
+				return testResponse(200, `{"meta":{"status":200},"data":[{"contentId":"sm100","tags":"shared-fixture"}]}`), nil
+			case strings.HasPrefix(req.URL.Path, "/v2/mylists/"):
+				scans++
+				return publicRefilterResponse(req.URL.Query().Get("page"), false), nil
+			case req.URL.Host == apiHost:
+				primary++
+				return testResponse(200, `{"meta":{"status":200},"data":{"items":[{"id":"sm100","title":"Fixture"}]}}`), nil
+			default:
+				return nil, fmt.Errorf("unexpected fixture request")
+			}
+		})
+		clickTagBackFixture(t, view, "検索", pump)
+		if b.result.searchMode != signedInSearchMode || batches != 1 || !b.result.items[0].tagsKnown {
+			t.Fatal("initial history search did not populate public tags")
+		}
+		r := routeFor(home + "mylist/100")
+		r.collectionQuery = "red"
+		b.openNative(r, true)
+		pump()
+		if scans != 3 || len(b.result.items) != 6 {
+			t.Fatalf("collection did not complete its three pages: scans=%d error=%v", scans, b.resultErr)
+		}
+		clickTagBackFixture(t, view, "一覧全体の動画タイトル", pump)
+		view.Key(ui.Ctrl, ui.KeyA)
+		view.Type("red one")
+		clickTagBackFixture(t, view, "絞り込む", pump)
+		if scans != 3 || !b.result.collectionRefiltered || len(b.result.items) != 3 {
+			t.Fatal("collection narrowing did not reuse the scan")
+		}
+		clickTagBackFixture(t, view, "戻る", pump)
+		clickTagBackFixture(t, view, "戻る", pump)
+		if b.result.searchMode != signedInSearchMode || !b.result.items[0].tagsKnown || batches != 1 || primary != 1 {
+			t.Fatal("visiting a collection disturbed tag restoration in search history")
+		}
+		clickTagBackFixture(t, view, "進む", pump)
+		clickTagBackFixture(t, view, "進む", pump)
+		if scans != 3 || len(b.result.items) != 3 || batches != 1 {
+			t.Fatal("forward navigation fetched an already restored collection or search tags")
+		}
+		b.searchInput.field = "next fixture"
+		clickTagBackFixture(t, view, "検索", pump)
+		if primary != 2 || scans != 3 || batches != 1 || !b.result.items[0].tagsKnown {
+			t.Fatal("a later search did not reuse the same public tags")
+		}
+	})
+}
 
 func TestPublicCollectionNarrowingReusesOnlyTheCurrentCompleteScan(t *testing.T) {
 	tagBackSynctest(t, func(t *testing.T) {
