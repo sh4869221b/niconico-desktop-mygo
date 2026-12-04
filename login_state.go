@@ -63,6 +63,9 @@ func (b *browser) checkLogin() {
 	if b.closed || b.session == nil {
 		return
 	}
+	// Explicit checks also service any pending periodic refresh.
+	b.loginDeferred = false
+	b.loginDrainInvalid = true
 	if b.loginCancel != nil {
 		b.loginCancel()
 	}
@@ -84,6 +87,7 @@ func (b *browser) checkLogin() {
 			b.loginCancel = nil
 			b.loginBusy = false
 			b.loginState = state
+			b.scheduleDeferredLogin()
 			if retryList && !b.official && b.epoch == epoch {
 				b.refreshNative()
 			}
@@ -105,9 +109,7 @@ func (b *browser) watchLogin() {
 				return
 			case <-ticker.C:
 				mygo.RunOnMain(func() {
-					if !b.loginBusy {
-						b.checkLogin()
-					}
+					b.periodicLoginTick(b.checkLogin, b.scheduleDeferredLogin)
 				})
 			}
 		}
