@@ -103,6 +103,7 @@ type browser struct {
 	nativeDisplayNotice          string
 	nativeMuted                  bool
 	nativeAudioNotice            string
+	nativeAudioSaves             *nativeAudioSaver
 	nativeQuality                streamQuality
 	nativeQualityNotice          string
 
@@ -179,17 +180,19 @@ func (b *browser) start(initial string) {
 	if b.storeWarning == "" {
 		b.startLibrarySaves(mygo.RunOnMain)
 	}
+	b.startNativeAudioSaves(mygo.RunOnMain)
 	b.win.OnClose(func(event *mygo.CloseEvent) {
-		if !b.requestLibraryClose() {
+		if !b.requestNativeAudioClose() || !b.requestLibraryClose() {
 			event.PreventDefault()
 		}
 	})
 	removeQuitListener := mygo.App.OnBeforeQuit(func(event *mygo.QuitEvent) {
 		if event.SessionEnding {
 			b.librarySessionEnding = true
+			b.nativeAudioSaves.finishSession()
 			return
 		}
-		if !b.requestLibraryClose() {
+		if !b.requestNativeAudioClose() || !b.requestLibraryClose() {
 			event.PreventDefault()
 		}
 	})
