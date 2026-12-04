@@ -82,18 +82,21 @@ jobs:
               if ($round % 2 -eq 1) { [Array]::Reverse($arms) }
               foreach ($arm in $arms) {
                 Write-Output "Scene arm: $arm fixture: $case round: $round"
-                & $executables[$arm] -test.run $filter -test.v
+                $testArgs = @('-test.run', $filter, '-test.v')
+                & $executables[$arm] @testArgs
                 if ($LASTEXITCODE) { exit $LASTEXITCODE }
               }
             }
           }
           foreach ($arm in @('baseline','bounded-candidate')) {
             Write-Output "Decode arm: $arm"
-            & $executables[$arm] -test.run '^$' -test.bench '^BenchmarkAuditCommentInput$' -test.benchmem -test.benchtime 20x -test.count 5
+            $testArgs = @('-test.run', '^$', '-test.bench', '^BenchmarkAuditCommentInput$', '-test.benchmem', '-test.benchtime', '20x', '-test.count', '5')
+            & $executables[$arm] @testArgs
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
           Write-Output 'Decode arm: first-candidate'
-          & $executables['first-candidate'] -test.run '^$' -test.bench '^BenchmarkAuditCommentInput$/^10000-(below|above)$' -test.benchmem -test.benchtime 20x -test.count 5
+          $testArgs = @('-test.run', '^$', '-test.bench', '^BenchmarkAuditCommentInput$/^10000-(below|above)$', '-test.benchmem', '-test.benchtime', '20x', '-test.count', '5')
+          & $executables['first-candidate'] @testArgs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build and package
         env:
