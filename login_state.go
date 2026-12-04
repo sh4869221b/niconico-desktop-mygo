@@ -108,7 +108,9 @@ func (b *browser) watchLogin() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				mygo.RunOnMain(b.periodicLoginTick)
+				mygo.RunOnMain(func() {
+					b.periodicLoginTick(b.checkLogin, b.scheduleDeferredLogin)
+				})
 			}
 		}
 	}()

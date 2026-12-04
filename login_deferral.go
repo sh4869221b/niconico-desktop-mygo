@@ -26,16 +26,16 @@ func (b *browser) blocksPeriodicLogin() bool {
 	return s != nil && (s.Preparing() || (!s.Paused() && !s.Ended() && s.Err() == nil))
 }
 
-func (b *browser) periodicLoginTick() {
+func (b *browser) periodicLoginTick(check, schedule func()) {
 	if b.loginClosing() {
 		return
 	}
 	if b.blocksPeriodicLogin() {
 		b.loginDeferred = true
 	} else if !b.loginDeferred && !b.loginBusy {
-		b.checkLogin()
+		check()
 	}
-	b.scheduleDeferredLogin()
+	schedule()
 }
 
 func (b *browser) loginClosing() bool {
