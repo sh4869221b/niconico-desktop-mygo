@@ -106,7 +106,11 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 		restore.apply(n)
 	}
 	p.native, p.target = n, route.target
-	n.stage.start(p)
+	if !mfRecheckBuild || !b.scenario.active() {
+		n.stage.start(p)
+	} else if !b.scenario.startVideo(b, p, n) {
+		return
+	}
 	p.win.SetTitle(appName + " ・ 独自プレーヤー")
 	p.win.Invalidate()
 	var session *http.Cookie
@@ -114,6 +118,10 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 	if b.session != nil {
 		ticket = b.loginEvidence.issue()
 		session, _ = readPlaybackCookie(b.session.Cookies.List, time.Now())
+	}
+	if mfRecheckBuild && b.scenario.active() && session == nil {
+		b.scenario.fail("playback-login-required")
+		return
 	}
 	active := func() bool { return !b.closed && b.player == p && p.native == n }
 	go func() {
@@ -142,6 +150,9 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 					} else {
 						message = "再生開始時のログイン状態を確認できませんでした。再試行してください。"
 					}
+				}
+				if mfRecheckBuild {
+					b.scenario.streamFailed(p, n, err)
 				}
 				n.failStream(message)
 			} else if n.stream, err = video.OpenURL(local); err != nil {
@@ -356,6 +367,9 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 				}
 				n.failStream(nativeDecoderFailure(message, decodeErr))
 			case (s.Preparing() || !s.Ready()) && n.startExpired(c):
+				if mfRecheckBuild {
+					b.scenario.fail("first-picture-timeout")
+				}
 				if s.Ready() {
 					n.failStream("最初の映像を取得しましたが、表示が完了しませんでした。")
 				} else {
@@ -365,6 +379,9 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 			s = n.stream
 		}
 		if s == nil {
+			if mfRecheckBuild {
+				b.scenario.noStream(p, n)
+			}
 			ui.Column(c).Grow(1).FillWidth().Padding(20).Justify(ui.Center).Children(func() {
 				ui.Text(c, n.status).Role(ui.RoleStatus).Wrap()
 				if !n.loadingStream && ui.Button(c, "独自プレーヤーで再試行").Clicked() {
@@ -394,6 +411,9 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 		current, confirmed := s.ConfirmedPosition()
 		if mfstage.Enabled {
 			n.stage.observe(current, confirmed, !s.Playing(), w, h, n.showComments, !n.hideCommentPanel, !n.follow.manual)
+		}
+		if mfRecheckBuild {
+			b.scenario.observeVideo(p, n, current, confirmed)
 		}
 		if confirmed {
 			n.retryAt, n.handoffKnown = current, true

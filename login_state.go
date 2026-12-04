@@ -33,6 +33,10 @@ func (s loginState) label() string {
 
 func (c catalog) checkLogin(ctx context.Context) loginState {
 	data, err := c.request(ctx, apiHost, accountStatusPath, nil, true)
+	return accountLoginState(data, err)
+}
+
+func accountLoginState(data []byte, err error) loginState {
 	if errors.Is(err, errSignIn) {
 		return loginGuest
 	}
@@ -176,9 +180,16 @@ func (b *browser) checkLogin() {
 	if b.win != nil {
 		b.win.Invalidate()
 	}
+	observe := mfRecheckBuild && b.scenario.active()
 	go func() {
 		defer cancel()
-		state := catalog.checkLogin(ctx)
+		var state loginState
+		var accessIssue string
+		if observe {
+			state, accessIssue = recheckLoginState(ctx, catalog)
+		} else {
+			state = catalog.checkLogin(ctx)
+		}
 		b.onCatalogMain(func() {
 			if b.closed || b.loginCheck != ticket {
 				return
@@ -191,6 +202,9 @@ func (b *browser) checkLogin() {
 			}
 			if b.win != nil {
 				b.win.Invalidate()
+			}
+			if mfRecheckBuild {
+				b.scenario.loginResult(b, ticket, state, applied, errors.Is(ctx.Err(), context.DeadlineExceeded), accessIssue)
 			}
 		})
 	}()
