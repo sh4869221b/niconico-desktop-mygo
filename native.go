@@ -140,6 +140,7 @@ func (b *browser) refreshNative() {
 		return
 	}
 	r, epoch := b.navigation[b.index], b.epoch
+	tagGeneration := b.searchTagCache.generation
 	fallback := b.knownVideoDetails[r.link]
 	ticket := uint64(0)
 	if r.ownList() {
@@ -176,6 +177,13 @@ func (b *browser) refreshNative() {
 				err = result
 			}
 			b.applyCatalogContext(r, &p)
+			lookupTags := err == nil && r.kind == screenSearch && supportsSearchTagBatch(p.searchMode)
+			if lookupTags && p.searchMode == signedInSearchMode {
+				lookupTags = tagGeneration == b.searchTagCache.generation
+				if lookupTags {
+					p = b.searchTagCache.apply(p, time.Now())
+				}
+			}
 			b.presentNativeResult(p, err)
 			if err == nil {
 				b.updatePinTitle(r.target, b.currentTitle())
@@ -183,7 +191,7 @@ func (b *browser) refreshNative() {
 			if b.win != nil {
 				b.win.Invalidate()
 			}
-			if err == nil && r.kind == screenSearch && supportsSearchTagBatch(p.searchMode) &&
+			if lookupTags &&
 				slices.ContainsFunc(p.items, func(item card) bool { return missingSearchTagID(item) != "" }) {
 				b.startSearchTagLookup(b.nativeVisit(), false)
 			}

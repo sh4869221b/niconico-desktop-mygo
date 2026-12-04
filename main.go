@@ -79,6 +79,7 @@ type browser struct {
 	navigation                   []screenRoute
 	nativeVisits                 []*catalogVisit
 	activeSearchTagLookup        *searchTagLookup
+	searchTagCache               searchTagCache
 	dispatchCatalog              func(func())
 	index                        int
 	userNames                    map[string]string
