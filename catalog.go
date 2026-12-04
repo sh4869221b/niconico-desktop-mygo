@@ -26,6 +26,7 @@ const userVideoPageSize = 100
 const publicMylistPageSize = 100
 const maxCatalogPage = 4166 // zero based, preserves the accepted range of existing browse links
 const responseLimit = 4 << 20
+const publicDetailHistoryLimit = 64 << 10
 const catalogRequestTimeout = 12 * time.Second
 
 var errSessionUnavailable = errors.New("ログイン情報を確認できません。ログイン状態を再確認してください")
@@ -272,6 +273,7 @@ type catalogPage struct {
 	total                     *int
 	rawCount                  int
 	collectionPaginationKnown bool
+	publicDetailAt            time.Time
 	collectionScanAt          time.Time
 	collectionRefiltered      bool
 }
@@ -786,6 +788,11 @@ func (c catalog) video(ctx context.Context, r screenRoute) (catalogPage, error) 
 	}
 	if id := result.Thumb.ID; id != "" && nicourl.IsVideoID(r.key) && !strings.EqualFold(id, r.key) {
 		return p, errors.New("指定した動画と異なる動画情報を受け取りました")
+	}
+	// Unidentified responses can still be shown, but only retain a small,
+	// explicitly matching public response for history navigation.
+	if len(data) <= publicDetailHistoryLimit && result.Thumb.ID != "" && strings.EqualFold(result.Thumb.ID, r.key) {
+		p.publicDetailAt = time.Now()
 	}
 	p.title = result.Thumb.Title
 	p.details = videoDetails{duration: videoLength(result.Thumb.Length), posted: videoPostedDate(result.Thumb.FirstRetrieve), views: videoCount(result.Thumb.ViewCounter), comments: videoCount(result.Thumb.CommentNum)}

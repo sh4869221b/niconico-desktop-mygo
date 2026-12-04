@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -114,14 +115,29 @@ func TestNativeBrowseHistoryFixtureLoadsOnlyMissingPages(t *testing.T) {
 	if f.lists.Load() != 1 || !f.view.Focused(row) {
 		t.Fatal("back did not restore the cached list and selected row")
 	}
-	f.failDetail.Store(true)
 	f.click(t, "進む")
-	if f.app.resultErr == nil || f.app.current() != f.detail.target || f.details.Load() != 2 {
-		t.Fatal("the empty detail was not refetched and its error surfaced")
+	f.assertPage(t, f.detail, 0)
+	if f.details.Load() != 1 || !f.view.HasText("動画") {
+		t.Fatal("forward did not immediately restore the public detail")
 	}
-	f.failDetail.Store(false)
+	// A revisit must not move the original expiry.
+	visit := f.app.nativeVisit()
+	fetched := time.Now().Add(-publicDetailHistoryTTL / 2)
+	visit.page.publicDetailAt = fetched
 	f.click(t, "戻る")
 	f.click(t, "進む")
+	if visit.page.publicDetailAt != fetched || f.details.Load() != 1 {
+		t.Fatal("warm revisit extended or ignored the original freshness deadline")
+	}
+	visit.page.publicDetailAt = time.Now().Add(-publicDetailHistoryTTL)
+	f.failDetail.Store(true)
+	f.click(t, "戻る")
+	f.click(t, "進む")
+	if f.app.resultErr == nil || f.details.Load() != 2 || visit.hasPage {
+		t.Fatal("expired detail masked a fresh error")
+	}
+	f.failDetail.Store(false)
+	f.click(t, "再試行")
 	f.assertPage(t, f.detail, 0)
 	if f.lists.Load() != 1 || f.details.Load() != 3 {
 		t.Fatal("retry disturbed the cached list")
@@ -132,6 +148,85 @@ func TestNativeBrowseHistoryFixtureLoadsOnlyMissingPages(t *testing.T) {
 	f.backToEvictedList(t)
 	if f.lists.Load() != 1 || f.details.Load() != 1 {
 		t.Fatal("back through the retained and evicted visits requested the wrong pages")
+	}
+}
+
+func TestPublicDetailHistoryReloadAndLateResponse(t *testing.T) {
+	f := newBrowseHistoryFixture()
+	f.openListAndDetail(t)
+	// A second visit to the same video asks the public endpoint again.
+	f.app.navigate(f.list.target)
+	f.settle(t)
+	f.click(t, f.app.result.items[0].title)
+	if f.details.Load() != 2 || f.app.nativeVisits[2].hasPage {
+		t.Fatal("the new load did not retire the older copy")
+	}
+	if err := f.view.Click("更新"); err != nil {
+		t.Fatal(err)
+	}
+	var apply func()
+	select {
+	case apply = <-f.callbacks:
+	case <-time.After(5 * time.Second):
+		t.Fatal("refresh did not reach the UI queue")
+	}
+	f.click(t, "戻る")
+	apply()
+	f.assertPage(t, f.list, 100)
+	f.failDetail.Store(true)
+	f.click(t, "進む")
+	if f.details.Load() != 4 || f.app.resultErr == nil || f.app.nativeVisit().hasPage {
+		t.Fatal("a late refresh resurrected a detail after navigation")
+	}
+	f.click(t, "戻る")
+	f.click(t, "戻る")
+	if f.details.Load() != 5 || f.app.resultErr == nil {
+		t.Fatal("an earlier visit restored a superseded public response")
+	}
+}
+
+func TestPublicDetailHistoryRequiresSmallMatchingResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name, id     string
+		padding      int
+		valid, cache bool
+	}{
+		{"matched", "sm1", 0, true, true},
+		{"missing ID", "", 0, true, false},
+		{"different video", "sm2", 0, false, false},
+		{"oversize detail", "sm1", publicDetailHistoryLimit, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newBrowseHistoryFixture()
+			transport := f.app.catalog.http.Transport
+			f.app.catalog.http.Transport = requestFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Host != "ext.nicovideo.jp" {
+					return transport.RoundTrip(r)
+				}
+				if r.Header.Get("Cookie") != "" {
+					t.Error("public detail sent credentials")
+				}
+				f.details.Add(1)
+				body := "<nicovideo_thumb_response status=\"ok\"><thumb><video_id>" + tc.id + "</video_id><title>動画</title></thumb>" + strings.Repeat(" ", tc.padding) + "</nicovideo_thumb_response>"
+				return testResponse(200, body), nil
+			})
+			f.app.navigate(f.list.target)
+			f.settle(t)
+			f.click(t, f.app.result.items[0].title)
+			visit := f.app.nativeVisit()
+			if (f.app.resultErr == nil) != tc.valid || visit.hasPage != tc.cache {
+				t.Fatalf("initial error %v, cached %t", f.app.resultErr, visit.hasPage)
+			}
+			f.click(t, "戻る")
+			f.click(t, "進む")
+			want := int64(2)
+			if tc.cache {
+				want = 1
+			}
+			if f.details.Load() != want || (f.app.resultErr == nil) != tc.valid {
+				t.Fatalf("return requested %d details, error %v", f.details.Load(), f.app.resultErr)
+			}
+		})
 	}
 }
 
