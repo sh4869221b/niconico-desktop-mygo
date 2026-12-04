@@ -27,6 +27,7 @@ const (
 	Present
 	MFWaiting
 	MFBuffering
+	CommentPrewarm
 	stageCount
 )
 

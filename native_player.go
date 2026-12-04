@@ -555,6 +555,7 @@ func formatPlaybackDuration(d time.Duration) string {
 
 func (n *nativePlayer) seek(at time.Duration, source string) {
 	n.stage.seek()
+	n.danmaku.prewarm.reset()
 	n.scrub.Cancel()
 	if n.stream != nil {
 		traceSeek58(at, source)
@@ -592,10 +593,19 @@ func drawNativeVideo(c *ui.Context, n *nativePlayer, current time.Duration) {
 				n.togglePlayback()
 			}
 		}
+		if danmakuPrewarmEnabled && (!n.showComments || !s.Playing() || s.Preparing() || s.Buffering()) {
+			n.danmaku.prewarm.reset()
+		}
 		if n.showComments && s.Ready() && !s.Preparing() && len(n.comments) > 0 {
 			// Use the actual laid-out video size, including during resize.
-			view.DrawOver(func(_ *ui.Painter, r ui.Rect) {
+			frameTime := c.Now()
+			view.DrawOver(func(painter *ui.Painter, r ui.Rect) {
 				r.X, r.Y = 0, 0
+				if danmakuPrewarmEnabled {
+					if s.Playing() && !s.Buffering() {
+						n.danmaku.prewarmFrame(danmakuBounds(r, videoBounds(r, vw, vh)), painter.Scale(), n.comments, current.Milliseconds(), frameTime)
+					}
+				}
 				if n.commentViewport != r {
 					n.commentViewport = r
 					c.Invalidate()

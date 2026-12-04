@@ -32,6 +32,7 @@ var names = [stageCount]string{
 	"renderer_draw", "renderer_reader_acquire", "renderer_reader_release",
 	"dxgi_latency_take", "dxgi_latency_wait", "display_wait", "present",
 	"mf_waiting_state", "mf_buffering_notification",
+	"comment_prewarm",
 }
 
 type Recorder struct {

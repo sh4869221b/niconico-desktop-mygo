@@ -213,6 +213,7 @@ type danmakuOverlay struct {
 	active      []drawnComment
 	measures    map[commentMeasureKey]commentMeasure
 	cuesChanged bool
+	prewarm     danmakuPrewarm
 }
 
 // The official player lets comments cross the letterbox bars of a narrow
@@ -227,11 +228,13 @@ func (d *danmakuOverlay) draw(ctx *ui.Context, r ui.Rect, comments []danmakuCue,
 	if r.W < 10 || r.H < 30 {
 		return
 	}
+	d.prewarm.beforeDraw(ctx)
 	resized := d.width != r.W || d.height != r.H
 	if resized {
 		clear(d.measures)
 	}
 	if resized || d.cuesChanged || ms < d.last || ms-d.last >= scrollLifetime {
+		d.prewarm.reset()
 		d.cuesChanged = false
 		d.width, d.height = r.W, r.H
 		d.lanes.reset(r.H)
@@ -305,7 +308,18 @@ func (d *danmakuOverlay) measure(c danmakuCue) commentMeasure {
 	if m, ok := d.measures[key]; ok {
 		return m
 	}
+	if m, ok := d.prewarm.take(key); ok {
+		d.rememberMeasure(key, m)
+		return m
+	}
 	span := mfstage.Begin(mfstage.TextMeasure)
+	m := d.measureUncached(c, key)
+	span.End(0)
+	d.rememberMeasure(key, m)
+	return m
+}
+
+func (d *danmakuOverlay) measureUncached(c danmakuCue, key commentMeasureKey) commentMeasure {
 	size := max(6, c.style.size*d.height/360)
 	font := ui.Font{Family: "Arial", Size: size, Weight: 700, Lang: "ja", LineHeight: 1.15}
 	width, height := ui.ShapeText(c.body, font, 0).Size()
@@ -322,13 +336,15 @@ func (d *danmakuOverlay) measure(c danmakuCue) commentMeasure {
 	}
 
 	m := commentMeasure{width, height, font.Size}
+	return m
+}
+
+func (d *danmakuOverlay) rememberMeasure(key commentMeasureKey, m commentMeasure) {
 	// The player owns one cue list (at most 15,000 comments).
 	if d.measures == nil {
 		d.measures = make(map[commentMeasureKey]commentMeasure)
 	}
 	d.measures[key] = m
-	span.End(0)
-	return m
 }
 
 func commentExtent(layout *ui.TextLayout) (w, h float32) {
