@@ -28,11 +28,13 @@ func (p *danmakuPrewarm) reset() {
 	p.revision++
 }
 
-func (p *danmakuPrewarm) setScale(scale float32) {
-	if p.scale != scale {
-		p.reset()
-		p.scale = scale
+func (p *danmakuPrewarm) setScale(scale float32) bool {
+	if p.scale == scale {
+		return false
 	}
+	p.reset()
+	p.scale = scale
+	return true
 }
 
 func (d *danmakuOverlay) prepareFrame(r ui.Rect, scale float32, cues []danmakuCue, ms int64, frame time.Time, revision uint64) {
@@ -61,7 +63,7 @@ func (d *danmakuOverlay) prepareUpcoming(cues []danmakuCue, ms int64, withinBudg
 			break
 		}
 		key := cue.measureKey()
-		if _, ok := d.measures[key]; ok {
+		if _, ok := d.cachedMeasure(key); ok {
 			continue
 		}
 		if _, ok := p.prepared[key]; ok {

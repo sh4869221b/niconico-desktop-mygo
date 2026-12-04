@@ -196,19 +196,23 @@ type commentMeasureKey struct {
 
 type commentMeasure struct {
 	width, height, fontSize float32
+	fitWidth                float32 // viewport width used to fit fixed text
 }
 
 type danmakuOverlay struct {
 	width, height float32
 	// The last video time and next comment allow incremental playback. On a seek,
 	// prime the lanes from earlier comments instead of depending on wall-clock time.
-	last        int64
-	next        int
-	lanes       commentLanes
-	active      []drawnComment
-	measures    map[commentMeasureKey]commentMeasure
-	cuesChanged bool
-	prewarm     danmakuPrewarm
+	last     int64
+	next     int
+	lanes    commentLanes
+	active   []drawnComment
+	measures map[commentMeasureKey]commentMeasure
+	// A DPI transition can precede the resize notification. Preserve the
+	// current lanes until geometry changes, then discard the old dimensions.
+	metricsScaleChanged bool
+	cuesChanged         bool
+	prewarm             danmakuPrewarm
 }
 
 // The official player lets comments cross the letterbox bars of a narrow
@@ -223,10 +227,15 @@ func (d *danmakuOverlay) draw(ctx *ui.Context, r ui.Rect, comments []danmakuCue,
 	if r.W < 10 || r.H < 30 {
 		return
 	}
-	d.prewarm.setScale(ctx.RenderScale())
+	if d.prewarm.setScale(ctx.RenderScale()) {
+		d.metricsScaleChanged = true
+	}
 	resized := d.width != r.W || d.height != r.H
 	if resized {
-		clear(d.measures)
+		if d.height != r.H || d.metricsScaleChanged {
+			clear(d.measures)
+		}
+		d.metricsScaleChanged = false
 	}
 	if resized || d.cuesChanged || ms < d.last || ms-d.last >= scrollLifetime {
 		d.prewarm.reset()
@@ -302,9 +311,16 @@ func (c danmakuCue) measureKey() commentMeasureKey {
 	return commentMeasureKey{c.body, c.style.size, c.style.position != scrollComment}
 }
 
+// Moving text depends only on the height. Fixed text can shrink or align
+// multiple lines to the available width. Keep at most one value per key.
+func (d *danmakuOverlay) cachedMeasure(key commentMeasureKey) (commentMeasure, bool) {
+	m, ok := d.measures[key]
+	return m, ok && (!key.fixed || m.fitWidth == d.width)
+}
+
 func (d *danmakuOverlay) measure(c danmakuCue) commentMeasure {
 	key := c.measureKey()
-	if m, ok := d.measures[key]; ok {
+	if m, ok := d.cachedMeasure(key); ok {
 		return m
 	}
 	m, prepared := d.prewarm.prepared[key]
@@ -337,7 +353,7 @@ func (d *danmakuOverlay) measureUncached(key commentMeasureKey) commentMeasure {
 		}
 	}
 
-	return commentMeasure{width, height, font.Size}
+	return commentMeasure{width, height, font.Size, d.width}
 }
 
 func commentExtent(layout *ui.TextLayout) (w, h float32) {
