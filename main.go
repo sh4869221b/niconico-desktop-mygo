@@ -435,10 +435,28 @@ func (b *browser) currentTitle() string {
 }
 
 func persistLibraryEdits(path string, pendingEdits []func(*library) bool, edit func(*library) bool) (latest library, changed bool, err error) {
+	latest, changed, _, err = persistLibraryTransaction(path, pendingEdits, edit, libraryProgress{}, nil)
+	return latest, changed, err
+}
+
+func persistLibraryTransaction(path string, pendingEdits []func(*library) bool, edit func(*library) bool, progress libraryProgress, snapshot *libraryProgressSnapshot) (latest library, changed, unchangedSnapshot bool, err error) {
+	if len(pendingEdits) != 0 {
+		snapshot = nil
+	}
 	err = observeLibrary60("transaction", func() error {
 		return settingsfile.WithLock(path, func() error {
-			var err error
-			latest, err = loadLibrary(path)
+			raw, err := readLibrary(path)
+			if err != nil {
+				return err
+			}
+			if snapshot != nil {
+				if snapshot.matches(progress, raw) {
+					unchangedSnapshot = true
+					return nil
+				}
+				*snapshot = libraryProgressSnapshot{}
+			}
+			latest, err = decodeLibrary(raw)
 			if err != nil {
 				return err
 			}
@@ -450,10 +468,13 @@ func persistLibraryEdits(path string, pendingEdits []func(*library) bool, edit f
 			if dirty || changed {
 				return saveLibrary(path, latest)
 			}
+			if snapshot != nil && cap(raw) <= maxProgressSnapshotBytes && progress.recorded(latest.History) {
+				*snapshot = libraryProgressSnapshot{progress: progress, raw: raw}
+			}
 			return nil
 		})
 	})
-	return latest, changed, err
+	return latest, changed, unchangedSnapshot, err
 }
 
 func (b *browser) changeLibrary(edit func(*library) bool) (changed, saved bool) {

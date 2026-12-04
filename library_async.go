@@ -19,14 +19,19 @@ type librarySaveRequest struct {
 	complete func(changed, saved bool)
 	// A final playback sample may use the one slot reserved for transitions.
 	finalProgress bool
+	// Only an ordinary progress sample for a confirmed visit can reuse a snapshot.
+	progress libraryProgress
+	// Like the edit closure, only the save worker reads the queued visit time.
+	progressVisit *time.Time
 }
 
 type librarySaveResult struct {
-	request  librarySaveRequest
-	library  library
-	changed  bool
-	err      error
-	finished time.Time
+	request           librarySaveRequest
+	library           library
+	changed           bool
+	unchangedSnapshot bool
+	err               error
+	finished          time.Time
 }
 
 // librarySaveQueue processes accepted edits in order. One producer owns
@@ -52,6 +57,7 @@ func newLibrarySaveQueue(path string, notify func()) *librarySaveQueue {
 }
 
 func (q *librarySaveQueue) run(path string) {
+	var snapshot libraryProgressSnapshot
 	for {
 		var request librarySaveRequest
 		select {
@@ -66,10 +72,21 @@ func (q *librarySaveQueue) run(path string) {
 			default:
 			}
 			result := librarySaveResult{request: request}
+			progress := request.progress
+			if request.progressVisit != nil {
+				progress.visit = *request.progressVisit
+			}
 			if request.settings != nil {
+				snapshot = libraryProgressSnapshot{}
 				result.err = request.settings()
-			} else {
+			} else if progress.key == "" || progress.visit.IsZero() {
+				snapshot = libraryProgressSnapshot{}
 				result.library, result.changed, result.err = persistLibraryEdits(path, nil, request.edit)
+			} else {
+				result.library, result.changed, result.unchangedSnapshot, result.err = persistLibraryTransaction(path, nil, request.edit, progress, &snapshot)
+			}
+			if result.err != nil {
+				snapshot = libraryProgressSnapshot{}
 			}
 			if result.err == nil && request.committed != nil {
 				request.committed()
