@@ -84,6 +84,7 @@ func (b *browser) setLoginFromEvidence(ticket uint64, state loginState) bool {
 	if state == loginAuthenticated {
 		b.loginRequired = false
 	} else {
+		b.searchTagCache.clear()
 		b.dropOwnListPages()
 		if b.clearVisibleOwnList(errSignIn) {
 			b.loginRequired = true

@@ -53,6 +53,7 @@ func (b *browser) receiveLibrarySave(s *librarySaveSession, result librarySaveRe
 	} else {
 		if result.request.edit != nil && !result.unchangedSnapshot {
 			b.data = result.library
+			b.invalidateLibraryLists()
 			b.forgetRemovedPlayerPreviousView()
 		}
 		if complete := result.request.complete; complete != nil {
