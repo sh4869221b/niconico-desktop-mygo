@@ -97,7 +97,7 @@ func BenchmarkNativeBrowse(b *testing.B) {
 // Replay the work of revisiting a posting list and its details. Each leg loads
 // a fresh response and draws the resulting screen. There is no event-loop or
 // network wait in this measurement.
-func BenchmarkNativeBrowseBackForward(b *testing.B) {
+func BenchmarkNativeBrowseBackForwardColdLoad(b *testing.B) {
 	list, lists := browseFixture(screenUser, 100)
 	detail, details := browseFixture(screenVideo, 0)
 	app := browser{navigation: []screenRoute{list, detail}, index: 1}
