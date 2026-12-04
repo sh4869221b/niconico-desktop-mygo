@@ -58,7 +58,7 @@ jobs:
           foreach ($arm in @('baseline','bounded-candidate')) {
             $executables[$arm] = Join-Path $env:RUNNER_TEMP "$arm-comment.test.exe"
             if ($arm -eq 'baseline') { Push-Location $before }
-            go test -mod=readonly -c -o $executables[$arm] .
+            go test -mod=readonly -tags mygo_comment_budget -c -o $executables[$arm] .
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             if ($arm -eq 'baseline') { Pop-Location }
           }
@@ -72,9 +72,10 @@ jobs:
           git restore --source $firstCandidate -- native_stream.go native_comment_decode.go
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $executables['first-candidate'] = Join-Path $env:RUNNER_TEMP 'first-candidate-comment.test.exe'
-          go test -mod=readonly -c -o $executables['first-candidate'] .
+          go test -mod=readonly -tags mygo_comment_budget -c -o $executables['first-candidate'] .
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Pop-Location
+          $invalidSceneSamples = 0
           foreach ($case in @('1000','15000','30000','10000-below','10000-above')) {
             $filter = '^TestAuditCommentDisplay$/^' + $case + '$'
             foreach ($round in 0..4) {
@@ -84,7 +85,7 @@ jobs:
                 Write-Output "Scene arm: $arm fixture: $case round: $round"
                 $testArgs = @('-test.run', $filter, '-test.v')
                 & $executables[$arm] @testArgs
-                if ($LASTEXITCODE) { exit $LASTEXITCODE }
+                if ($LASTEXITCODE) { $invalidSceneSamples++ }
               }
             }
           }
@@ -98,6 +99,7 @@ jobs:
           $testArgs = @('-test.run', '^$', '-test.bench', '^BenchmarkAuditCommentInput$/^10000-(below|above)$', '-test.benchmem', '-test.benchtime', '20x', '-test.count', '5')
           & $executables['first-candidate'] @testArgs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($invalidSceneSamples) { throw "Invalid UI scene samples: $invalidSceneSamples" }
       - name: Build and package
         env:
           VERIFY_PACKAGE: ${{ github.event_name == 'pull_request' && github.head_ref == 'codex/issue-150-release-zip-size' }}

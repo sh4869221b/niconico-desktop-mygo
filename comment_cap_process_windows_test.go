@@ -1,3 +1,5 @@
+//go:build mygo_comment_budget
+
 package main
 
 import (

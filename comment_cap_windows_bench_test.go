@@ -1,3 +1,5 @@
+//go:build mygo_comment_budget
+
 package main
 
 import (
@@ -213,11 +215,19 @@ func measureAuditCommentDisplay(t *testing.T, fixture auditCommentCase) {
 		}
 	}
 	want := min(fixture.rows, 15000)
-	if calls() != 1 || n.commentsFailed || ready <= 0 || install < ready || firstVisible == 0 || len(n.allComments) != want || len(n.comments) != want ||
-		len(n.commentRows) != want || !n.showComments || n.hideCommentPanel || n.follow.manual || len(b.commentNG.blocked) != 0 ||
-		!strings.HasPrefix(n.allComments[want-1].Body, fmt.Sprintf("synthetic-%d", want-1)) {
-		t.Fatalf("wrong display path, requests=%d failure=%v response=%v first=%v visible=%d", calls(), n.commentsFailed, install, firstVisible, len(n.commentRows))
+	if calls() != 1 || n.commentsFailed || ready <= 0 || install < ready || firstVisible == 0 {
+		t.Fatalf("invalid dispatch, requests=%d failure=%v cues=%v dispatch=%v first=%v", calls(), n.commentsFailed, ready, install, firstVisible)
 	}
+	if len(n.allComments) != want || len(n.comments) != want || len(n.commentRows) != want {
+		t.Fatalf("invalid counts, decoded=%d overlay=%d list=%d want=%d", len(n.allComments), len(n.comments), len(n.commentRows), want)
+	}
+	if !n.showComments || n.hideCommentPanel || n.follow.manual || len(b.commentNG.blocked) != 0 {
+		t.Fatalf("invalid display configuration, overlay=%t list=%t follow=%t ng-count=%d", n.showComments, !n.hideCommentPanel, !n.follow.manual, len(b.commentNG.blocked))
+	}
+	if !strings.HasPrefix(n.allComments[want-1].Body, fmt.Sprintf("synthetic-%d", want-1)) {
+		t.Fatal("the last retained fixture comment changed")
+	}
+
 	sort.Slice(gaps, func(i, j int) bool { return gaps[i] < gaps[j] })
 	t.Logf("audit-display rows=%d bytes=%d retained=%d requests=%d response-cues-us=%d result-ui-us=%d first-scene-us=%d scene-ci-p95-us=%d scene-ci-max-us=%d frames=%d",
 		fixture.rows, len(body), len(n.commentRows), calls(), ready.Microseconds(), install.Microseconds(), firstVisible.Microseconds(), gaps[(95*len(gaps)+99)/100-1].Microseconds(),
