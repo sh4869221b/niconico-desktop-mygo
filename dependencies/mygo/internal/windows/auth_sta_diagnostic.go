@@ -16,76 +16,115 @@ import (
 	"github.com/egoist/mygo/internal/platform"
 )
 
-// Each owner creates and closes its own environment, HWND and controller.
+// The cold probe and existing synthetic control use a short-lived owner.
 func runAuthSTA(ctx context.Context, config webViewEnvironmentConfig, profile string, jobs <-chan func(uintptr), ready chan<- error, observeBrowser func(uint32) error) {
+	serveAuthSTA(ctx, config, profile, func(err error) { ready <- err }, observeBrowser, func(manager uintptr) {
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case job, open := <-jobs:
+				if !open {
+					return
+				}
+				job(manager)
+			case <-ticker.C:
+				pumpAuthProbeMessages()
+			}
+		}
+	})
+}
+
+// All COM objects and the host HWND belong to this OS thread.
+func serveAuthSTA(ctx context.Context, config webViewEnvironmentConfig, profile string, ready func(error), observeBrowser func(uint32) error, serve func(uintptr)) {
 	if err := ctx.Err(); err != nil {
-		ready <- authsta.FromError(authsta.Transaction, err)
+		ready(authsta.FromError(authsta.Transaction, err))
 		return
 	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	hr, _, _ := procCoInitializeEx.Call(0, coinitApartmentThreaded)
 	if failed(hr) {
-		ready <- authsta.FromError(authsta.Apartment, hresultError("initializing probe STA", hr))
+		ready(authsta.FromError(authsta.Apartment, hresultError("initializing probe STA", hr)))
 		return
 	}
 	defer procCoUninitialize.Call()
 	hwnd := createWindow(0, "STATIC", "", wsOverlapped, 0, 0, 32, 32, 0)
 	if hwnd == 0 {
-		ready <- authsta.Reject(authsta.HostWindow)
+		ready(authsta.Reject(authsta.HostWindow))
 		return
 	}
 	defer procDestroyWindow.Call(hwnd)
 
+	if err := ctx.Err(); err != nil {
+		ready(authsta.FromError(authsta.EnvironmentStart, err))
+		return
+	}
 	var env, controller, view uintptr
 	var completed bool
+	pendingEnv := true
 	var result error
 	// Use the same accepted options exactly once. A second attempt with
 	// different options would no longer be comparable to the main environment.
 	err := createEnvironmentWith(loaderProc(), config.userData, config.language, config.arguments, func(p uintptr, err error) {
+		if !pendingEnv || completed {
+			release(p)
+			return
+		}
 		env, result, completed = p, err, true
 	})
 	if err != nil {
-		ready <- authsta.FromError(authsta.EnvironmentStart, err)
+		pendingEnv = false
+		ready(authsta.FromError(authsta.EnvironmentStart, err))
 		return
 	}
-	if err := pumpAuthProbeUntil(func() bool { return completed }); err != nil {
-		ready <- authsta.Timeout(authsta.EnvironmentWait)
+	err = pumpAuthProbeUntil(func() bool { return completed })
+	pendingEnv = false
+	if err != nil {
+		ready(authsta.Timeout(authsta.EnvironmentWait))
 		return
 	}
 	if env != 0 {
 		defer release(env)
 	}
 	if result != nil {
-		ready <- authsta.FromError(authsta.EnvironmentCallback, result)
+		ready(authsta.FromError(authsta.EnvironmentCallback, result))
+		return
+	}
+	if err := ctx.Err(); err != nil {
+		ready(authsta.FromError(authsta.EnvironmentCallback, err))
 		return
 	}
 	// Validate the effective directory before creating a controller. A policy
 	// can redirect the environment even when no environment override is set.
 	env10 := queryInterface(env, &iidICoreWebView2Environment10)
 	if env10 == 0 {
-		ready <- authsta.Reject(authsta.ProfileInterface)
+		ready(authsta.Reject(authsta.ProfileInterface))
 		return
 	}
 	const env7GetUserDataFolder = 15
 	effective, err := cookieString(env10, env7GetUserDataFolder)
 	release(env10)
 	if err != nil {
-		ready <- authsta.FromError(authsta.DirectoryRead, err)
+		ready(authsta.FromError(authsta.DirectoryRead, err))
 		return
 	}
 	if !strings.EqualFold(filepath.Clean(effective), filepath.Clean(config.userData)) {
-		ready <- authsta.Reject(authsta.DirectoryMatch)
+		ready(authsta.Reject(authsta.DirectoryMatch))
 		return
 	}
 	if err := ctx.Err(); err != nil {
-		ready <- authsta.FromError(authsta.ControllerStart, err)
+		ready(authsta.FromError(authsta.ControllerStart, err))
 		return
 	}
 	// Only the environment field is used by createController.
 	owner := Backend{env: env}
 	completed = false
+	pendingController := true
 	hr = withHandler(func(hr, p uintptr) {
+		if !pendingController || completed {
+			return
+		}
 		if failed(hr) || p == 0 {
 			result = hresultError("creating probe controller", hr)
 		} else {
@@ -97,29 +136,31 @@ func runAuthSTA(ctx context.Context, config webViewEnvironmentConfig, profile st
 		return owner.createController(&dataStore{profile: profile}, hwnd, false, h)
 	})
 	if failed(hr) {
-		ready <- authsta.FromError(authsta.ControllerStart, hresultError("starting probe controller", hr))
+		pendingController = false
+		ready(authsta.FromError(authsta.ControllerStart, hresultError("starting probe controller", hr)))
 		return
 	}
 	err = pumpAuthProbeUntil(func() bool { return completed })
+	pendingController = false
 	if controller != 0 {
 		defer release(controller)
 		defer comCall(controller, ctlClose)
 	}
 	if err != nil {
-		ready <- authsta.Timeout(authsta.ControllerWait)
+		ready(authsta.Timeout(authsta.ControllerWait))
 		return
 	}
 	if result != nil {
-		ready <- authsta.FromError(authsta.ControllerCallback, result)
+		ready(authsta.FromError(authsta.ControllerCallback, result))
 		return
 	}
 	if err := ctx.Err(); err != nil {
-		ready <- authsta.FromError(authsta.View, err)
+		ready(authsta.FromError(authsta.View, err))
 		return
 	}
 	hr = comCall(controller, ctlGetCoreWebView2, uintptr(unsafe.Pointer(&view)))
 	if failed(hr) || view == 0 {
-		ready <- authsta.FromError(authsta.View, hresultError("opening probe view", hr))
+		ready(authsta.FromError(authsta.View, hresultError("opening probe view", hr)))
 		return
 	}
 	defer release(view)
@@ -127,34 +168,22 @@ func runAuthSTA(ctx context.Context, config webViewEnvironmentConfig, profile st
 		var pid uint32
 		hr = comCall(view, wvGetBrowserProcessId, uintptr(unsafe.Pointer(&pid)))
 		if failed(hr) || pid == 0 {
-			ready <- authsta.FromError(authsta.BrowserObservation, hresultError("identifying probe browser process", hr))
+			ready(authsta.FromError(authsta.BrowserObservation, hresultError("identifying probe browser process", hr)))
 			return
 		}
 		if err := observeBrowser(pid); err != nil {
-			ready <- authsta.FromError(authsta.BrowserObservation, err)
+			ready(authsta.FromError(authsta.BrowserObservation, err))
 			return
 		}
 	}
 	manager, err := cookieManagerOf(view)
 	if err != nil {
-		ready <- authsta.FromError(authsta.Manager, err)
+		ready(authsta.FromError(authsta.Manager, err))
 		return
 	}
 	defer release(manager)
-	ready <- nil
-	ticker := time.NewTicker(5 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case job, open := <-jobs:
-			if !open {
-				return
-			}
-			job(manager)
-		case <-ticker.C:
-			pumpAuthProbeMessages()
-		}
-	}
+	ready(nil)
+	serve(manager)
 }
 
 func pumpAuthProbeMessages() {
@@ -186,26 +215,33 @@ func pumpAuthProbeUntil(ready func() bool) error {
 // DiagnosticCookieReader snapshots configuration on the application STA.
 // The returned function is called by the existing account request worker.
 func (a appController) DiagnosticCookieReader(store platform.DataStore, timing *authsta.Timing) (func(context.Context, string, string) ([]platform.Cookie, error), error) {
+	config, profile, err := a.diagnosticAuthConfig(store)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, url, name string) ([]platform.Cookie, error) {
+		return readAuthSTAWithObserver(ctx, config, profile, url, name, nil, timing)
+	}, nil
+}
+
+func (a appController) diagnosticAuthConfig(store platform.DataStore) (webViewEnvironmentConfig, string, error) {
 	b, s := a.b, storeOf(store)
 	if s == nil || s.private || s.closed || s.b != b || s.profile == "" {
-		return nil, authsta.Reject(authsta.Store)
+		return webViewEnvironmentConfig{}, "", authsta.Reject(authsta.Store)
 	}
 	if b.env == 0 || b.exiting {
-		return nil, authsta.Reject(authsta.Owner)
+		return webViewEnvironmentConfig{}, "", authsta.Reject(authsta.Owner)
 	}
 	for _, name := range []string{"WEBVIEW2_USER_DATA_FOLDER", "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER"} {
 		if _, ok := os.LookupEnv(name); ok {
-			return nil, authsta.Reject(authsta.Override)
+			return webViewEnvironmentConfig{}, "", authsta.Reject(authsta.Override)
 		}
 	}
 	config := b.envConfig
 	if config.userData == "" {
-		return nil, authsta.Reject(authsta.Config)
+		return webViewEnvironmentConfig{}, "", authsta.Reject(authsta.Config)
 	}
-	profile := s.profile
-	return func(ctx context.Context, url, name string) ([]platform.Cookie, error) {
-		return readAuthSTAWithObserver(ctx, config, profile, url, name, nil, timing)
-	}, nil
+	return config, s.profile, nil
 }
 
 func readAuthSTA(ctx context.Context, config webViewEnvironmentConfig, profile, url, name string) ([]platform.Cookie, error) {
@@ -231,45 +267,7 @@ func readAuthSTAWithObserver(ctx context.Context, config webViewEnvironmentConfi
 			finishRead()
 			finishTeardown = timing.Begin(authsta.Teardown)
 		}()
-		if err := ctx.Err(); err != nil {
-			readErr = authsta.FromError(authsta.CookieStart, err)
-			return
-		}
-		complete := false
-		hr := withHandler(func(hr, list uintptr) {
-			defer func() { complete = true }()
-			if err := ctx.Err(); err != nil {
-				readErr = authsta.FromError(authsta.CookieCallback, err)
-				return
-			}
-			if failed(hr) || list == 0 {
-				readErr = authsta.FromError(authsta.CookieCallback, hresultError("reading authentication state", hr))
-				return
-			}
-			err := cookieEach(list, func(cookie uintptr) error {
-				found, err := cookieString(cookie, cookieGetName)
-				if err != nil || found != name {
-					return err
-				}
-				value, err := readWindowsCookie(cookie)
-				if err == nil {
-					values = append(values, value)
-				}
-				return err
-			})
-			if err != nil {
-				readErr = authsta.FromError(authsta.CookieProperties, err)
-			}
-		}, func(handler uintptr) uintptr {
-			return comCall(manager, cookieManagerGet, uintptr(unsafe.Pointer(u16(url))), handler)
-		})
-		if failed(hr) {
-			readErr = authsta.FromError(authsta.CookieStart, hresultError("starting authentication state read", hr))
-			return
-		}
-		if err := pumpAuthProbeUntil(func() bool { return complete }); err != nil {
-			readErr = authsta.Timeout(authsta.CookieWait)
-		}
+		values, readErr = readAuthSTACookies(ctx, manager, url, name)
 	}
 	close(jobs)
 	go func() {
@@ -291,6 +289,73 @@ func readAuthSTAWithObserver(ctx context.Context, config webViewEnvironmentConfi
 	}
 	if readErr != nil {
 		return nil, readErr
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, authsta.FromError(authsta.Transaction, err)
+	}
+	return values, nil
+}
+
+// readAuthSTACookies runs on the owner thread, including value decoding.
+func readAuthSTACookies(ctx context.Context, manager uintptr, url, name string) ([]platform.Cookie, error) {
+	return awaitAuthSTACookies(ctx, func(fn func(uintptr, uintptr)) uintptr {
+		return withHandler(fn, func(handler uintptr) uintptr {
+			return comCall(manager, cookieManagerGet, uintptr(unsafe.Pointer(u16(url))), handler)
+		})
+	}, pumpAuthProbeUntil, func(list uintptr) ([]platform.Cookie, error) {
+		var values []platform.Cookie
+		err := cookieEach(list, func(cookie uintptr) error {
+			found, err := cookieString(cookie, cookieGetName)
+			if err != nil || found != name {
+				return err
+			}
+			value, err := readWindowsCookie(cookie)
+			if err == nil {
+				values = append(values, value)
+			}
+			return err
+		})
+		return values, err
+	})
+}
+
+func awaitAuthSTACookies(ctx context.Context, issue func(func(uintptr, uintptr)) uintptr, pump func(func() bool) error, decode func(uintptr) ([]platform.Cookie, error)) ([]platform.Cookie, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, authsta.FromError(authsta.CookieStart, err)
+	}
+
+	pending, complete := true, false
+	defer func() { pending = false }()
+	var values []platform.Cookie
+	var result error
+	hr := issue(func(hr, list uintptr) {
+		if !pending || complete {
+			return
+		}
+		complete = true
+		if err := ctx.Err(); err != nil {
+			result = authsta.FromError(authsta.CookieCallback, err)
+			return
+		}
+		if failed(hr) || list == 0 {
+			result = authsta.FromError(authsta.CookieCallback, hresultError("reading authentication state", hr))
+			return
+		}
+		decoded, err := decode(list)
+		if err != nil {
+			result = authsta.FromError(authsta.CookieProperties, err)
+			return
+		}
+		values = decoded
+	})
+	if failed(hr) {
+		return nil, authsta.FromError(authsta.CookieStart, hresultError("starting authentication state read", hr))
+	}
+	if err := pump(func() bool { return complete }); err != nil {
+		return nil, authsta.Timeout(authsta.CookieWait)
+	}
+	if result != nil {
+		return nil, result
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, authsta.FromError(authsta.Transaction, err)

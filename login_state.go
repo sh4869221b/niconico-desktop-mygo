@@ -110,6 +110,7 @@ func (b *browser) checkLoginWith(probe func(context.Context, catalog, uint64, *m
 				disposition = 1
 			} else {
 				b.loginSTAUnavailable = true
+				b.retireDiagnosticAuthSTA()
 				disposition = 2
 			}
 			b.scheduleDeferredLogin()
@@ -117,6 +118,9 @@ func (b *browser) checkLoginWith(probe func(context.Context, catalog, uint64, *m
 				b.refreshNative()
 			}
 			b.win.Invalidate()
+			if probe == nil {
+				b.prewarmDiagnosticAuthSTA()
+			}
 		})
 		if probe != nil {
 			authSTADisposition(check, disposition, timing)

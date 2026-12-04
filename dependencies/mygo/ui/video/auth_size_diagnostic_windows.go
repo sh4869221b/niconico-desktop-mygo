@@ -11,7 +11,8 @@ import (
 )
 
 var (
-	authSizeEnabled = os.Getenv("MYGO_AUTH_STA") == "0" || os.Getenv("MYGO_AUTH_STA") == "1"
+	authSizeMode    = os.Getenv("MYGO_AUTH_STA")
+	authSizeEnabled = authSizeMode == "0" || authSizeMode == "1" || authSizeMode == "2"
 	authSizeBudget  atomic.Uint32
 	authSizeQPC     = syscall.NewLazyDLL("kernel32.dll").NewProc("QueryPerformanceCounter")
 )

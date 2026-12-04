@@ -104,6 +104,7 @@ type browser struct {
 
 	loginDeferred, loginDrainQueued, loginDrainInvalid bool
 	loginSTAUnavailable                                bool
+	authWarm                                           diagnosticAuthWarm
 	nativeOpenQueued                                   bool
 	nativeQualityQueued, nativeQualityGeneration       uint64
 
@@ -188,6 +189,7 @@ func (b *browser) start(initial string) {
 	removeQuitListener := mygo.App.OnBeforeQuit(func(event *mygo.QuitEvent) {
 		if event.SessionEnding {
 			b.librarySessionEnding = true
+			b.retireDiagnosticAuthSTA()
 			return
 		}
 		if !b.requestLibraryClose() {
@@ -205,6 +207,7 @@ func (b *browser) start(initial string) {
 	})
 	b.win.OnClosed(func() {
 		b.closed = true
+		b.retireDiagnosticAuthSTA()
 		b.loginDeferred = false
 		removeQuitListener()
 		if b.stopLoginWatch != nil {

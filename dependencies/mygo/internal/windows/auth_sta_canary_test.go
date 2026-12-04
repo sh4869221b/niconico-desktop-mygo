@@ -175,7 +175,8 @@ func TestAuthSTASyntheticSharedProfile(t *testing.T) {
 		}
 		return probeOwner{jobs, stop}
 	}
-	run := func(jobs chan func(uintptr), fn func(uintptr) error) {
+	run := func(t *testing.T, jobs chan func(uintptr), fn func(uintptr) error) {
+		t.Helper()
 		result := make(chan error, 1)
 		select {
 		case jobs <- func(manager uintptr) { result <- fn(manager) }:
@@ -194,7 +195,7 @@ func TestAuthSTASyntheticSharedProfile(t *testing.T) {
 	official, auth := start(), start()
 	// Exercise the application transaction helper while both existing
 	// controllers keep the named profile open.
-	run(official.jobs, func(manager uintptr) error { return setAuthProbeCookie(manager, true) })
+	run(t, official.jobs, func(manager uintptr) error { return setAuthProbeCookie(manager, true) })
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 	deadline := time.Now().Add(2 * time.Second)
@@ -233,8 +234,8 @@ func TestAuthSTASyntheticSharedProfile(t *testing.T) {
 	}
 
 	for _, want := range []bool{false, true, false} {
-		run(official.jobs, func(manager uintptr) error { return setAuthProbeCookie(manager, want) })
-		run(auth.jobs, func(manager uintptr) error {
+		run(t, official.jobs, func(manager uintptr) error { return setAuthProbeCookie(manager, want) })
+		run(t, auth.jobs, func(manager uintptr) error {
 			deadline := time.Now().Add(time.Second)
 			for {
 				got, err := readAuthProbeCookie(context.Background(), manager, nil)
@@ -248,7 +249,7 @@ func TestAuthSTASyntheticSharedProfile(t *testing.T) {
 			}
 		})
 	}
-	run(auth.jobs, func(manager uintptr) error {
+	run(t, auth.jobs, func(manager uintptr) error {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		if _, err := readAuthProbeCookie(ctx, manager, cancel); !errors.Is(err, context.Canceled) {
@@ -256,10 +257,87 @@ func TestAuthSTASyntheticSharedProfile(t *testing.T) {
 		}
 		return nil
 	})
+	t.Run("retained", func(t *testing.T) {
+		var setups int
+		warm, err := startRetainedAuthSTA(config, "MyGoSTAProbe", func(pid uint32) error {
+			setups++
+			return watchBrowser(pid)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stopWarm := sync.OnceValue(func() bool {
+			warm.Stop()
+			select {
+			case <-warm.Done:
+				return true
+			case <-time.After(20 * time.Second):
+				return false
+			}
+		})
+		owners = append(owners, stopWarm)
+		ready := make(chan error, 1)
+		go func() { ready <- warm.Ready() }()
+		select {
+		case err := <-ready:
+			if err != nil {
+				trackingUncertain = true
+				t.Fatal(err)
+			}
+		case <-time.After(20 * time.Second):
+			trackingUncertain = true
+			t.Fatal("retained STA startup timed out")
+		}
+		for _, want := range []bool{false, true, false} {
+			run(t, official.jobs, func(manager uintptr) error { return setAuthProbeCookie(manager, want) })
+			deadline := time.Now().Add(time.Second)
+			for {
+				var tick int64
+				timing := authsta.NewTiming(func() int64 { tick++; return tick })
+				readCtx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				rows, err := warm.Read(readCtx, "https://"+staProbeDomain+"/", staProbeCookie, timing)
+				cancel()
+				if err != nil {
+					t.Fatal(err)
+				}
+				phases := 0
+				timing.Intervals(func(phase int, start, end int64) {
+					phases++
+					if phase != authsta.CookieRead || end <= start {
+						t.Fatalf("unexpected retained phase %d", phase)
+					}
+				})
+				if phases != 1 {
+					t.Fatalf("retained read emitted %d phases", phases)
+				}
+				if (len(rows) == 1) == want {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("retained controller did not see the synthetic marker change")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		if setups != 1 {
+			t.Fatalf("retained reads created %d controllers", setups)
+		}
+		canceled, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := warm.Read(canceled, "", "", nil); !errors.Is(err, context.Canceled) {
+			t.Fatalf("retained read accepted cancellation: %v", err)
+		}
+		if !stopWarm() {
+			t.Fatal("retained owner did not stop")
+		}
+		if _, err := warm.Read(t.Context(), "", "", nil); err == nil {
+			t.Fatal("retired controller accepted a new read")
+		}
+	})
 	if !official.stop() {
 		t.Fatal("first owner did not stop")
 	}
-	run(auth.jobs, func(manager uintptr) error {
+	run(t, auth.jobs, func(manager uintptr) error {
 		present, err := readAuthProbeCookie(context.Background(), manager, nil)
 		if err != nil {
 			return err

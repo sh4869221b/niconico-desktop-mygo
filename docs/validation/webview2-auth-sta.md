@@ -28,15 +28,16 @@ Separating rendering would keep the current authentication ordering, but require
 
 ## Application diagnostic build
 
-The `mygo_auth_sta_diagnostic` build supports two arms in the same executable.
-`MYGO_AUTH_STA=0` selects v0.4.6 periodic deferral. `MYGO_AUTH_STA=1` allows
-periodic account checks during native playback and uses a separate STA for
-the existing account request's cookie lookup. The official page, manual
+The `mygo_auth_sta_diagnostic` build supports three arms in the same executable.
+`MYGO_AUTH_STA=0` selects v0.4.6 periodic deferral. `MYGO_AUTH_STA=1` uses
+a temporary dedicated STA per periodic check during native playback.
+`MYGO_AUTH_STA=2` uses a dedicated STA initialized before Play, as described
+in the retained-controller comparison below. The official page, manual
 refresh, startup check, and playback authorization still use their original
 paths. A periodic probe is skipped while the official page is active or
 opening. The ordinary build ignores the option.
 
-Each probe creates and retires one hidden controller with the main
+The cold probe creates and retires one hidden controller per check with the main
 environment's directory and the named session's profile. It uses the accepted directory, language and browser
 arguments from the original environment creation, including a successful
 fallback with default options. Before creating a controller it verifies the
@@ -137,7 +138,7 @@ reported separately by stage 50 and does not trigger the STA fallback.
 | 25–27 | Profile-capable interface, effective-directory query, or directory mismatch |
 | 28–30 | Controller request, completion, or message-pump deadline |
 | 31–33 | Core view, Cookie Manager, or synthetic browser observation |
-| 40–44 | Cookie request, completion, wait, properties, or transaction cancellation |
+| 40–45 | Cookie request, completion, wait, properties, transaction cancellation, or retained owner unavailable |
 | 50 | Account verification after the transport, or a context failure at that boundary |
 
 | Reason | Meaning |
@@ -215,3 +216,74 @@ and close, no idle polling, one outstanding job, and explicit handling
 of session lifetime and fallback before performance testing. If the
 gaps are in cookie processing, HTTP or UI dispatch, reducing controller
 churn alone does not address those intervals.
+
+### Retained-controller comparison
+
+The phase check on 0e120b87 found one 216.8 ms gap wholly within setup.
+Another 428.4 ms gap overlapped setup, Cookie retrieval, teardown and
+a short part of HTTP. A third gap began 69.4 ms after apply. These
+observations motivate a comparison of controller lifetime. They do not
+establish what caused the gaps.
+
+Mode 2 tries prewarm once, after the original account check and before
+the first Play request. It uses the same accepted environment settings
+and original named, persistent profile. Its hidden controller makes no
+navigation. The owner waits for Win32 messages or a command event while
+idle, with a five-second safety wake for failed signaling. Cookie
+reads still run on that owner and each check reads the current profile.
+The existing HTTP account check and UI result handoff still follow the
+read. A busy tick is coalesced with work already in flight.
+
+Play cancels a pending prewarm without delaying the user. A call already
+issued to WebView2 can drain, and a late ready reply cannot enable the
+retained path. A failed, unavailable or retired owner uses normal deferral
+and has no cold-start fallback during playback. Opening the official
+view, losing the applicable session, or closing the app retires the
+owner and invalidates any of its outstanding app results. Normal manual
+login checks retain their own generation and path. Each native
+initialization wait is bounded to eight seconds. Graceful exit signals
+the owner and allows up to ten seconds for join after the UI loop has
+stopped. An unresponsive native call can outlive that join limit. Cookie
+callbacks delivered after timeout or cancellation may drain without
+decoding their values. Cancellation during an active read suppresses its
+result. A timed-out read retires the owner.
+
+Additional numeric records:
+
+| Record | Fields |
+|---|---|
+| `auth_sta_warm_ready` | start QPC, acceptance QPC, accepted, stage, reason, has HRESULT, HRESULT |
+| `auth_sta_warm_play` | first Play request QPC, admitted owner available |
+| `auth_sta_reuse` | check ID, start QPC, successful cookie transport through retained owner |
+| `auth_sta_warm_close` | join start QPC, join end QPC, joined |
+
+A successful mode-2 check still emits `auth_sta_span` for snapshot,
+cookie, HTTP and UI phases. Setup and teardown occur outside those
+checks. There should be no per-check phases 2 and 4 in the warm arm.
+
+Use the tagged synthetic canary to check the disposable profile, including
+repeated reads through one retained owner, a canceled read, retirement
+and the late-callback regression.
+
+```powershell
+go test -mod=readonly -tags mygo_auth_sta_canary -timeout 90s -count 1 -run '^TestAuthSTA(SyntheticSharedProfile|LateCookieCompletionDiscarded|BusyOrUnreadyOwnerRejectsRead)$' github.com/egoist/mygo/internal/windows
+go test -mod=readonly -tags mygo_auth_sta_diagnostic -count 1 -run '^TestRetainedDiagnostic' .
+```
+
+The shortest real test is then staged:
+
+1. With the approved application and existing profile, launch mode 2.
+   Wait for accepted warm-ready before pressing Play. Verify that its
+   acceptance QPC precedes a Play receipt marked ready. Use the previously
+   approved 1080p video with matching decoded size, geometry, refresh
+   rate and danmaku/list/follow state. Stop at the second applied warm
+   playback tick. Each qualifying tick requires stage 50, reason 0,
+   apply 1 and reuse 1 for the same check, with cookie/HTTP/UI spans.
+   Close normally and require joined 1. Stop the experiment at a fallback,
+   missing ready/reuse evidence, or shutdown failure.
+2. Use the identical EXE in mode 1 under the same conditions. Stop after
+   two applied cold playback ticks. Compare the count and longest
+   Present gap of at least 100 ms in each tick window, from two seconds
+   before the check starts through one second after apply. Include
+   the phase overlaps. Two ticks per arm are a diagnostic comparison of
+   setup/teardown removal, not a release or whole-playback conclusion.

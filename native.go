@@ -228,6 +228,7 @@ func (b *browser) openOfficial(target string) {
 		b.openPlayer(target)
 		return
 	}
+	b.retireDiagnosticAuthSTA()
 	b.cancelLoad()
 	b.showSearchRoute(routeFor(target))
 	b.official, b.officialTarget = true, target

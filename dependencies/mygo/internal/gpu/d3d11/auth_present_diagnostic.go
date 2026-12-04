@@ -29,7 +29,7 @@ var (
 
 func init() {
 	mode := os.Getenv("MYGO_AUTH_STA")
-	if mode != "0" && mode != "1" {
+	if mode != "0" && mode != "1" && mode != "2" {
 		return
 	}
 	ok, _, _ := kernelProc("QueryPerformanceFrequency").Call(uintptr(unsafe.Pointer(&authPresentFrequency)))

@@ -32,6 +32,7 @@ const (
 	CookieWait          = 42
 	CookieProperties    = 43
 	Transaction         = 44
+	RetainedOwner       = 45
 	Account             = 50
 )
 

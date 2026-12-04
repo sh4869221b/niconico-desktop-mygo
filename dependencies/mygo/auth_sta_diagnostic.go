@@ -45,18 +45,67 @@ func (m CookiesModule) DiagnosticAuthCookieReader(timing *DiagnosticAuthSTATimin
 		if err != nil {
 			return nil, err
 		}
-		values := make([]Cookie, 0, len(rows))
-		for _, c := range rows {
-			values = append(values, Cookie{c.Name, c.Value, strings.ToLower(c.Domain), c.Path, c.Expires, c.Secure, c.HTTPOnly, CookieSameSite(c.SameSite)})
-		}
-		slices.SortStableFunc(values, func(a, b Cookie) int {
-			if c := strings.Compare(a.Domain, b.Domain); c != 0 {
-				return c
-			}
-			return strings.Compare(a.Path, b.Path)
-		})
-		return values, nil
+		return diagnosticAuthCookies(rows), nil
 	}, nil
+}
+
+func diagnosticAuthCookies(rows []platform.Cookie) []Cookie {
+	values := make([]Cookie, 0, len(rows))
+	for _, c := range rows {
+		values = append(values, Cookie{c.Name, c.Value, strings.ToLower(c.Domain), c.Path, c.Expires, c.Secure, c.HTTPOnly, CookieSameSite(c.SameSite)})
+	}
+	slices.SortStableFunc(values, func(a, b Cookie) int {
+		if c := strings.Compare(a.Domain, b.Domain); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Path, b.Path)
+	})
+	return values
+}
+
+// DiagnosticRetainedAuthSTA owns one opt-in controller for periodic checks.
+type DiagnosticRetainedAuthSTA struct {
+	owner *platform.DiagnosticRetainedAuth
+}
+
+// StartDiagnosticRetainedAuthSTA snapshots the named store on the application
+// thread and starts the owner asynchronously. WaitReady is for a worker.
+func (m CookiesModule) StartDiagnosticRetainedAuthSTA() (*DiagnosticRetainedAuthSTA, error) {
+	var owner *platform.DiagnosticRetainedAuth
+	var result error
+	onMain(func() {
+		store, err := m.s.dataStore()
+		if err != nil {
+			result = authsta.FromError(authsta.Store, err)
+			return
+		}
+		app, ok := backend().App().(interface {
+			NewDiagnosticRetainedAuth(platform.DataStore) (*platform.DiagnosticRetainedAuth, error)
+		})
+		if !ok {
+			return
+		}
+		owner, result = app.NewDiagnosticRetainedAuth(store)
+	})
+	if result != nil {
+		return nil, result
+	}
+	if owner == nil {
+		return nil, authsta.Reject(authsta.Bridge)
+	}
+	return &DiagnosticRetainedAuthSTA{owner: owner}, nil
+}
+
+func (a *DiagnosticRetainedAuthSTA) WaitReady() error      { return a.owner.Ready() }
+func (a *DiagnosticRetainedAuthSTA) Stop()                 { a.owner.Stop() }
+func (a *DiagnosticRetainedAuthSTA) Done() <-chan struct{} { return a.owner.Done }
+
+func (a *DiagnosticRetainedAuthSTA) Read(ctx context.Context, f CookieFilter, timing *DiagnosticAuthSTATiming) ([]Cookie, error) {
+	rows, err := a.owner.Read(ctx, f.URL, f.Name, timing)
+	if err != nil {
+		return nil, err
+	}
+	return diagnosticAuthCookies(rows), nil
 }
 
 // DiagnosticAuthSTAStatus exposes numeric fields only. Verification can be

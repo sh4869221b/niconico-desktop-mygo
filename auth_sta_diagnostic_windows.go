@@ -26,8 +26,19 @@ func authQPC() int64 {
 }
 
 func (b *browser) tryDiagnosticAuthTick() bool {
-	if os.Getenv("MYGO_AUTH_STA") != "1" || b.loginSTAUnavailable {
+	mode := os.Getenv("MYGO_AUTH_STA")
+	if (mode != "1" && mode != "2") || b.loginSTAUnavailable {
 		return false
+	}
+	var warm *mygo.DiagnosticRetainedAuthSTA
+	if mode == "2" {
+		if b.authWarm.session != b.session && b.authWarm.owner != nil {
+			b.retireDiagnosticAuthSTA()
+		}
+		if !b.authWarm.available() {
+			return false
+		}
+		warm = b.authWarm.owner
 	}
 	if b.loginClosing() || b.loginBusy || b.session == nil || b.official || b.openingOfficial {
 		return true
@@ -40,7 +51,15 @@ func (b *browser) tryDiagnosticAuthTick() bool {
 	b.checkLoginWith(func(ctx context.Context, normal catalog, check uint64, timing *mygo.DiagnosticAuthSTATiming) (loginState, bool) {
 		defer authDiagnosticInFlight.Store(false)
 		finishSnapshot := timing.Begin(mygo.DiagnosticAuthSnapshot)
-		read, err := session.Cookies.DiagnosticAuthCookieReader(timing)
+		var read func(context.Context, mygo.CookieFilter) ([]mygo.Cookie, error)
+		var err error
+		if warm != nil {
+			read = func(ctx context.Context, filter mygo.CookieFilter) ([]mygo.Cookie, error) {
+				return warm.Read(ctx, filter, timing)
+			}
+		} else {
+			read, err = session.Cookies.DiagnosticAuthCookieReader(timing)
+		}
 		finishSnapshot()
 		if err != nil {
 			authSTAResult(check, start, false, err, false)
@@ -65,14 +84,24 @@ func (b *browser) tryDiagnosticAuthTick() bool {
 			detail = ctx.Err()
 		}
 		authSTAResult(check, start, cookieRead && available, detail, state == loginUnknown)
+		if warm != nil && cookieRead {
+			reused := 0
+			if available {
+				reused = 1
+			}
+			log.Printf("auth_sta_reuse %d %d %d", check, start, reused)
+		}
 		return state, available
 	}, 2)
+	if warm != nil {
+		b.authWarm.check = b.loginCheck
+	}
 	return true
 }
 
 func authCheckTiming(source int) func() {
 	mode := os.Getenv("MYGO_AUTH_STA")
-	if mode != "0" && mode != "1" {
+	if mode != "0" && mode != "1" && mode != "2" {
 		return func() {}
 	}
 	start := authQPC()

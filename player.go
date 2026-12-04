@@ -197,6 +197,7 @@ func (b *browser) openPlayerWithHistoryTarget(raw string, mode playbackMode, his
 	if route.kind != screenVideo {
 		return
 	}
+	b.diagnosticAuthPlaybackStarting()
 	b.playbackRequest++
 	request := b.playbackRequest
 	b.nativeOpenQueued = mode == nativePlayback
