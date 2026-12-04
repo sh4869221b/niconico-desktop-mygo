@@ -51,6 +51,7 @@ type nativePlayer struct {
 	videoID               string
 	handoffKnown          bool
 	retryAt               time.Duration
+	sharePositionInvalid  bool
 	retryPaused           bool
 	showKeys              bool
 	displayPending        bool
@@ -320,7 +321,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 					b.saveNativeDisplay()
 					n.follow.positioned = false
 				}
-				p.drawSharing(c, nil)
+				p.drawNativeSharing(c, n)
 				if n.loadingStream {
 					label := "一時停止"
 					if n.pauseRequested {
@@ -390,6 +391,9 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 		} else {
 			current = s.Position()
 		}
+		// Reuse the position already sampled for video and controls. The
+		// share button samples again only when it is activated.
+		n.sharePositionInvalid = !validPlayerShareTime(current.Seconds())
 		compact := w < 780
 		var body ui.Element
 		if compact {
