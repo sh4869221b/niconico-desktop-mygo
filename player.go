@@ -16,6 +16,7 @@ const webTitleDOMInterval = 2 * time.Second
 const maxTitleLookups = 3
 
 type playerWindow struct {
+	themeCache             appThemeCache
 	win                    *mygo.Window
 	view                   *mygo.WebView
 	mode                   playbackMode

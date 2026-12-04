@@ -23,6 +23,7 @@ const appName = "Niconico Desktop MyGo"
 var version = "dev"
 
 type browser struct {
+	themeCache                    appThemeCache
 	win                           *mygo.Window
 	web                           *mygo.WebView
 	source, title, status         string
@@ -655,7 +656,7 @@ func (b *browser) copyCurrent() {
 }
 
 func (b *browser) draw(c *ui.Context) {
-	c.SetTheme(readableAppTheme(c.Theme()))
+	c.SetTheme(b.themeCache.theme(c.Theme()))
 	b.focusRegionShortcut(c)
 	t := c.Theme()
 	ui.Column(c).Fill().Background(t.Background).Children(func() {
