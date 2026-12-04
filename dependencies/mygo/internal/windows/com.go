@@ -58,8 +58,19 @@ func comCallFloat32(obj uintptr, i int, f float32) uintptr {
 
 func failed(hr uintptr) bool { return int32(uint32(hr)) < 0 }
 
+type hresultFailure struct {
+	operation string
+	code      uint32
+}
+
+func (e hresultFailure) Error() string {
+	return fmt.Sprintf("mygo: %s failed (HRESULT %#08x)", e.operation, e.code)
+}
+
+func (e hresultFailure) HRESULT() uint32 { return e.code }
+
 func hresultError(what string, hr uintptr) error {
-	return fmt.Errorf("mygo: %s failed (HRESULT %#08x)", what, uint32(hr))
+	return hresultFailure{operation: what, code: uint32(hr)}
 }
 
 func addRef(obj uintptr) {

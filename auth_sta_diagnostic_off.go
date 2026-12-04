@@ -5,3 +5,5 @@ package main
 func (b *browser) tryDiagnosticAuthTick() bool { return false }
 
 func authCheckTiming(int) func() { return func() {} }
+
+func authSTADisposition(uint64, int) {}

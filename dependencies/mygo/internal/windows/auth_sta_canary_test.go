@@ -86,6 +86,8 @@ func TestAuthSTASyntheticSharedProfile(t *testing.T) {
 		t.Fatal("creating disposable WebView2 directory")
 	}
 
+	config := webViewEnvironmentConfig{userData: dir, language: "en-US"}
+
 	var processMu sync.Mutex
 	var processes []syscall.Handle
 	trackingClosed := false
@@ -147,7 +149,7 @@ func TestAuthSTASyntheticSharedProfile(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			runAuthSTA(context.Background(), dir, "MyGoSTAProbe", jobs, ready, watchBrowser)
+			runAuthSTA(context.Background(), config, "MyGoSTAProbe", jobs, ready, watchBrowser)
 		}()
 		stop := sync.OnceValue(func() bool {
 			close(jobs)
@@ -195,7 +197,7 @@ func TestAuthSTASyntheticSharedProfile(t *testing.T) {
 	defer cancel()
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		values, err := readAuthSTAWithObserver(ctx, dir, "MyGoSTAProbe", "https://"+staProbeDomain+"/", staProbeCookie, watchBrowser)
+		values, err := readAuthSTAWithObserver(ctx, config, "MyGoSTAProbe", "https://"+staProbeDomain+"/", staProbeCookie, watchBrowser)
 		if err != nil {
 			trackingUncertain = true
 			t.Fatal(err)
@@ -210,7 +212,7 @@ func TestAuthSTASyntheticSharedProfile(t *testing.T) {
 	}
 	canceled, stop := context.WithCancel(context.Background())
 	stop()
-	if _, err := readAuthSTA(canceled, dir, "MyGoSTAProbe", "https://"+staProbeDomain+"/", staProbeCookie); !errors.Is(err, context.Canceled) {
+	if _, err := readAuthSTA(canceled, config, "MyGoSTAProbe", "https://"+staProbeDomain+"/", staProbeCookie); !errors.Is(err, context.Canceled) {
 		t.Fatal("app transaction accepted an already canceled request")
 	}
 

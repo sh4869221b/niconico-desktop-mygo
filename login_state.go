@@ -63,7 +63,7 @@ func (b *browser) checkLogin() {
 	b.checkLoginWith(nil, 0)
 }
 
-func (b *browser) checkLoginWith(probe func(context.Context, catalog) (loginState, bool), source int) {
+func (b *browser) checkLoginWith(probe func(context.Context, catalog, uint64) (loginState, bool), source int) {
 	if b.closed || b.session == nil {
 		return
 	}
@@ -89,9 +89,10 @@ func (b *browser) checkLoginWith(probe func(context.Context, catalog) (loginStat
 		if probe == nil {
 			state = b.catalog.checkLogin(ctx)
 		} else {
-			state, valid = probe(ctx, b.catalog)
+			state, valid = probe(ctx, b.catalog, check)
 		}
 		finishTiming()
+		disposition := 0
 		mygo.RunOnMain(func() {
 			if b.closed || b.loginCheck != check {
 				return
@@ -100,8 +101,10 @@ func (b *browser) checkLoginWith(probe func(context.Context, catalog) (loginStat
 			b.loginBusy = false
 			if valid {
 				b.loginState = state
+				disposition = 1
 			} else {
 				b.loginSTAUnavailable = true
+				disposition = 2
 			}
 			b.scheduleDeferredLogin()
 			if valid && retryList && !b.official && b.epoch == epoch {
@@ -109,6 +112,9 @@ func (b *browser) checkLoginWith(probe func(context.Context, catalog) (loginStat
 			}
 			b.win.Invalidate()
 		})
+		if probe != nil {
+			authSTADisposition(check, disposition)
+		}
 	}()
 }
 

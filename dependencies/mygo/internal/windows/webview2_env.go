@@ -22,45 +22,45 @@ const webViewBuilt = true
 // backendName is the backend's Name.
 const backendName = "windows/webview2"
 
-// createEnvironment starts creating the WebView2 environment, in language,
-// the app's (envOptions), or the system's for "", with the browser's
-// additional arguments args; done runs on the main thread with it, and
-// whether it has args, or with an error. An official loader next to the
-// executable reads WebView2's environment variables itself. Without one,
-// the runtime's client library does not, so WEBVIEW2_USER_DATA_FOLDER
-// replaces the user data folder and WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
-// are appended to args. A runtime that fails to create one with the
-// options is asked for one without them.
-func createEnvironment(userData, language, args string, done func(env uintptr, withArgs bool, err error)) error {
-	// An official loader next to the executable wins, and reads WebView2's
-	// environment variables itself; the runtime's client library does not.
+// createEnvironment starts creating WebView2 and reports the configuration
+// actually accepted. A runtime that rejects options is asked again without them.
+func createEnvironment(config webViewEnvironmentConfig, done func(uintptr, webViewEnvironmentConfig, error)) error {
+	// The official loader handles its own environment overrides. The runtime
+	// client library needs these two options applied by the host.
 	loader := loaderProc()
 	if loader == nil {
 		var extra string
-		userData, extra = loaderVariables(os.Getenv, executableDir, userData)
+		config.userData, extra = loaderVariables(os.Getenv, executableDir, config.userData)
 		switch {
-		case args == "":
-			args = extra
+		case config.arguments == "":
+			config.arguments = extra
 		case extra != "":
-			args += " " + extra
+			config.arguments += " " + extra
 		}
 	}
-	options := language != "" || args != ""
-	without := func(env uintptr, err error) { done(env, false, err) }
-	err := createEnvironmentWith(loader, userData, language, args, func(env uintptr, err error) {
-		if err != nil && options {
-			// A runtime that takes no options of ours: one without them,
-			// in the language of the system.
-			log.Printf("%v; creating it again without its language and arguments", err)
-			if err := createEnvironmentWith(loader, userData, "", "", without); err != nil {
-				without(0, err)
+	return createEnvironmentAttempt(config, func(c webViewEnvironmentConfig, completed func(uintptr, error)) error {
+		return createEnvironmentWith(loader, c.userData, c.language, c.arguments, completed)
+	}, done)
+}
+
+func createEnvironmentAttempt(config webViewEnvironmentConfig, create func(webViewEnvironmentConfig, func(uintptr, error)) error, done func(uintptr, webViewEnvironmentConfig, error)) error {
+	hasOptions := config.language != "" || config.arguments != ""
+	defaults := webViewEnvironmentConfig{userData: config.userData}
+	retry := func() error {
+		return create(defaults, func(env uintptr, err error) { done(env, defaults, err) })
+	}
+	err := create(config, func(env uintptr, err error) {
+		if err != nil && hasOptions {
+			log.Print("mygo: WebView2 environment options failed; retrying with defaults")
+			if err := retry(); err != nil {
+				done(0, defaults, err)
 			}
 			return
 		}
-		done(env, args != "", err)
+		done(env, config, err)
 	})
-	if err != nil && options {
-		return createEnvironmentWith(loader, userData, "", "", without)
+	if err != nil && hasOptions {
+		return retry()
 	}
 	return err
 }
@@ -230,15 +230,17 @@ func (b *Backend) startEnvironment(o *platform.WindowOptions) error {
 	// What the first page asked for counts from now, so that a page shown
 	// while the environment is being made isn't told it is too late.
 	b.envUnthrottled, b.envAutoplay = unthrottled, autoplay
-	err := createEnvironment(userData, language, browserArguments(unthrottled, autoplay), func(env uintptr, withArgs bool, err error) {
+	config := webViewEnvironmentConfig{userData: userData, language: language, arguments: browserArguments(unthrottled, autoplay)}
+	err := createEnvironment(config, func(env uintptr, accepted webViewEnvironmentConfig, err error) {
 		b.env, b.envErr = env, err
-		if err != nil || !withArgs {
+		if err != nil || accepted.arguments == "" {
 			b.envUnthrottled, b.envAutoplay = false, false
 		}
 		if err != nil {
 			log.Print(err)
 			b.envResult.Store(2)
 		} else {
+			b.envConfig = accepted
 			b.envResult.Store(1)
 		}
 		waiters := b.envWaiters

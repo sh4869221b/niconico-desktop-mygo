@@ -37,28 +37,31 @@ func (b *browser) tryDiagnosticAuthTick() bool {
 	}
 	session := b.session
 	start := authQPC()
-	b.checkLoginWith(func(ctx context.Context, normal catalog) (loginState, bool) {
+	b.checkLoginWith(func(ctx context.Context, normal catalog, check uint64) (loginState, bool) {
 		defer authDiagnosticInFlight.Store(false)
 		read, err := session.Cookies.DiagnosticAuthCookieReader()
 		if err != nil {
-			log.Printf("auth_sta %d %d %d", start, authQPC(), 0)
+			authSTAResult(check, start, false, err, false)
 			return loginUnknown, false
 		}
 		probe := normal
-		available := true
+		var cookieErr error
+		cookieRead := false
 		probe.session = func(target string) (*http.Cookie, error) {
 			return readSessionCookie(func(f mygo.CookieFilter) ([]mygo.Cookie, error) {
+				cookieRead = true
 				cookies, err := read(ctx, f)
-				available = err == nil
+				cookieErr = err
 				return cookies, err
 			}, target, time.Now())
 		}
 		state := probe.checkLogin(ctx)
-		outcome := 1
-		if !available {
-			outcome = 0
+		available := cookieErr == nil
+		detail := cookieErr
+		if detail == nil && state == loginUnknown {
+			detail = ctx.Err()
 		}
-		log.Printf("auth_sta %d %d %d", start, authQPC(), outcome)
+		authSTAResult(check, start, cookieRead && available, detail, state == loginUnknown)
 		return state, available
 	}, 2)
 	return true
@@ -71,4 +74,23 @@ func authCheckTiming(source int) func() {
 	}
 	start := authQPC()
 	return func() { log.Printf("auth_check %d %d %d", source, start, authQPC()) }
+}
+
+func authSTAResult(check uint64, start int64, available bool, err error, accountUnavailable bool) {
+	end := authQPC()
+	success := 0
+	if available {
+		success = 1
+	}
+	stage, reason, hasHRESULT, hresult := mygo.DiagnosticAuthSTAStatus(err, accountUnavailable)
+	nativeCode := 0
+	if hasHRESULT {
+		nativeCode = 1
+	}
+	log.Printf("auth_sta %d %d %d", start, end, success)
+	log.Printf("auth_sta_detail %d %d %d %d %d %d %d", check, start, end, stage, reason, nativeCode, hresult)
+}
+
+func authSTADisposition(check uint64, disposition int) {
+	log.Printf("auth_sta_apply %d %d %d", check, authQPC(), disposition)
 }

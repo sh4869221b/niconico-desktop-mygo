@@ -16,6 +16,12 @@ import (
 	"github.com/egoist/mygo/internal/platform"
 )
 
+// webViewEnvironmentConfig records the inputs accepted by the loader, after
+// any retry without options. It contains no native handles.
+type webViewEnvironmentConfig struct {
+	userData, language, arguments string
+}
+
 // Backend is the Windows (Win32 + WebView2) implementation of
 // platform.Backend.
 type Backend struct {
@@ -45,6 +51,7 @@ type Backend struct {
 	// The WebView2 environment is created asynchronously, when the first
 	// window that shows a web page needs it; windows wait.
 	env        uintptr
+	envConfig  webViewEnvironmentConfig
 	envErr     error
 	envStarted bool
 	envWaiters []func()

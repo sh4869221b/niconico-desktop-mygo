@@ -37,9 +37,11 @@ paths. A periodic probe is skipped while the official page is active or
 opening. The ordinary build ignores the option.
 
 Each probe creates and retires one hidden controller with the main
-environment's directory and the named session's profile. It accepts the
-standard environment configuration and rechecks the effective directory
-before creating a controller. The HTTP status request remains in the
+environment's directory and the named session's profile. It uses the accepted directory, language and browser
+arguments from the original environment creation, including a successful
+fallback with default options. Before creating a controller it verifies the
+effective directory. Environment overrides already rejected by the probe
+continue to produce a safe fallback. The HTTP status request remains in the
 normal in-process worker, with the same endpoint rules. The UI receives
 the login-state result. The probe preserves the previous status and goes
 back to the deferral arm on an environment or cookie transport failure.
@@ -67,8 +69,7 @@ danmaku and comment panel. Use one short startup and shutdown check per
 arm before comparing several warm periodic ticks. Exercise manual refresh,
 a currently authorized playback, and official page session synchronization
 under the approved account procedure. Treat a fallback as ineligible for
-performance comparison. The diagnostic writes a bounded numeric QPC start,
-end and success flag per attempted periodic check to stderr. Use separate
+performance comparison. The diagnostic writes a fixed number of numeric records per attempted periodic check to stderr. Use separate
 Windows app Present timing and process sampling to compare startup, CPU,
 memory and frame gaps. The auth timestamps alone cannot establish a
 rendering gap, physical display behavior, or audio behavior.
@@ -107,3 +108,65 @@ directory. Check for three PASS results, no retirement timeout or
 directory-deletion failure, and note any WebView2 class-unregistration
 warning such as 1411. Use the regular Windows app-approval process before
 moving to signed-in A/B.
+
+### Diagnosing the first dedicated check
+
+The original probe rejected a nonempty language list. MyGo sets that list
+during ordinary startup, before creating the original WebView2 environment.
+This explained a source-level rejection in the application path even
+though the synthetic probe, which previously supplied no language, worked.
+The earlier application receipt carried no failure stage. Use the new
+receipt to confirm how far the next trial gets.
+
+`auth_sta_detail check start end stage reason has_hresult hresult` records
+the operation. The HRESULT is an unsigned decimal value. When
+`has_hresult` is 0, the last field is a placeholder. A native call can
+return 0 and still provide no object, so `has_hresult=1` with HRESULT 0
+does not mark success. `auth_sta_apply check qpc disposition` records the
+UI dispatch result, with 0 for dropped or superseded, 1 for accepted, and
+2 for preserving the previous display state and reverting to deferral.
+The original `auth_sta` success flag covers the dedicated cookie transport.
+An account verification failure following a successful transport is
+reported separately by stage 50 and does not trigger the STA fallback.
+
+| Stage | Meaning |
+|---|---|
+| 10–14 | Bridge/dispatch, session store, main environment availability, configuration override, or missing accepted configuration, respectively |
+| 20–21 | STA COM initialization or native host window |
+| 22–24 | Environment request, completion, or message-pump deadline |
+| 25–27 | Profile-capable interface, effective-directory query, or directory mismatch |
+| 28–30 | Controller request, completion, or message-pump deadline |
+| 31–33 | Core view, Cookie Manager, or synthetic browser observation |
+| 40–44 | Cookie request, completion, wait, properties, or transaction cancellation |
+| 50 | Account verification after the transport, or a context failure at that boundary |
+
+| Reason | Meaning |
+|---|---|
+| 0 | Completed |
+| 1 | Failure without an HRESULT |
+| 2 | Native result recorded |
+| 3 | Local message-pump deadline |
+| 4 | Canceled |
+| 5 | Account-check context deadline |
+| 6 | Prerequisite rejected |
+| 7 | Account verification unavailable |
+
+The operator needs the numeric records only. The original UI and the probe
+each own their COM objects. The probe completes callbacks on its own STA and
+releases references there. Its environment, controller and Cookie waits
+have separate eight-second pump limits. The account context is 15 seconds.
+An already-issued native request can still drain after cancellation, so
+those limits are not a single end-to-end timeout. This revision does not
+change them. A native wait expiry is distinguished from an immediate
+HRESULT or a configuration rejection.
+
+For the shortest application check, open one authorized diagnostic app
+with the existing profile and `MYGO_AUTH_STA=1`. No playback or account
+changes are needed. Leave the normal app view open through its first
+60-second periodic tick. Retain one matching `auth_sta_detail` and
+`auth_sta_apply` pair, then close gracefully. If disposition is 2 or the
+pair is incomplete, stop the experiment there. Qualify the dedicated
+path before doing another timed playback A/B. The configuration-selection
+unit test and the disposable-profile canary now also cover a nonempty
+language and can be run with
+`-run '^TestAuthSTA(ApplicationAcceptsConfiguredLanguage|EnvironmentUsesAcceptedOptions|SyntheticSharedProfile)$'`.
