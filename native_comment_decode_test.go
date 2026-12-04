@@ -28,7 +28,11 @@ func TestLargeCommentDecodeKeepsOnlyTheFirstValidRowsInThreadOrder(t *testing.T)
 	}
 	var want []timedComment
 	for _, thread := range body.Threads {
-		want = appendNativeComments(want, thread.Comments, nativeCommentLimit, "sm9")
+		for _, row := range thread.Comments {
+			if len(want) < nativeCommentLimit {
+				want = appendNativeComment(want, row, "sm9")
+			}
+		}
 	}
 	if !reflect.DeepEqual(got, want) || !strings.HasSuffix(got[nativeCommentLimit-1].Body, "7499") {
 		t.Fatal("bounded decoder changed the selected rows, ordering or text")
@@ -68,7 +72,8 @@ func TestDiscardedCommentTypesMatchOrdinaryDecoder(t *testing.T) {
 		`[]`, `1`, `true`, `"string"`,
 	} {
 		var ordinary timedComment
-		if err := json.Unmarshal([]byte(row), &ordinary); (err == nil) != (validateDiscardedComments([]byte(row)) == nil) {
+		var discarded discardedComment
+		if err := json.Unmarshal([]byte(row), &ordinary); (err == nil) != (json.Unmarshal([]byte(row), &discarded) == nil) {
 			t.Errorf("type check differs from ordinary decoder for %s: %v", row, err)
 		}
 	}
@@ -89,6 +94,45 @@ func TestLargeCommentDecodeAcceptsEscapedCommentFieldAndNestedUnknownValues(t *t
 	if err != nil || len(rows) != 1 || rows[0].Body != "kept" || rows[0].VposMs != 2 {
 		t.Fatalf("escaped key or surrounding data changed decoding: %+v, %v", rows, err)
 	}
+}
+
+func TestStreamCommentRowsPreservesDocumentDepth(t *testing.T) {
+	for _, levels := range []int{9993, 9994, 9995, 10000} {
+		t.Run(fmt.Sprint(levels), func(t *testing.T) {
+			value := strings.Repeat("[", levels) + "0" + strings.Repeat("]", levels)
+			data := largeCommentResponse(`[{"comments":[{"body":"kept","unknown":`+value+`}]}]`, 200)
+			want, wantErr := bulkCommentRows(data, "sm9")
+			got, gotErr := decodeNativeCommentRows(data, "sm9")
+			if !errors.Is(gotErr, wantErr) || !reflect.DeepEqual(got, want) {
+				t.Fatalf("whole-document depth parity: bulk=%v streamed=%v", wantErr, gotErr)
+			}
+		})
+	}
+}
+
+func FuzzStreamCommentRows(f *testing.F) {
+	for _, seed := range []string{
+		`{"meta":{"status":200},"data":{"threads":[{"comments":[{"body":"a","vposMs":2,"commands":["red",null],"userId":"42"}]}]}}`,
+		`{"meta":{"status":200},"data":{"threads":[null,{},{"comments":null}]},"ignored":{"nested":[{}]}}`,
+		`{"data":{"threads":[{"comments":[{"body":"one","commands":["red"]}],"COMMENTS":[{"vposMs":3,"commands":[null]}]}]},"meta":{"status":200}}`,
+		`{"data":{"threads":[{"comments":[{"body":"one","commands":["red"],"commands":[null],"BODY":null}]}]},"meta":{"status":200}}`,
+		`{"meta":{"status":200},"data":{"threads":[{"comments":[{"body":"one"}]}]},"DATA":{"threads":[{"comments":[{"vposMs":4}]}]}}`,
+		`{"meta":{"status":200},"data":{"threads":[{"c\u006fmments":[{"body":"escaped \"key\"","userId":false}]}]}}`,
+		`{"data":{"threads":[{"comments":[{"body":1,"body":"valid later"}]}]},"meta":{"status":200}}`,
+		`{"meta":{"status":503},"data":{}}`, `{"meta":{"status":200}} {}`, `{"meta":{"status":200},}`,
+	} {
+		f.Add([]byte(seed))
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		want, wantErr := bulkCommentRows(data, "sm9")
+		got, gotErr := streamCommentRows(data, "sm9")
+		if gotErr == errRepeatedCommentArray {
+			got, gotErr = bulkCommentRows(data, "sm9")
+		}
+		if !errors.Is(gotErr, wantErr) || !reflect.DeepEqual(got, want) {
+			t.Fatalf("bulk %v (%d rows), streamed %v (%d rows)", wantErr, len(want), gotErr, len(got))
+		}
+	})
 }
 
 func TestNativeCommentRequestKeepsSizeBoundAndHonorsCancellation(t *testing.T) {
@@ -128,6 +172,6 @@ func repeatedCommentJSON(n int, name string, at int) string {
 
 func largeCommentResponse(threads string, status int) []byte {
 	// Closing braces in a quoted value also count in the cheap upper
-	// bound, guaranteeing that these cases exercise the chunked decoder.
-	return []byte(fmt.Sprintf(`{"data":{"threads":%s},"padding":"%s","meta":{"status":%d}}`, threads, strings.Repeat("}", chunkedCommentThreshold), status))
+	// bound, guaranteeing that these cases exercise the streaming decoder.
+	return []byte(fmt.Sprintf(`{"data":{"threads":%s},"padding":"%s","meta":{"status":%d}}`, threads, strings.Repeat("}", largeCommentResponseBytes), status))
 }
