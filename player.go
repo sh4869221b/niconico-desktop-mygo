@@ -12,6 +12,7 @@ import (
 )
 
 const webSourceInterval = 500 * time.Millisecond
+const webTitleDOMInterval = 2 * time.Second
 const maxTitleLookups = 3
 
 type playerWindow struct {
@@ -77,6 +78,7 @@ type playerDocument struct {
 	source, video, title string
 	titleAttempts        int
 	titleRetryAt         time.Time
+	nextTitleDOM         time.Time
 	cancelTitleLookup    context.CancelFunc
 }
 
@@ -110,6 +112,7 @@ func (d *playerDocument) resetTitleLookup() {
 	d.stopTitleLookup()
 	d.revision++
 	d.titleAttempts, d.titleRetryAt = 0, time.Time{}
+	d.nextTitleDOM = time.Time{}
 }
 
 func (d *playerDocument) stopTitleLookup() {
@@ -167,6 +170,11 @@ func (b *browser) openPlayer(raw string) { b.openPlayerMode(raw, b.playMode) }
 type playbackPage interface {
 	IsLoading() bool
 	URL() string
+}
+
+type playbackTitlePage interface {
+	playbackPage
+	EvalContext(context.Context, string) (any, error)
 }
 
 // A bare watch link is a request to bring the existing video forward. Even
@@ -653,7 +661,12 @@ func (b *browser) observePlayerPage(p *playerWindow, page *mygo.Page, active fun
 			return
 		}
 	}
-	if d.video == "" || d.title != "" {
+	b.observePlayerTitle(p, page, route, raw, active)
+}
+
+func (b *browser) observePlayerTitle(p *playerWindow, page playbackTitlePage, route screenRoute, raw string, active func() bool) {
+	d := &p.document
+	if !active() || d.video == "" || d.title != "" {
 		return
 	}
 
@@ -661,22 +674,30 @@ func (b *browser) observePlayerPage(p *playerWindow, page *mygo.Page, active fun
 	applyTitle := func(title string) {
 		if active() && routeFor(page.URL()).link == video && !page.IsLoading() && d.acceptTitle(revision, video, title) {
 			p.webHistoryPending = !b.recordVideo(p, video, d.title)
-			p.setWebTitle()
+			if p.win != nil {
+				p.setWebTitle()
+			}
 		}
 	}
-	// Read the ID and title from the same watch response. The document title
-	// and URL can change independently during a same-document navigation.
-	ctx, cancel := context.WithTimeout(context.Background(), webSourceInterval)
-	value, err := page.EvalContext(ctx, `(() => {
-		try {
-			const data = JSON.parse(document.querySelector('meta[name="server-response"]').content);
-			const video = data.data.response.$watchV4.data.video;
-			return [location.href, video.id, video.title.slice(0, 1024)];
-		} catch { return null; }
-	})()`)
-	cancel()
-	if err == nil {
-		applyTitle(watchResponseTitle(value, raw, route.key))
+	now := time.Now()
+	if !now.Before(d.nextTitleDOM) {
+		// The watch response can stay on an old video or be missing
+		// across many source checks. Keep trying, with a separate cadence.
+		// Read ID and title together so a stale watch response cannot be
+		// mistaken for the new page's metadata.
+		d.nextTitleDOM = now.Add(webTitleDOMInterval)
+		ctx, cancel := context.WithTimeout(context.Background(), webSourceInterval)
+		value, err := page.EvalContext(ctx, `(() => {
+			try {
+				const data = JSON.parse(document.querySelector('meta[name="server-response"]').content);
+				const video = data.data.response.$watchV4.data.video;
+				return [location.href, video.id, video.title.slice(0, 1024)];
+			} catch { return null; }
+		})()`)
+		cancel()
+		if err == nil {
+			applyTitle(watchResponseTitle(value, raw, route.key))
+		}
 	}
 	if !active() || d.revision != revision || routeFor(page.URL()).link != video {
 		return
@@ -689,7 +710,7 @@ func (b *browser) observePlayerPage(p *playerWindow, page *mygo.Page, active fun
 	}
 	go func() {
 		result, err := b.catalog.video(lookupCtx, route)
-		mygo.RunOnMain(func() {
+		b.onCatalogMain(func() {
 			if active() && d.finishTitleLookup(revision, video, time.Now()) && err == nil {
 				applyTitle(result.title)
 			}
