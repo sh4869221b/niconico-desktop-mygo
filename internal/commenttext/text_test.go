@@ -3,6 +3,7 @@ package commenttext
 import (
 	"strings"
 	"testing"
+	"unsafe"
 )
 
 func TestDanmakuPreservesCommentArt(t *testing.T) {
@@ -37,5 +38,41 @@ func TestListTruncationMarker(t *testing.T) {
 	lines := strings.Repeat("行\n", 63) + "末尾"
 	if got := List(lines + "\r\n次"); got != lines+"…" {
 		t.Fatal("missing truncation marker at the line limit")
+	}
+}
+
+func TestListAndOverlayShortText(t *testing.T) {
+	for _, tc := range []struct {
+		name, input, list, overlay string
+	}{
+		{"spacing", "　あ！  b\n c\n", "　あ！  b\n c\n", "　あ！  b\n c\n"},
+		{"blank", " 　\n \n", "", ""},
+		{"controls", "A\tB\r\n\rC\u0080\x00D", "A　B\n\nCD", "A　B\n\nCD"},
+		{"invalid UTF-8", "あ\xffい\xef\xbf\xbd", "あ�い�", "あ�い�"},
+		{"overlay maximum", strings.Repeat("a", 240), strings.Repeat("a", 240), strings.Repeat("a", 240)},
+		{"overlay overflow", strings.Repeat("あ", 241), strings.Repeat("あ", 241), strings.Repeat("あ", 240)},
+		{"line limit", strings.Repeat("x\n", 12), strings.Repeat("x\n", 12), strings.Repeat("x\n", 11) + "x"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			list := List(tc.input)
+			if list != tc.list {
+				t.Errorf("list = %q, want %q", list, tc.list)
+			}
+			if overlay := Overlay(list); overlay != tc.overlay {
+				t.Errorf("overlay = %q, want %q", overlay, tc.overlay)
+			}
+		})
+	}
+}
+
+func TestShortTextReusesStorageAndTruncationDropsOriginal(t *testing.T) {
+	short := strings.Clone("　さくら  \nコメント")
+	if list := List(short); unsafe.StringData(list) != unsafe.StringData(short) ||
+		unsafe.StringData(Overlay(list)) != unsafe.StringData(short) {
+		t.Fatal("plain short text was copied")
+	}
+	large := strings.Repeat("あ", 1<<18)
+	if got := Overlay(large); len(got) != 240*3 || unsafe.StringData(got) == unsafe.StringData(large) {
+		t.Fatal("truncation retained the large original storage")
 	}
 }
