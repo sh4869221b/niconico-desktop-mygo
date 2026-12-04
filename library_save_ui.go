@@ -34,6 +34,11 @@ func (b *browser) submitLibrarySave(request librarySaveRequest) bool {
 	}
 	before := b.librarySaves.message
 	accepted := b.librarySaves.submit(request)
+	if accepted {
+		// A different saver can still be draining after the library was
+		// ready. Any newly accepted edit makes that previous answer stale.
+		b.libraryCloseReady = false
+	}
 	if b.win != nil && (accepted || b.librarySaves.message != before) {
 		b.win.Invalidate()
 	}
@@ -47,12 +52,14 @@ func (b *browser) receiveLibrarySave(s *librarySaveSession, result librarySaveRe
 	wasFailed := s.failed
 	s.receive(result)
 	if result.err != nil {
+		b.cancelAppSaveClose()
 		if !wasFailed {
 			b.statusAnnouncements = append(b.statusAnnouncements, s.message)
 		}
 	} else {
 		if result.request.edit != nil {
 			b.data = result.library
+			b.invalidateLibraryLists()
 			b.forgetRemovedPlayerPreviousView()
 		}
 		if complete := result.request.complete; complete != nil {
@@ -69,12 +76,13 @@ func (b *browser) receiveLibrarySave(s *librarySaveSession, result librarySaveRe
 }
 
 func (b *browser) finishLibraryClose(s *librarySaveSession) {
+	wasClosing := !s.closeBy.IsZero()
 	if s.finishClose(time.Now()) {
 		b.libraryCloseReady = true
-		if b.win != nil {
-			b.win.Close()
-		}
+	} else if wasClosing && s.closeBy.IsZero() {
+		b.cancelAppSaveClose()
 	}
+	b.continueAppSaveClose()
 }
 
 func (b *browser) requestLibraryClose() bool {

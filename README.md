@@ -51,6 +51,8 @@ Windows の警告は、取得方法や端末のポリシーによって異なり
 
 ZIP / Scoop の初回表示の比較手順と検証状況は [検証記録](https://github.com/sh4869221b/niconico-desktop-mygo/blob/main/docs/validation/issue-59.md) にあります。
 
+クラッシュのアドレスを調べる場合は、同じリリースの[デバッグ成果物と照合手順](docs/release-symbols.md)を使用してください。
+
 ## 再生プレーヤーの選択
 
 上部の「設定」から選択できます。切り替えは次に動画を開くときに反映され、アプリを閉じても保持されます。どちらも再生は別ウィンドウです。

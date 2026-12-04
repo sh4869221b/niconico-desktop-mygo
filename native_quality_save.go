@@ -36,12 +36,11 @@ func (b *browser) startNextNativeQualitySave() {
 			if s.closing {
 				s.closing = false
 				if err != nil {
-					b.reportStatus("画質設定を保存できなかったため、終了を中止しました。")
+					b.cancelAppSaveClose()
+					b.reportSaveCloseError("画質設定を保存できなかったため、終了を中止しました。")
 					return
 				}
-				if b.win != nil {
-					b.win.Close()
-				}
+				b.continueAppSaveClose()
 			}
 		})
 	}()

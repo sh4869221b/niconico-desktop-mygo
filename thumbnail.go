@@ -62,6 +62,7 @@ type thumbnails struct {
 	cache      map[string]thumbnailEntry
 	access     uint64
 	invalidate func()
+	dispatch   func(func())
 }
 
 func newThumbnails(invalidate func()) *thumbnails {
@@ -73,6 +74,7 @@ func newThumbnails(invalidate func()) *thumbnails {
 		active:     make(map[string]context.CancelFunc),
 		cache:      make(map[string]thumbnailEntry),
 		invalidate: invalidate,
+		dispatch:   mygo.RunOnMain,
 	}
 }
 
@@ -106,7 +108,7 @@ func (s *thumbnails) start() {
 		s.active[target] = cancel
 		go func() {
 			img := fetchThumbnail(ctx, s.client, target)
-			mygo.RunOnMain(func() {
+			s.dispatch(func() {
 				delete(s.active, target)
 				if ctx.Err() == nil {
 					s.store(target, img)
@@ -162,11 +164,11 @@ func fetchThumbnail(ctx context.Context, client *http.Client, target string) *ui
 		return nil
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, thumbnailByteLimit+1))
-	if err != nil || len(data) > thumbnailByteLimit {
+	if err != nil || ctx.Err() != nil || len(data) > thumbnailByteLimit {
 		return nil
 	}
 	info, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || info.Width <= 0 || info.Height <= 0 ||
+	if err != nil || ctx.Err() != nil || info.Width <= 0 || info.Height <= 0 ||
 		info.Width > thumbnailMaxDimension || info.Height > thumbnailMaxDimension {
 		return nil
 	}

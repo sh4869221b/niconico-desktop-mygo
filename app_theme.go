@@ -6,6 +6,36 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// Each window retains one adjusted theme. MyGo reuses the input address
+// across frames, so compare the snapshot by value and keep published themes
+// immutable for UI elements that still refer to them.
+type appThemeCache struct {
+	input  ui.Theme
+	output *ui.Theme
+}
+
+func (c *appThemeCache) theme(original *ui.Theme) *ui.Theme {
+	if c.output != nil && c.input == *original {
+		return c.output
+	}
+	var output *ui.Theme
+	if c.output != nil && appContrastInputs(&c.input) == appContrastInputs(original) {
+		next := *original
+		next.Accent, next.AccentHover, next.AccentPressed = c.output.Accent, c.output.AccentHover, c.output.AccentPressed
+		next.AccentText, next.TextMuted = c.output.AccentText, c.output.TextMuted
+		output = &next
+	} else {
+		output = readableAppTheme(original)
+	}
+	c.input, c.output = *original, output
+	return output
+}
+
+func appContrastInputs(t *ui.Theme) [9]ui.Color {
+	return [9]ui.Color{t.Accent, t.AccentHover, t.AccentPressed, t.Text, t.TextMuted,
+		t.Background, t.Surface, t.SurfaceHover, t.SurfacePressed}
+}
+
 // Apply after the system's accent and high-contrast preferences. One text
 // color must work on all three faces of the same primary button.
 func readableAppTheme(original *ui.Theme) *ui.Theme {

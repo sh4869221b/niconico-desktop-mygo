@@ -95,7 +95,7 @@ func TestAsyncQualitySaveFailureKeepsSessionChoiceAndCorruptFile(t *testing.T) {
 	receive()
 	contents, err := os.ReadFile(path)
 	if err != nil || string(contents) != invalid || b.nativeQuality != qualityHigh ||
-		p.native.status == "" || b.nativeQualityNotice == "" || b.status == "" || b.nativeQualitySaves.closing {
+		p.native.status == "" || b.nativeQualityNotice == "" || b.saveCloseNotice == "" || b.nativeQualitySaves.closing {
 		t.Fatal("save failure overwrote the damaged file or hid the explicit session choice")
 	}
 }

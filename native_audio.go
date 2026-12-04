@@ -53,10 +53,23 @@ func (b *browser) saveNativeAudio() {
 		b.nativeAudioNotice = "音量・ミュート設定の保存先を利用できません。"
 		return
 	}
-	data, err := json.Marshal(nativeAudioPreferences{b.nativeVolume, b.nativeMuted})
-	if err == nil {
-		err = settingsfile.Write(path, data)
+	prefs := nativeAudioPreferences{b.nativeVolume, b.nativeMuted}
+	if saves := b.nativeAudioSaves; saves != nil {
+		saves.queue(prefs)
+		return
 	}
+	b.reportNativeAudioSave(writeNativeAudio(path, prefs))
+}
+
+func writeNativeAudio(path string, prefs nativeAudioPreferences) error {
+	data, err := json.Marshal(prefs)
+	if err != nil {
+		return err
+	}
+	return settingsfile.Write(path, data)
+}
+
+func (b *browser) reportNativeAudioSave(err error) {
 	if err != nil {
 		b.nativeAudioNotice = "音量・ミュート設定を保存できませんでした。"
 	} else {
