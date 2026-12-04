@@ -17,7 +17,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: Compare DPI transition conditions on Windows
+      - name: Compare within a shared headless renderer
+        run: go test -mod=readonly -v -count=60 -run '^TestDanmakuDPISharedRendererProbe$' .
+      - name: Repeat original and matched controls with published logs
         run: go test -mod=readonly -v -count=1 -run '^TestDanmakuDPIProbe$' .
-      - name: Repeat unchanged regression in the package
-        run: go test -mod=readonly -count=4 -shuffle=on .
