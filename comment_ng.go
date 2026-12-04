@@ -35,7 +35,14 @@ func (a commentAuthor) valid() bool {
 func authorForComment(video string, raw json.RawMessage, commands []string) commentAuthor {
 	var id string
 	// Unknown or absent userId values must not affect other comments in the response.
-	if json.Unmarshal(raw, &id) != nil || id == "" {
+	if json.Unmarshal(raw, &id) != nil {
+		return commentAuthor{}
+	}
+	return commentAuthorForID(video, id, commands)
+}
+
+func commentAuthorForID(video, id string, commands []string) commentAuthor {
+	if id == "" {
 		return commentAuthor{}
 	}
 	a := commentAuthor{ID: id}

@@ -14,8 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/sh4869221b/niconico-desktop-mygo/internal/commenttext"
 )
 
 const watchHost = "www.nicovideo.jp"
@@ -62,19 +60,27 @@ func streamClient(jar http.CookieJar) *http.Client {
 }
 
 func streamJSON[T any](ctx context.Context, h *http.Client, target string, payload any, mime string, headers map[string]string, session *http.Cookie) (T, error) {
-	var zero T
+	data, signedWatch, err := readStreamResponse(ctx, h, target, payload, mime, headers, session)
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	return decodeStreamJSON[T](data, signedWatch)
+}
+
+func readStreamResponse(ctx context.Context, h *http.Client, target string, payload any, mime string, headers map[string]string, session *http.Cookie) ([]byte, bool, error) {
 	method := http.MethodGet
 	var body io.Reader
 	if payload != nil {
 		raw, err := json.Marshal(payload)
 		if err != nil {
-			return zero, err
+			return nil, false, err
 		}
 		method, body = http.MethodPost, bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, target, body)
 	if err != nil {
-		return zero, errors.New("再生リクエストを作成できません")
+		return nil, false, errors.New("再生リクエストを作成できません")
 	}
 	req.Header.Set("Accept", "*/*")
 	req.Header.Set("Accept-Language", "ja-JP,ja;q=0.9")
@@ -102,32 +108,46 @@ func streamJSON[T any](ctx context.Context, h *http.Client, target string, paylo
 	signedWatch := sendSession && method == http.MethodGet
 	res, err := h.Do(req)
 	if err != nil {
-		return zero, errors.New("ニコニコと通信できませんでした")
+		return nil, false, errors.New("ニコニコと通信できませんでした")
 	}
 	defer res.Body.Close()
 	if signedWatch && res.StatusCode == http.StatusUnauthorized {
-		return zero, errSignIn
+		return nil, false, errSignIn
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return zero, fmt.Errorf("ニコニコがリクエストを拒否しました (HTTP %d)", res.StatusCode)
+		return nil, false, fmt.Errorf("ニコニコがリクエストを拒否しました (HTTP %d)", res.StatusCode)
 	}
 	const limit = 8 << 20
 	data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if err != nil || len(data) > limit {
-		return zero, errors.New("再生情報を読み取れませんでした")
+		return nil, false, errors.New("再生情報を読み取れませんでした")
 	}
-	var out struct {
-		Meta struct{ Status int }
-		Data T
+	return data, signedWatch, nil
+}
+
+var errInvalidStreamJSON = errors.New("ニコニコから有効な再生情報が得られませんでした")
+
+type streamEnvelope[T any] struct {
+	Meta struct{ Status int }
+	Data T
+}
+
+func decodeStreamJSON[T any](data []byte, signedWatch bool) (T, error) {
+	var out streamEnvelope[T]
+	if err := json.Unmarshal(data, &out); err != nil {
+		var zero T
+		return zero, errInvalidStreamJSON
 	}
-	if err = json.Unmarshal(data, &out); err != nil {
-		return zero, errors.New("ニコニコから有効な再生情報が得られませんでした")
-	}
+	return out.result(signedWatch)
+}
+
+func (out *streamEnvelope[T]) result(signedWatch bool) (T, error) {
+	var zero T
 	if signedWatch && out.Meta.Status == http.StatusUnauthorized {
 		return zero, errSignIn
 	}
 	if out.Meta.Status < 200 || out.Meta.Status >= 300 {
-		return zero, errors.New("ニコニコから有効な再生情報が得られませんでした")
+		return zero, errInvalidStreamJSON
 	}
 	return out.Data, nil
 }
@@ -210,27 +230,17 @@ func nativeComments(ctx context.Context, w watchData) ([]timedComment, error) {
 	params["language"] = json.RawMessage(`"ja-jp"`)
 	u.Path = "/v1/threads"
 	payload := map[string]any{"params": params, "threadKey": n.ThreadKey, "additionals": map[string]any{}}
-	rows, err := streamJSON[struct {
-		Threads []struct{ Comments []timedComment }
-	}](ctx, streamClient(nil), u.String(), payload,
+	response, _, err := readStreamResponse(ctx, streamClient(nil), u.String(), payload,
 		"text/plain;charset=UTF-8", map[string]string{"X-Client-Os-Type": "others"}, nil)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]timedComment, 0, 1024)
-	for _, t := range rows.Threads {
-		for _, c := range t.Comments {
-			if c.VposMs < 0 || c.VposMs > 86_400_000 || strings.TrimSpace(c.Body) == "" || len(out) >= 15000 {
-				continue
-			}
-			c.Body = commenttext.List(c.Body)
-			if c.Body == "" {
-				continue
-			}
-			c.author = authorForComment(w.Video.ID, c.UserID, c.Commands)
-			c.UserID = nil
-			out = append(out, c)
-		}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	out, err := decodeNativeCommentRows(response, w.Video.ID)
+	if err != nil {
+		return nil, err
 	}
 	slices.SortStableFunc(out, func(a, b timedComment) int { return int(a.VposMs - b.VposMs) })
 	return out, nil
