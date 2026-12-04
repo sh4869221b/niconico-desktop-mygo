@@ -21,7 +21,8 @@ func (b *browser) requestAppSaveClose(resume func()) bool {
 	libraryReady := b.requestLibraryClose()
 	audioReady := b.requestNativeAudioClose()
 	ngReady := b.requestCommentNGClose()
-	if libraryReady && audioReady && ngReady && b.resumingSaveClose != nil {
+	qualityReady := b.requestNativeQualityClose()
+	if libraryReady && audioReady && ngReady && qualityReady && b.resumingSaveClose != nil {
 		b.resumingSaveClose = nil
 		return true
 	}

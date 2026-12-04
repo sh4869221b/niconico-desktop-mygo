@@ -113,6 +113,7 @@ type browser struct {
 	nativeAudioSaves             *nativeAudioSaver
 	nativeQuality                streamQuality
 	nativeQualityNotice          string
+	nativeQualitySaves           *nativeQualitySaver
 
 	searchFocus, libraryFocus, contentFocus ui.Handle
 	libraryRegion, contentRegion            ui.Handle
@@ -189,6 +190,7 @@ func (b *browser) start(initial string) {
 	}
 	b.startNativeAudioSaves(mygo.RunOnMain)
 	b.startCommentNGSaves(mygo.RunOnMain)
+	b.startNativeQualitySaves(mygo.RunOnMain)
 	b.win.OnClose(func(event *mygo.CloseEvent) {
 		if !b.requestAppSaveClose(b.win.Close) {
 			event.PreventDefault()
