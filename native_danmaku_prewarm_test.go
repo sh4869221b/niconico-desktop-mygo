@@ -10,46 +10,59 @@ import (
 )
 
 func TestDanmakuPrewarmKeepsRenderedFrames(t *testing.T) {
+	// Use the same device origin, clock, font state and paint hook for both
+	// arms. A blank frame isolates the two pixel captures from prior damage.
 	cues := benchmarkCues(true, true)
 	var control, candidate danmakuOverlay
-	rect := ui.Rect{W: 320, H: 180}
-	var ms, viewFrame int64
-	makeView := func(d *danmakuOverlay, prepare bool) *ui.Tester {
-		return ui.NewTester(func(c *ui.Context) {
-			box := ui.Box(c).Size(rect.W, rect.H)
-			d.draw(c, rect, cues, ms)
-			if prepare {
-				revision := d.prewarm.revision
-				box.DrawOver(func(p *ui.Painter, r ui.Rect) {
-					d.prepareFrame(r, p.Scale(), cues, ms, time.UnixMilli(viewFrame), revision)
-				})
+	var selected *danmakuOverlay
+	r := ui.Rect{W: 320, H: 180}
+	var ms, frame int64
+	view := ui.NewTesterWith(func(c *ui.Context) {
+		if selected == nil {
+			return
+		}
+		d := selected
+		box := ui.Box(c).Size(r.W, r.H)
+		d.draw(c, r, cues, ms)
+		revision := d.prewarm.revision
+		box.DrawOver(func(p *ui.Painter, bounds ui.Rect) {
+			if d == &candidate {
+				d.prepareFrame(bounds, p.Scale(), cues, ms, time.UnixMilli(frame), revision)
 			}
-		}, 450, 300)
-	}
-	a, b := makeView(&control, false), makeView(&candidate, true)
-	preparedInPaint := false
+		})
+	}, 450, 300, ui.TesterOptions{Now: time.Unix(1, 0)})
+	prepared := false
 	for i, at := range []int64{0, 16, 32, 50, 66, 83, 100, 150, 200, 800, 3000, 100, 125, 150, 200, 225, 250} {
-		ms, viewFrame = at, int64(i)
+		ms, frame = at, int64(i)
+		selected = nil
 		switch i {
 		case 9:
-			rect.W = 380
+			r.W = 380
 		case 10:
-			a.SetScale(1.5)
-			b.SetScale(1.5)
+			view.SetScale(1.5)
 		case 15:
 			cues = cues[50:]
 			control.cuesChanged, candidate.cuesChanged = true, true
 		}
-		a.Frame()
-		b.Frame()
-		if !reflect.DeepEqual(control.active, candidate.active) ||
-			!bytes.Equal(a.Image().Pix, b.Image().Pix) {
-			t.Fatalf("render differs at frame %d, %d ms", i, at)
+		view.Frame()
+		selected = &control
+		view.Frame()
+		before := view.Image()
+		selected = nil
+		view.Frame()
+		selected = &candidate
+		view.Frame()
+		after := view.Image()
+		if !reflect.DeepEqual(control.active, candidate.active) {
+			t.Fatalf("placement or dimensions differ at frame %d, %d ms", i, at)
 		}
-		preparedInPaint = preparedInPaint || len(candidate.prewarm.prepared) > 0
+		if before.Bounds() != after.Bounds() || !bytes.Equal(before.Pix, after.Pix) {
+			t.Fatalf("raster differs at frame %d, %d ms (%v / %v)", i, at, before.Bounds(), after.Bounds())
+		}
+		prepared = prepared || len(candidate.prewarm.prepared) > 0
 	}
-	if !preparedInPaint {
-		t.Fatal("the real headless paint hook did not prepare any dimensions")
+	if !prepared {
+		t.Fatal("comparison never warmed a measurement")
 	}
 }
 
@@ -67,6 +80,23 @@ func pendingDanmaku(t *testing.T, n *nativePlayer) ([]danmakuCue, ui.Rect, uint6
 		t.Fatal("test setup did not prepare the upcoming frame")
 	}
 	return cues, rect, n.danmaku.prewarm.revision
+}
+
+func TestDanmakuPrewarmPromotesPreparedDimensions(t *testing.T) {
+	n := &nativePlayer{}
+	cues, _, _ := pendingDanmaku(t, n)
+	d := &n.danmaku
+	key := cues[0].measureKey()
+	want, ok := d.prewarm.prepared[key]
+	if !ok {
+		t.Fatal("first upcoming cue was not prepared")
+	}
+	if got := d.measure(cues[0]); got != want || d.measures[key] != want {
+		t.Fatal("draw did not use the prepared dimensions")
+	}
+	if _, ok := d.prewarm.prepared[key]; ok {
+		t.Fatal("a consumed entry remained in the speculative cache")
+	}
 }
 
 func TestDanmakuInvalidationDiscardsPendingPaint(t *testing.T) {
