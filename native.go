@@ -86,6 +86,7 @@ func (b *browser) openNative(r screenRoute, add bool) {
 			b.nativeVisits = b.nativeVisits[1:]
 			b.index--
 		}
+		b.trimCatalogHistory(false)
 	}
 	if refiltered {
 		b.cancelLoad()
@@ -107,12 +108,16 @@ func (b *browser) moveNative(delta int) {
 		b.cancelSearchTagLookup(errSearchTagDeparture)
 		b.libraryExpanded = false
 		b.index = next
+		b.trimCatalogHistory(false)
 		b.showSearchRoute(b.navigation[next])
 		visit := b.nativeVisit()
 		visit.restoreFocus = visit.focusLink != ""
-		if visit.hasPage {
+		if visit.hasPage && (visit.page.publicDetailAt.IsZero() || time.Since(visit.page.publicDetailAt) < publicDetailHistoryTTL) {
 			b.cancelLoad()
 			b.result, b.resultErr, b.busy, b.status = visit.page, nil, false, visit.page.searchMode
+			if route := b.navigation[next]; route.kind == screenVideo {
+				b.result.details = b.result.details.withFallback(b.knownVideoDetails[route.link])
+			}
 			if b.win != nil {
 				b.win.Invalidate()
 			}
@@ -155,6 +160,15 @@ func (b *browser) refreshNative() {
 	r, epoch := b.navigation[b.index], b.epoch
 	tagGeneration := b.searchTagCache.generation
 	fallback := b.knownVideoDetails[r.link]
+	if r.kind == screenVideo {
+		// An explicit load supersedes every older visit to this video,
+		// including when the refresh is canceled or reports removal.
+		for i, visit := range b.nativeVisits {
+			if visit != nil && !visit.page.publicDetailAt.IsZero() && b.navigation[i].key == r.key {
+				visit.dropPage()
+			}
+		}
+	}
 	ticket := uint64(0)
 	if r.ownList() {
 		ticket = b.loginEvidence.issue()
@@ -171,9 +185,6 @@ func (b *browser) refreshNative() {
 	go func() {
 		defer cancel()
 		p, err := b.catalog.load(ctx, r)
-		if r.kind == screenVideo {
-			p.details = p.details.withFallback(fallback)
-		}
 		b.onCatalogMain(func() {
 			if b.closed || b.official || b.epoch != epoch {
 				return
@@ -199,6 +210,9 @@ func (b *browser) refreshNative() {
 				}
 			}
 			b.presentNativeResult(p, err)
+			if r.kind == screenVideo {
+				b.result.details = b.result.details.withFallback(fallback)
+			}
 			if err == nil {
 				b.updatePinTitle(r.target, b.currentTitle())
 			}

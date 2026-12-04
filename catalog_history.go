@@ -1,6 +1,12 @@
 package main
 
-import "github.com/egoist/mygo/ui"
+import (
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
+
+const publicDetailHistoryTTL = 30 * time.Second
 
 type catalogVisit struct {
 	page                      catalogPage
@@ -31,16 +37,23 @@ func (b *browser) presentNativeResult(p catalogPage, err error) {
 	}
 	v := b.nativeVisit()
 	v.searchTags = nil
-	if len(p.items) == 0 {
+	if len(p.items) == 0 && p.publicDetailAt.IsZero() {
 		v.dropPage()
 		return
 	}
 	v.page, v.hasPage = p, true
+	if len(p.items) > 0 {
+		b.trimCatalogHistory(true)
+	}
+}
+
+func (b *browser) trimCatalogHistory(includeLists bool) {
 	// Keep nearby pages and their measured row heights. Older history
 	// entries keep the selected video but reload the list when revisited.
 	const radius = 4
 	for i, visit := range b.nativeVisits {
-		if visit != nil && visit.hasPage && (i < b.index-radius || i > b.index+radius) {
+		if visit != nil && visit.hasPage && (i < b.index-radius || i > b.index+radius) &&
+			(includeLists || !visit.page.publicDetailAt.IsZero()) {
 			visit.dropPage()
 		}
 	}
