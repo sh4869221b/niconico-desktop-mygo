@@ -170,8 +170,14 @@ func TestAppSaveCloseStartsLibraryAndAudioDrainsTogether(t *testing.T) {
 		t.Fatal("ordinary close did not start both drains before waiting")
 	}
 	receiveLibrary()
-	if closes != 0 {
+	if closes != 0 || !b.libraryCloseReady {
 		t.Fatal("history completion closed before the audio acknowledgment")
+	}
+	unlock := holdLibraryTestLock(t, b.libraryPath)
+	b.pinCurrent()
+	p.recordWebSnapshot([]any{r.target, r.key, 31.0, true, 123.0, false}, r)
+	if b.librarySaves.pending != 1 {
+		t.Fatal("the library did not accept the new pin during the pending close")
 	}
 	select {
 	case fn := <-callbacks:
@@ -179,10 +185,16 @@ func TestAppSaveCloseStartsLibraryAndAudioDrainsTogether(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("audio acknowledgment did not arrive")
 	}
+	if closes != 0 || b.librarySaves.pending != 2 {
+		t.Fatal("audio completion skipped a newly accepted pin or final position")
+	}
+	unlock()
+	receiveLibrary()
+	receiveLibrary()
 	b.continueAppSaveClose()
 	l, libErr := loadLibrary(b.libraryPath)
 	a, audioErr := loadNativeAudio(b.nativeAudioPath())
-	if closes != 1 || libErr != nil || audioErr != nil || l.History[0].PositionSeconds != 27 || a != (nativeAudioPreferences{38, true}) {
+	if closes != 1 || libErr != nil || audioErr != nil || len(l.Pins) != 1 || l.History[0].PositionSeconds != 31 || a != (nativeAudioPreferences{38, true}) {
 		t.Fatalf("close callbacks=%d; library=%+v (%v), audio=%+v (%v)", closes, l, libErr, a, audioErr)
 	}
 }

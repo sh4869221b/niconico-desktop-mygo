@@ -34,6 +34,11 @@ func (b *browser) submitLibrarySave(request librarySaveRequest) bool {
 	}
 	before := b.librarySaves.message
 	accepted := b.librarySaves.submit(request)
+	if accepted {
+		// A different saver can still be draining after the library was
+		// ready. Any newly accepted edit makes that previous answer stale.
+		b.libraryCloseReady = false
+	}
 	if b.win != nil && (accepted || b.librarySaves.message != before) {
 		b.win.Invalidate()
 	}
