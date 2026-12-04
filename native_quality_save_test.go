@@ -89,10 +89,13 @@ func TestAsyncQualitySaveFailureKeepsSessionChoiceAndCorruptFile(t *testing.T) {
 	}, 320, 160)
 	p.native.cancel = func() {}
 	chooseSearchOption(t, view, "配信画質", int(qualityHigh))
+	if b.requestNativeQualityClose() {
+		t.Fatal("ordinary exit did not await the pending save")
+	}
 	receive()
 	contents, err := os.ReadFile(path)
 	if err != nil || string(contents) != invalid || b.nativeQuality != qualityHigh ||
-		p.native.status == "" || b.nativeQualityNotice == "" {
+		p.native.status == "" || b.nativeQualityNotice == "" || b.status == "" || b.nativeQualitySaves.closing {
 		t.Fatal("save failure overwrote the damaged file or hid the explicit session choice")
 	}
 }
