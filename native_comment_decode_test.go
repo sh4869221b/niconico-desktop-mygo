@@ -101,6 +101,10 @@ func FuzzStreamCommentRows(f *testing.F) {
 		`{"meta":{"status":200},"data":{"threads":[{"comments":[{"body":"one"}]}]},"DATA":{"threads":[{"comments":[{"vposMs":4}]}]}}`,
 		`{"meta":{"status":200},"data":{"threads":[{"c\u006fmments":[{"body":"escaped \"key\"","userId":false}]}]}}`,
 		`{"data":{"threads":[{"comments":[{"body":1,"body":"valid later"}]}]},"meta":{"status":200}}`,
+		`{"meta":{"status":200},"data":{"threads":[{"comments":[{"body":"old"}],"comments":null}]}}`,
+		`{"meta":{"status":200},"data":{"threads":[{"comments":[{"body":"old"}]}]},"DATA":{"THREADS":null}}`,
+		`{"meta":{"status":200},"data":{"threads":null},"DATA":{"threads":[{"comments":[{"body":"new"}]}]}}`,
+		`{"meta":{"status":200},"data":{"threads":[{"comments":[{"body":"old"}]}]},"DATA":null}`,
 		`{"meta":{"status":503},"data":{}}`, `{"meta":{"status":200}} {}`, `{"meta":{"status":200},}`,
 	} {
 		f.Add([]byte(seed))
@@ -115,6 +119,37 @@ func FuzzStreamCommentRows(f *testing.F) {
 			t.Fatalf("bulk %v (%d rows), streamed %v (%d rows)", wantErr, len(want), gotErr, len(got))
 		}
 	})
+}
+
+func TestNativeCommentRequestCapsBeforeStableSortAndNG(t *testing.T) {
+	const scopedID = "nvc:ABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+	prefix := `{"body":" ","vposMs":0},{"body":"negative","vposMs":-1},{"body":"blocked","vposMs":7,"userId":"` + scopedID + `","commands":["184"]},{"body":"first tie","vposMs":7},`
+	threads := `[{"comments":[` + prefix + repeatedCommentJSON(nativeCommentLimit-4, "middle", 2000) + `]},` +
+		`{"comments":[{"body":"second tie","vposMs":7},{"body":"last","vposMs":86400000},{"body":"past the cap","vposMs":0}]}]`
+	data := string(largeCommentResponse(threads, 200))
+	data += strings.Repeat(" ", (8<<20)-len(data)) // the size limit itself is accepted
+	var w watchData
+	w.Video.ID = "sm9"
+	w.Comment.NVComment.Server = "https://nvcomment.nicovideo.jp"
+	w.Comment.NVComment.ThreadKey = "fixture"
+	w.Comment.NVComment.Params = []byte(`{}`)
+	previous := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	requests := 0
+	http.DefaultTransport = requestFunc(func(*http.Request) (*http.Response, error) { requests++; return testResponse(200, data), nil })
+	rows, err := nativeComments(t.Context(), w)
+	if err != nil || requests != 1 || len(rows) != nativeCommentLimit {
+		t.Fatalf("requests=%d rows=%d err=%v", requests, len(rows), err)
+	}
+	blocked := commentAuthor{ID: scopedID, Video: "sm9"}
+	if rows[0].Body != "blocked" || rows[0].author != blocked || rows[1].Body != "first tie" || rows[2].Body != "second tie" || rows[len(rows)-1].Body != "last" {
+		t.Fatal("source cap, stable ties or per-video author changed")
+	}
+	n := &nativePlayer{allComments: rows, allCues: makeDanmakuCues(rows)}
+	n.applyCommentNG(map[commentAuthor]bool{blocked: true})
+	if len(n.commentRows) != nativeCommentLimit-1 || len(n.comments) != nativeCommentLimit-1 || n.commentRows[0] != 1 || n.comments[0].body != "first tie" {
+		t.Fatal("list and overlay did not apply the same scoped NG entry after the cap")
+	}
 }
 
 func TestNativeCommentRequestKeepsSizeBoundAndHonorsCancellation(t *testing.T) {
