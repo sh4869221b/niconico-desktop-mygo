@@ -93,14 +93,21 @@ func streamJSON[T any](ctx context.Context, h *http.Client, target string, paylo
 	}
 	// The application session is attached only to these two first-party API
 	// calls; never put it in a cookie jar, the decoder, or the comment request.
-	if session != nil && playbackSessionEndpoint(req.URL, method) {
+	sendSession := session != nil && playbackSessionEndpoint(req.URL, method)
+	if sendSession {
 		req.AddCookie(session)
 	}
+	// A signed watch request is distinct from delivery authorization and the
+	// subsequent CDN requests. Only its 401 is evidence about the login.
+	signedWatch := sendSession && method == http.MethodGet
 	res, err := h.Do(req)
 	if err != nil {
 		return zero, errors.New("ニコニコと通信できませんでした")
 	}
 	defer res.Body.Close()
+	if signedWatch && res.StatusCode == http.StatusUnauthorized {
+		return zero, errSignIn
+	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return zero, fmt.Errorf("ニコニコがリクエストを拒否しました (HTTP %d)", res.StatusCode)
 	}
@@ -113,7 +120,13 @@ func streamJSON[T any](ctx context.Context, h *http.Client, target string, paylo
 		Meta struct{ Status int }
 		Data T
 	}
-	if err = json.Unmarshal(data, &out); err != nil || out.Meta.Status < 200 || out.Meta.Status >= 300 {
+	if err = json.Unmarshal(data, &out); err != nil {
+		return zero, errors.New("ニコニコから有効な再生情報が得られませんでした")
+	}
+	if signedWatch && out.Meta.Status == http.StatusUnauthorized {
+		return zero, errSignIn
+	}
+	if out.Meta.Status < 200 || out.Meta.Status >= 300 {
 		return zero, errors.New("ニコニコから有効な再生情報が得られませんでした")
 	}
 	return out.Data, nil

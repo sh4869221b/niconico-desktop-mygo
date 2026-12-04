@@ -551,7 +551,7 @@ func (v apiVideo) card() (card, bool) {
 }
 
 func (c catalog) list(ctx context.Context, r screenRoute) (catalogPage, error) {
-	private := r.kind == screenOwnList || r.kind == screenOwnLists
+	private := r.ownList()
 	directory := r.kind == screenUserLists || r.kind == screenOwnLists
 	var path, title string
 	switch r.kind {

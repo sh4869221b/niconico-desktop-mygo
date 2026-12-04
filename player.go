@@ -46,6 +46,7 @@ type playerWindow struct {
 	restoring              *webPlaybackRestore
 	restoreToken           uint64
 	document               playerDocument
+	officialLogin          officialLoginVisit
 }
 
 func (p *playerWindow) resumeHistory(video string) {
@@ -199,17 +200,9 @@ func (b *browser) openPlayerWithHistoryTarget(raw string, mode playbackMode, his
 	}
 	b.playbackRequest++
 	request := b.playbackRequest
-	b.nativeOpenQueued = mode == nativePlayback
-	b.scheduleDeferredLogin()
 	// UI callbacks run while the frame is being built; create and navigate
 	// the native window after that callback finishes.
 	go mygo.RunOnMain(func() {
-		defer func() {
-			if b.playbackRequest == request {
-				b.nativeOpenQueued = false
-				b.scheduleDeferredLogin()
-			}
-		}()
 		b.openPlayerAfterProgress(request, route, mode, func() {
 			b.showPlayer(raw, route, mode, historyTarget)
 		})
@@ -277,6 +270,7 @@ func (b *browser) showPlayer(raw string, route screenRoute, mode playbackMode, h
 		if historyTarget == "" && raw == p.target {
 			historyTarget = p.historyTarget
 		}
+		b.leavePlayerLogin(p)
 		b.player = nil
 		p.win.Close()
 	}
@@ -326,12 +320,12 @@ func (b *browser) showPlayer(raw string, route screenRoute, mode playbackMode, h
 	p.win.OnClosed(func() {
 		// MyGo destroys WebViews owned by a closed window.
 		if b.player == p {
+			b.leavePlayerLogin(p)
 			b.player = nil
 		}
 		p.view = nil
 		p.document.resetTitleLookup()
 		p.stopNative()
-		b.scheduleDeferredLogin()
 	})
 	if mode == nativePlayback {
 		b.loadNativePlayer(p, route)
@@ -344,11 +338,18 @@ func (b *browser) ownsWebPlayer(p *playerWindow) bool {
 	return b.player == p && !b.closed && p.mode == webPlayback
 }
 
+func (b *browser) leavePlayerLogin(p *playerWindow) {
+	if b.ownsWebPlayer(p) && b.leaveOfficialLogin(&p.officialLogin) {
+		b.checkLogin()
+	}
+}
+
 func (b *browser) startWebPlayer(p *playerWindow) {
 	if p.attachingWeb {
 		return
 	}
 	if p.replaceFailedWebView {
+		b.leavePlayerLogin(p)
 		p.discardWebView()
 	}
 	if p.view == nil {
@@ -393,6 +394,7 @@ func (b *browser) recoverPlayer(p *playerWindow, mode playbackMode) {
 		b.rememberPlayerPreviousView(p, route.link)
 		if mode == nativePlayback {
 			p.failedWebTarget = ""
+			b.leavePlayerLogin(p)
 			p.discardWebView()
 			p.mode = nativePlayback
 			b.loadNativePlayer(p, route)
@@ -474,6 +476,7 @@ func (b *browser) attachPlayerUsing(p *playerWindow, create func(mygo.WebViewOpt
 			return
 		}
 		p.document.commit(raw)
+		b.trackOfficialLogin(&p.officialLogin, raw)
 		dest := routeFor(raw)
 		if !b.handoffWatch(p, dest) && !b.browseFromPlayer(p, dest, true) {
 			p.setWebTitle()
@@ -483,7 +486,9 @@ func (b *browser) attachPlayerUsing(p *playerWindow, create func(mygo.WebViewOpt
 		if !active() {
 			return
 		}
-		p.finishWebLoad(page.URL())
+		raw := page.URL()
+		b.finishOfficialLogin(&p.officialLogin, raw)
+		p.finishWebLoad(raw)
 		p.failedWebTarget, p.status = "", ""
 		p.win.Invalidate()
 	})
@@ -528,6 +533,7 @@ func (b *browser) handlePlayerWebNavigation(p *playerWindow, event *mygo.Navigat
 		event.PreventDefault()
 		return
 	}
+	b.trackOfficialLogin(&p.officialLogin, event.URL)
 	if event.UserInitiated && dest.kind == screenVideo && dest.link == p.webVideo {
 		p.resumeHistory(dest.link)
 	}
@@ -580,6 +586,7 @@ func (b *browser) browseFromPlayer(p *playerWindow, dest screenRoute, alreadyNav
 			}
 			p.returnToPlayedWatch()
 		}
+		b.finishOfficialLogin(&p.officialLogin, dest.target)
 		b.navigate(dest.target)
 		b.win.Show()
 		b.win.Focus()
@@ -591,6 +598,7 @@ func (b *browser) handoffWatch(p *playerWindow, route screenRoute) bool {
 	if !p.needsNativePlayer(route, b.playMode) {
 		return false
 	}
+	b.finishOfficialLogin(&p.officialLogin, route.target)
 	b.openPlayer(route.target)
 	return true
 }

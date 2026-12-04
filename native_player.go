@@ -106,7 +106,9 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 	p.win.SetTitle(appName + " ・ 独自プレーヤー")
 	p.win.Invalidate()
 	var session *http.Cookie
+	ticket := uint64(0)
 	if b.session != nil {
+		ticket = b.loginEvidence.issue()
 		session, _ = readPlaybackCookie(b.session.Cookies.List, time.Now())
 	}
 	active := func() bool { return !b.closed && b.player == p && p.native == n }
@@ -129,7 +131,15 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 			n.loadingStream, n.relay = false, relay
 			n.videoID = source.watch.Video.ID
 			if err != nil {
-				n.failStream(err.Error())
+				message := err.Error()
+				if errors.Is(err, errSignIn) {
+					if b.requireLogin(ticket) {
+						message += " メイン画面でログインしてから再試行してください。"
+					} else {
+						message = "再生開始時のログイン状態を確認できませんでした。再試行してください。"
+					}
+				}
+				n.failStream(message)
 			} else if n.stream, err = video.OpenURL(local); err != nil {
 				n.failStream("Windows の動画再生機能で配信を開けませんでした。")
 			} else {
@@ -258,7 +268,6 @@ func readPlaybackCookie(list func(mygo.CookieFilter) ([]mygo.Cookie, error), now
 }
 
 func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
-	defer b.scheduleDeferredLogin()
 	c.SetTheme(readableAppTheme(c.Theme()))
 	n := p.native
 	if n == nil {
