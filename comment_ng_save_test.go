@@ -1,0 +1,140 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
+
+func TestNGMenuDoesNotWaitForStorageAndCommitsEditsInOrder(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "comment-ng.json")
+	author, other := commentAuthor{ID: "123"}, commentAuthor{ID: "456"}
+	b := &browser{commentNG: commentNG{path: path}}
+	receive := startNGSaveTest(t, b)
+	external := commentNG{path: path}
+	if err := external.change(other, true); err != nil {
+		t.Fatal(err)
+	}
+	stream, err := testNativePlaybackStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	n := &nativePlayer{stream: stream, recorded: true, showComments: true, allComments: []timedComment{
+		{Body: "Block this author", VposMs: 1000, author: author},
+		{Body: "Visible comment", VposMs: 2000},
+		{Body: "Other author", VposMs: 3000, author: other},
+	}}
+	n.allCues = makeDanmakuCues(n.allComments)
+	n.applyCommentNG(nil)
+	p := &playerWindow{native: n, title: "Fixture"}
+	b.player = p
+	view := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560)
+
+	unlock := holdLibraryTestLock(t, path)
+	chooseFixtureNG(t, view, "Block this author")
+	if !b.commentNGSaves.running || b.commentNG.blocked[author] || !view.HasText("NG設定を保存しています") {
+		t.Fatal("the menu did not return while the save was pending")
+	}
+	view.Advance(100 * time.Millisecond)
+	if len(n.danmaku.active) == 0 || b.commentNG.blocked[author] {
+		t.Fatal("overlay did not render the unchanged cues while the save was blocked")
+	}
+	if err := view.Click("一時停止"); err != nil || stream.Playing() {
+		t.Fatalf("playback input waited for the NG save: %v", err)
+	}
+	// Queue a later removal from another view. The old player then closes
+	// before either save can acquire the file lock.
+	b.submitCommentNGEdit(&b.settingsNG, commentNGEdit{author, false})
+	if b.requestCommentNGClose() || len(b.commentNGSaves.pending) != 1 {
+		t.Fatal("a window could close before accepted NG edits drained")
+	}
+	newPlayer := &nativePlayer{allComments: slices.Clone(n.allComments)}
+	newPlayer.applyCommentNG(nil)
+	b.player = &playerWindow{native: newPlayer}
+	unlock()
+
+	receive()
+	if !b.commentNG.blocked[author] || !b.commentNG.blocked[other] ||
+		!slices.Equal(newPlayer.commentRows, []int{1}) || newPlayer.focusCommentList || !slices.Equal(n.commentRows, []int{0, 1, 2}) {
+		t.Fatal("first commit lost an external edit or changed the closed player's state")
+	}
+	receive()
+	saved, err := loadCommentNG(path)
+	if err != nil || saved.blocked[author] || !saved.blocked[other] ||
+		!slices.Equal(newPlayer.commentRows, []int{0, 1}) || !b.requestCommentNGClose() {
+		t.Fatalf("second commit did not remove only its target or finish close: %v", err)
+	}
+	settings := ui.NewTester(func(c *ui.Context) { b.drawCommentNG(c, &b.settingsNG) }, 600, 320)
+	if !settings.HasText("ユーザーID 456") || settings.HasText("ユーザーID 123") {
+		t.Fatal("settings view did not use the committed NG state")
+	}
+}
+
+func TestAsyncNGSaveFailureLeavesRowsAndAllowsExplicitRetry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "comment-ng.json")
+	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stream, err := testNativePlaybackStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	author := commentAuthor{ID: "123"}
+	n := &nativePlayer{stream: stream, recorded: true, allComments: []timedComment{
+		{Body: "Block this author", VposMs: 1000, author: author},
+		{Body: "Next comment", VposMs: 2000},
+	}}
+	n.applyCommentNG(nil)
+	p := &playerWindow{native: n}
+	b := &browser{commentNG: commentNG{path: path}, player: p}
+	receive := startNGSaveTest(t, b)
+	view := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560)
+	chooseFixtureNG(t, view, "Block this author")
+	receive()
+	view.Frame()
+	if !view.HasText("NG設定を保存できませんでした") || b.commentNG.blocked[author] || len(n.commentRows) != 2 {
+		t.Fatal("failure appeared as a committed edit")
+	}
+	if err := os.WriteFile(path, []byte("[]"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	chooseFixtureNG(t, view, "Block this author")
+	receive()
+	view.Frame()
+	if !b.commentNG.blocked[author] || !slices.Equal(n.commentRows, []int{1}) ||
+		!view.HasText("NGに登録しました") || !view.Focused("コメント一覧の行") {
+		t.Fatal("retry did not update the real list and focus its next row")
+	}
+}
+
+func startNGSaveTest(t *testing.T, b *browser) func() {
+	t.Helper()
+	queue := make(chan func(), maxPendingCommentNGEdits)
+	b.startCommentNGSaves(func(fn func()) { queue <- fn })
+	return func() {
+		t.Helper()
+		select {
+		case fn := <-queue:
+			fn()
+		case <-time.After(5 * time.Second):
+			t.Fatal("no comment NG save result")
+		}
+	}
+}
+
+func chooseFixtureNG(t *testing.T, view *ui.Tester, row string) {
+	t.Helper()
+	if err := view.RightClick(row); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ChooseMenuItem("このユーザーを NG"); err != nil {
+		t.Fatal(err)
+	}
+	view.Frame()
+}

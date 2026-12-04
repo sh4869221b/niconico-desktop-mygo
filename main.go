@@ -94,6 +94,7 @@ type browser struct {
 	showPlaybackSettings         bool
 	playbackPath, playbackNotice string
 	commentNG                    commentNG
+	commentNGSaves               *commentNGSaver
 	settingsNG                   nativePlayer
 	nativeVolume                 float64
 	statusAnnouncements          []string
@@ -179,8 +180,9 @@ func (b *browser) start(initial string) {
 	if b.storeWarning == "" {
 		b.startLibrarySaves(mygo.RunOnMain)
 	}
+	b.startCommentNGSaves(mygo.RunOnMain)
 	b.win.OnClose(func(event *mygo.CloseEvent) {
-		if !b.requestLibraryClose() {
+		if !b.requestCommentNGClose() || !b.requestLibraryClose() {
 			event.PreventDefault()
 		}
 	})
@@ -189,7 +191,7 @@ func (b *browser) start(initial string) {
 			b.librarySessionEnding = true
 			return
 		}
-		if !b.requestLibraryClose() {
+		if !b.requestCommentNGClose() || !b.requestLibraryClose() {
 			event.PreventDefault()
 		}
 	})
