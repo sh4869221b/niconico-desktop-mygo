@@ -37,6 +37,15 @@ func (c *Context) build() *context {
 // Valid reports whether this context is building a view.
 func (c *Context) Valid() bool { return c.build() != nil }
 
+// RenderScale returns the pixel scale of the view being built, or zero
+// outside a build. The current frame already sampled the window scale.
+func (c *Context) RenderScale() float32 {
+	if c.build() == nil {
+		return 0
+	}
+	return c.rt.painted[2]
+}
+
 // Invalidate requests a frame from any goroutine.
 func (c *Context) Invalidate() {
 	if c != nil {

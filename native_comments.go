@@ -51,6 +51,7 @@ func (n *nativePlayer) applyCommentNG(blocked map[commentAuthor]bool) {
 			n.comments = append(n.comments, cue)
 		}
 	}
+	n.danmaku.prewarm.reset()
 	n.danmaku.cuesChanged = true
 	n.follow.positioned = false
 }
