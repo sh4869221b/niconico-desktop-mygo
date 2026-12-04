@@ -209,7 +209,7 @@ func measureAuditCommentDisplay(t *testing.T, fixture auditCommentCase) {
 	draw := func(c *ui.Context) { b.drawPlayer(p, c) }
 	var paint func(time.Duration) bool
 	var tester *ui.Tester
-	if fixture.mixed {
+	if fixture.mixed || fixture.target > 0 || fixture.rows == 1000 {
 		// This host rasterizes the real player view and keeps its visible
 		// text and pixels. Neither host calls DXGI or opens a real service.
 		tester = ui.NewTesterWith(draw, 960, 560, ui.TesterOptions{Now: time.Unix(946684800, 0)})
@@ -310,7 +310,7 @@ func measureAuditCommentDisplay(t *testing.T, fixture auditCommentCase) {
 	}
 
 	stopSampling()
-	if fixture.mixed {
+	if fixture.mixed || fixture.target > 0 || fixture.rows == 1000 {
 		sum := sha256.New()
 		for _, c := range n.allComments {
 			fmt.Fprintf(sum, "%d|%s|%q|%s|%s\n", c.VposMs, c.Body, c.Commands, c.author.ID, c.author.Video)
@@ -381,7 +381,7 @@ func auditPairedRaster(t *testing.T, body string, got []timedComment, notice str
 		n.stagedComments = &nativeCommentData{rows: rows, cues: makeDanmakuCues(rows), notice: notice}
 		b.player = &playerWindow{native: n, target: route.target}
 		view.Frame()
-		if !view.HasText("synthetic-") || len(n.danmaku.active) == 0 || len(n.commentRows) != 15000 {
+		if !view.HasText("synthetic-") || len(n.danmaku.active) == 0 || len(n.commentRows) != len(rows) {
 			t.Fatal("comparison surfaces were not populated")
 		}
 		pix := bytes.Clone(view.Image().Pix)
