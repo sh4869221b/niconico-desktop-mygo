@@ -19,7 +19,7 @@ func browseFixture(kind screenKind, n int) (screenRoute, catalog) {
 		video := fmt.Sprintf(`{"id":"sm%d","title":"動画 %03d のタイトル","duration":125,"owner":{"id":"7","ownerType":"user","name":"投稿者名"},"count":{"view":12345,"comment":42}}`, i+1, i+1)
 		switch kind {
 		case screenSearch:
-			rows = append(rows, fmt.Sprintf(`{"contentId":"sm%d","title":"動画 %03d のタイトル","lengthSeconds":125,"viewCounter":12345,"commentCounter":42}`, i+1, i+1))
+			rows = append(rows, video)
 		case screenUser:
 			rows = append(rows, `{"essential":`+video+`}`)
 		case screenList:
@@ -30,7 +30,7 @@ func browseFixture(kind screenKind, n int) (screenRoute, catalog) {
 	switch kind {
 	case screenSearch:
 		target = "search/test"
-		body = `{"meta":{"status":200,"totalCount":101},"data":[` + items + `]}`
+		body = `{"meta":{"status":200},"data":{"totalCount":101,"items":[` + items + `]}}`
 	case screenUser:
 		target = "user/7/video"
 		body = `{"meta":{"status":200},"data":{"totalCount":101,"items":[` + items + `]}}`
@@ -44,6 +44,26 @@ func browseFixture(kind screenKind, n int) (screenRoute, catalog) {
 	c := newCatalog(nil)
 	c.http.Transport = requestFunc(func(*http.Request) (*http.Response, error) { return testResponse(200, body), nil })
 	return routeFor(home + target), c
+}
+
+func TestBrowseFixtureLoadsDefaultPublicSearch(t *testing.T) {
+	r, c := browseFixture(screenSearch, 24)
+	transport := c.http.Transport
+	requests := 0
+	c.http.Transport = requestFunc(func(req *http.Request) (*http.Response, error) {
+		requests++
+		if req.URL.Host != apiHost || req.URL.Path != accountSearchPath || req.URL.Query().Get("sortKey") != "hot" || req.Header.Get("Cookie") != "" {
+			t.Error("fixture did not exercise the default guest search")
+		}
+		return transport.RoundTrip(req)
+	})
+	p, err := c.load(t.Context(), r)
+	if err != nil || requests != 1 || p.searchMode != publicSearchMode || len(p.items) != 24 || p.total == nil || *p.total != 101 || !p.more {
+		t.Fatalf("guest search fixture: %d requests, %d items, mode %q, error %v", requests, len(p.items), p.searchMode, err)
+	}
+	if p.items[0].link != home+"watch/sm1" || p.items[23].link != home+"watch/sm24" {
+		t.Fatal("fixture returned unavailable or reordered results")
+	}
 }
 
 func BenchmarkNativeBrowse(b *testing.B) {
