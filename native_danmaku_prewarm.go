@@ -63,7 +63,7 @@ func (d *danmakuOverlay) prepareUpcoming(cues []danmakuCue, ms int64, withinBudg
 			break
 		}
 		key := cue.measureKey()
-		if _, ok := d.measures[key]; ok {
+		if _, ok := d.cachedMeasure(key); ok {
 			continue
 		}
 		if _, ok := p.prepared[key]; ok {
