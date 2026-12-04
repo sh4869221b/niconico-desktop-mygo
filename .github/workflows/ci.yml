@@ -42,34 +42,6 @@ jobs:
         run: go test -mod=readonly -tags mygo_webview_regression -v github.com/egoist/mygo
       - name: Vet
         run: go vet -mod=readonly ./...
-      - name: Compare native player horizontal resize on Windows
-        if: github.event_name == 'pull_request' && github.head_ref == 'perf/danmaku-width-resize-v049'
-        shell: pwsh
-        run: |
-          $baseSha = 'f177ee292e008782a2270a285c380c527a5a50c0'
-          $baselineDir = Join-Path $env:RUNNER_TEMP 'resize-baseline'
-          git fetch --no-tags --depth=1 origin $baseSha
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          git worktree add --detach $baselineDir $baseSha
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Copy-Item native_player_resize_bench_test.go $baselineDir
-          $benchExe = @{}
-          foreach ($arm in @('baseline', 'candidate')) {
-            $benchExe[$arm] = Join-Path $env:RUNNER_TEMP "$arm-resize.test.exe"
-            if ($arm -eq 'baseline') { Push-Location $baselineDir }
-            go test -mod=readonly -c -o $benchExe[$arm] .
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            if ($arm -eq 'baseline') { Pop-Location }
-          }
-          for ($round = 1; $round -le 9; $round++) {
-            $arms = @('baseline', 'candidate')
-            if ($round % 2 -eq 0) { [array]::Reverse($arms) }
-            foreach ($arm in $arms) {
-              Write-Output "Resize arm=$arm round=$round"
-              & $benchExe[$arm] '-test.run=^$' '-test.bench=^BenchmarkNativePlayerHorizontalResize$' '-test.benchtime=15x' '-test.benchmem'
-              if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            }
-          }
       - name: Build and package
         env:
           VERIFY_PACKAGE: ${{ github.event_name == 'pull_request' && github.head_ref == 'codex/issue-150-release-zip-size' }}
