@@ -35,6 +35,7 @@ type nativePlayer struct {
 	publisher             videoPublisher
 	allComments           []timedComment
 	allCues               []danmakuCue
+	filteredCues          []danmakuCue
 	commentRows           []int
 	commentList           ui.ListState
 	manageNG              bool
@@ -246,6 +247,7 @@ func (n *nativePlayer) installComments(blocked map[commentAuthor]bool) {
 	if data := n.stagedComments; data != nil && n.stream.Ready() && !n.stream.Preparing() {
 		n.stagedComments = nil
 		n.allComments, n.allCues, n.commentNotice = data.rows, data.cues, data.notice
+		n.filteredCues = nil
 		n.applyCommentNG(blocked)
 	}
 }
