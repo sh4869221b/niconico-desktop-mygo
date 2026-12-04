@@ -32,9 +32,13 @@ func (b *browser) startNativeAudioSaves(dispatch func(func())) {
 				return
 			}
 			b.reportNativeAudioSave(err)
+			closingFailed := err != nil && b.cancelAppSaveClose()
+			if closingFailed {
+				b.reportStatus("音量設定を保存できなかったため、終了を中止しました。")
+			}
 			if p := b.player; p != nil && p.win != nil {
 				p.win.Invalidate()
-			} else if err != nil && b.player == nil {
+			} else if err != nil && b.player == nil && !closingFailed {
 				b.reportStatus(b.nativeAudioNotice)
 			}
 		},
@@ -45,11 +49,7 @@ func (b *browser) requestNativeAudioClose() bool {
 	if b.closed || b.nativeAudioSaves == nil {
 		return true
 	}
-	return b.nativeAudioSaves.requestClose(func() {
-		if b.win != nil && !b.closed {
-			b.win.Close()
-		}
-	})
+	return b.nativeAudioSaves.requestClose(b.continueAppSaveClose)
 }
 
 func (s *nativeAudioSaver) queue(prefs nativeAudioPreferences) {
@@ -68,9 +68,6 @@ func (s *nativeAudioSaver) advance() {
 	if !s.pending {
 		if close := s.closeAfter; close != nil {
 			s.closeAfter = nil
-			// The closing write already had its chance. A persistent
-			// error must not prevent the resumed close from succeeding.
-			s.failed = false
 			close()
 		}
 		return
@@ -115,6 +112,9 @@ func (s *nativeAudioSaver) startWrite() {
 				return
 			}
 			s.inFlight, s.failed = nil, err != nil
+			if err != nil {
+				s.closeAfter = nil
+			}
 			s.report(err)
 			s.advance()
 		})

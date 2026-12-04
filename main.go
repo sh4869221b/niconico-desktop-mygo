@@ -34,6 +34,8 @@ type browser struct {
 	librarySaves                  *librarySaveSession
 	libraryCloseReady             bool
 	libraryClosePreparing         bool
+	resumingSaveClose             func()
+	checkingSaveClose             bool
 	librarySessionEnding          bool
 	undoPending                   *libraryRemoval
 	pendingPinAdds                map[string]int
@@ -182,7 +184,7 @@ func (b *browser) start(initial string) {
 	}
 	b.startNativeAudioSaves(mygo.RunOnMain)
 	b.win.OnClose(func(event *mygo.CloseEvent) {
-		if !b.requestNativeAudioClose() || !b.requestLibraryClose() {
+		if !b.requestAppSaveClose(b.win.Close) {
 			event.PreventDefault()
 		}
 	})
@@ -192,7 +194,7 @@ func (b *browser) start(initial string) {
 			b.nativeAudioSaves.finishSession()
 			return
 		}
-		if !b.requestNativeAudioClose() || !b.requestLibraryClose() {
+		if !b.requestAppSaveClose(b.win.Close) {
 			event.PreventDefault()
 		}
 	})

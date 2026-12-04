@@ -128,7 +128,7 @@ func TestNativeAudioSaveFailureCanRetryAndSessionFlushesPendingValue(t *testing.
 	})
 }
 
-func TestNativeAudioCloseFinishesAfterPersistentWriteFailure(t *testing.T) {
+func TestNativeAudioCloseStaysOpenAfterPersistentWriteFailure(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "playback.json")
 	tagBackSynctest(t, func(t *testing.T) {
 		b := &browser{nativeVolume: 50, playbackPath: path}
@@ -142,21 +142,49 @@ func TestNativeAudioCloseFinishesAfterPersistentWriteFailure(t *testing.T) {
 		b.saveNativeAudio()
 		time.Sleep(nativeAudioSaveDelay)
 		pump()
-		var close func()
-		close = func() {
-			closes++
-			if closes != 1 || !s.requestClose(close) {
-				t.Fatal("closing retried its own failed write")
-			}
-		}
-		if s.requestClose(close) {
+		if b.requestAppSaveClose(func() { closes++ }) {
 			t.Fatal("normal close did not retry the previous failure")
 		}
 		pump()
-		if writes != 2 || closes != 1 || b.nativeAudioNotice == "" {
+		if writes != 2 || closes != 0 || b.nativeAudioNotice == "" || b.status == "" || b.resumingSaveClose != nil {
 			t.Fatalf("persistent error resulted in %d writes and %d closes", writes, closes)
 		}
 	})
+}
+
+func TestAppSaveCloseStartsLibraryAndAudioDrainsTogether(t *testing.T) {
+	b, receiveLibrary := newLibrarySaveTestBrowser(t, library{})
+	b.playbackPath = filepath.Join(filepath.Dir(b.libraryPath), "playback.json")
+	p := &playerWindow{}
+	b.player = p
+	r := routeFor(b.current())
+	b.recordVideo(p, r.link, "fixture")
+	receiveLibrary()
+	p.recordWebSnapshot([]any{r.target, r.key, 27.0, true, 123.0, false}, r)
+	callbacks := make(chan func(), 4)
+	b.startNativeAudioSaves(func(fn func()) { callbacks <- fn })
+	b.nativeVolume, b.nativeMuted = 38, true
+	b.saveNativeAudio()
+	closes := 0
+	if b.requestAppSaveClose(func() { closes++ }) || b.librarySaves.pending != 1 || b.nativeAudioSaves.inFlight == nil {
+		t.Fatal("ordinary close did not start both drains before waiting")
+	}
+	receiveLibrary()
+	if closes != 0 {
+		t.Fatal("history completion closed before the audio acknowledgment")
+	}
+	select {
+	case fn := <-callbacks:
+		fn()
+	case <-time.After(5 * time.Second):
+		t.Fatal("audio acknowledgment did not arrive")
+	}
+	b.continueAppSaveClose()
+	l, libErr := loadLibrary(b.libraryPath)
+	a, audioErr := loadNativeAudio(b.nativeAudioPath())
+	if closes != 1 || libErr != nil || audioErr != nil || l.History[0].PositionSeconds != 27 || a != (nativeAudioPreferences{38, true}) {
+		t.Fatalf("close callbacks=%d; library=%+v (%v), audio=%+v (%v)", closes, l, libErr, a, audioErr)
+	}
 }
 
 func startAudioSaveTest(b *browser) func() {
