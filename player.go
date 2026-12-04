@@ -201,6 +201,7 @@ func (b *browser) openPlayerWithHistoryTarget(raw string, mode playbackMode, his
 	request := b.playbackRequest
 	if deferPeriodicLogin() {
 		b.nativeOpenQueued = mode == nativePlayback
+		b.scheduleDeferredLogin()
 	}
 	// UI callbacks run while the frame is being built; create and navigate
 	// the native window after that callback finishes.

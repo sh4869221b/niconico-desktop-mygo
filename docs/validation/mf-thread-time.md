@@ -129,7 +129,7 @@ Native startup, including queued Play and first-picture preparation,
 and active playback including buffering keep the check pending. A paused,
 ended, failed or closed player allows catch-up. MyGo arbitrates one logical
 playback window, and queued native replacements are checked before
-catch-up. Catch-up rechecks the current state on the UI queue. An ordinary
+catch-up. Catch-up waits 500 ms after playback becomes eligible, then rechecks state on the UI queue. Periodic ticks cannot bypass the wait. A queued quality switch also blocks catch-up. An ordinary
 explicit account check can service the single pending refresh. There is
 no forced refresh during a long playback, so passive account status can
 age until a pause, end, or explicit check. Streaming authorization keeps

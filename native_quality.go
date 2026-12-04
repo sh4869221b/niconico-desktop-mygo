@@ -158,9 +158,29 @@ func (b *browser) drawNativeQuality(c *ui.Context, p *playerWindow, n *nativePla
 func (b *browser) switchNativeQuality(p *playerWindow, n *nativePlayer, quality streamQuality) {
 	route := routeFor(p.target)
 	state := b.captureNativeQuality(n, route)
-	go mygo.RunOnMain(func() {
+	b.queueNativeQualitySwitch(func(run func()) { go mygo.RunOnMain(run) }, func() {
 		if !b.closed && b.player == p && p.native == n {
 			b.loadNativePlayerQuality(p, route, quality, state)
 		}
+	}, deferPeriodicLogin())
+}
+
+func (b *browser) queueNativeQualitySwitch(post func(func()), change func(), deferral bool) {
+	if !deferral {
+		post(change)
+		return
+	}
+	b.nativeQualityGeneration++
+	generation := b.nativeQualityGeneration
+	b.nativeQualityQueued = generation
+	b.scheduleDeferredLogin()
+	post(func() {
+		defer func() {
+			if b.nativeQualityQueued == generation {
+				b.nativeQualityQueued = 0
+				b.scheduleDeferredLogin()
+			}
+		}()
+		change()
 	})
 }

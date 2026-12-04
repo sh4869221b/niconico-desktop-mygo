@@ -1,11 +1,17 @@
 package main
 
-import "github.com/egoist/mygo"
+import (
+	"time"
+
+	"github.com/egoist/mygo"
+)
+
+const loginIdleDelay = 500 * time.Millisecond
 
 // The browser owns one logical playback window. A queued native request
 // counts before it creates or reuses that window.
 func (b *browser) blocksPeriodicLogin() bool {
-	if b.nativeOpenQueued {
+	if b.nativeOpenQueued || b.nativeQualityQueued != 0 {
 		return true
 	}
 	p := b.player
@@ -24,10 +30,11 @@ func (b *browser) periodicLoginTick(id uint64) {
 	if candidate, ok := b.periodicLoginCandidate(id, deferPeriodicLogin()); ok {
 		b.checkLoginObserved(candidate)
 	}
+	b.scheduleDeferredLogin()
 }
 
 func (b *browser) periodicLoginCandidate(id uint64, deferral bool) (uint64, bool) {
-	if b.closed || b.libraryClosePreparing || b.libraryCloseReady || b.librarySessionEnding {
+	if b.loginClosing() {
 		if id != 0 {
 			markLogin(id, loginSkipped)
 		}
@@ -49,23 +56,42 @@ func (b *browser) periodicLoginCandidate(id uint64, deferral bool) (uint64, bool
 		return 0, false
 	}
 	if b.loginDeferred != 0 {
-		id = b.loginDeferred
-		markLogin(id, loginCatchUp)
+		return 0, false
 	}
 	return id, true
 }
 
-// A pause, terminal draw or closed window can release the pending check.
-// Revalidate after the current UI event, including any resume or new Play.
+func (b *browser) loginClosing() bool {
+	return b.closed || b.libraryClosePreparing || b.libraryCloseReady || b.librarySessionEnding
+}
+
 func (b *browser) scheduleDeferredLogin() {
-	if b.loginDeferred == 0 || b.loginDrainQueued || b.closed || b.loginBusy || b.blocksPeriodicLogin() {
+	b.armDeferredLogin(func(delay time.Duration, run func()) {
+		time.AfterFunc(delay, func() { mygo.RunOnMain(run) })
+	}, b.checkLoginObserved)
+}
+
+// Keep the reservation until the timer's UI callback runs. An intervening
+// playback transition invalidates that callback without creating another timer.
+func (b *browser) armDeferredLogin(after func(time.Duration, func()), check func(uint64)) {
+	if b.loginDeferred == 0 || b.loginClosing() || b.loginBusy || b.blocksPeriodicLogin() {
+		b.loginDrainInvalid = true
 		return
 	}
-	b.loginDrainQueued = true
-	go mygo.RunOnMain(func() {
+	if b.loginDrainQueued {
+		return
+	}
+	b.loginDrainQueued, b.loginDrainInvalid = true, false
+	pending := b.loginDeferred
+	after(loginIdleDelay, func() {
 		b.loginDrainQueued = false
-		if b.loginDeferred != 0 && !b.blocksPeriodicLogin() {
-			b.periodicLoginTick(b.loginDeferred)
+		if b.loginDrainInvalid || b.loginDeferred != pending {
+			b.armDeferredLogin(after, check)
+			return
+		}
+		if !b.loginClosing() && !b.loginBusy && !b.blocksPeriodicLogin() {
+			markLogin(pending, loginCatchUp)
+			check(pending)
 		}
 	})
 }

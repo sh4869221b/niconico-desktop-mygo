@@ -103,8 +103,9 @@ type browser struct {
 	nativeQuality                streamQuality
 	nativeQualityNotice          string
 
-	loginDeferred                      uint64
-	loginDrainQueued, nativeOpenQueued bool
+	loginDeferred                                         uint64
+	loginDrainQueued, loginDrainInvalid, nativeOpenQueued bool
+	nativeQualityQueued, nativeQualityGeneration          uint64
 
 	searchFocus, libraryFocus, contentFocus ui.Handle
 	libraryRegion, contentRegion            ui.Handle
