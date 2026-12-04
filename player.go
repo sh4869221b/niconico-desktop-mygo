@@ -15,6 +15,7 @@ const webSourceInterval = 500 * time.Millisecond
 const maxTitleLookups = 3
 
 type playerWindow struct {
+	themeCache             appThemeCache
 	win                    *mygo.Window
 	view                   *mygo.WebView
 	mode                   playbackMode
