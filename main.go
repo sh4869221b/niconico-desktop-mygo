@@ -37,6 +37,7 @@ type browser struct {
 	libraryClosePreparing         bool
 	resumingSaveClose             func()
 	checkingSaveClose             bool
+	saveCloseNotice               string
 	librarySessionEnding          bool
 	undoPending                   *libraryRemoval
 	pendingPinAdds                map[string]int
@@ -100,6 +101,7 @@ type browser struct {
 	playbackPath, playbackNotice string
 	commentNG                    commentNG
 	settingsNG                   nativePlayer
+	commentNGSaves               *commentNGSaver
 	nativeVolume                 float64
 	statusAnnouncements          []string
 	announcedResult              string
@@ -111,6 +113,7 @@ type browser struct {
 	nativeAudioSaves             *nativeAudioSaver
 	nativeQuality                streamQuality
 	nativeQualityNotice          string
+	nativeQualitySaves           *nativeQualitySaver
 
 	searchFocus, libraryFocus, contentFocus ui.Handle
 	libraryRegion, contentRegion            ui.Handle
@@ -186,6 +189,8 @@ func (b *browser) start(initial string) {
 		b.startLibrarySaves(mygo.RunOnMain)
 	}
 	b.startNativeAudioSaves(mygo.RunOnMain)
+	b.startCommentNGSaves(mygo.RunOnMain)
+	b.startNativeQualitySaves(mygo.RunOnMain)
 	b.win.OnClose(func(event *mygo.CloseEvent) {
 		if !b.requestAppSaveClose(b.win.Close) {
 			event.PreventDefault()
@@ -430,10 +435,28 @@ func (b *browser) currentTitle() string {
 }
 
 func persistLibraryEdits(path string, pendingEdits []func(*library) bool, edit func(*library) bool) (latest library, changed bool, err error) {
+	latest, changed, _, err = persistLibraryTransaction(path, pendingEdits, edit, libraryProgress{}, nil)
+	return latest, changed, err
+}
+
+func persistLibraryTransaction(path string, pendingEdits []func(*library) bool, edit func(*library) bool, progress libraryProgress, snapshot *libraryProgressSnapshot) (latest library, changed, unchangedSnapshot bool, err error) {
+	if len(pendingEdits) != 0 {
+		snapshot = nil
+	}
 	err = observeLibrary60("transaction", func() error {
 		return settingsfile.WithLock(path, func() error {
-			var err error
-			latest, err = loadLibrary(path)
+			raw, err := readLibrary(path)
+			if err != nil {
+				return err
+			}
+			if snapshot != nil {
+				if snapshot.matches(progress, raw) {
+					unchangedSnapshot = true
+					return nil
+				}
+				*snapshot = libraryProgressSnapshot{}
+			}
+			latest, err = decodeLibrary(raw)
 			if err != nil {
 				return err
 			}
@@ -445,10 +468,13 @@ func persistLibraryEdits(path string, pendingEdits []func(*library) bool, edit f
 			if dirty || changed {
 				return saveLibrary(path, latest)
 			}
+			if snapshot != nil && cap(raw) <= maxProgressSnapshotBytes && progress.recorded(latest.History) {
+				*snapshot = libraryProgressSnapshot{progress: progress, raw: raw}
+			}
 			return nil
 		})
 	})
-	return latest, changed, err
+	return latest, changed, unchangedSnapshot, err
 }
 
 func (b *browser) changeLibrary(edit func(*library) bool) (changed, saved bool) {
@@ -661,6 +687,11 @@ func (b *browser) draw(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).Fill().Background(t.Background).Children(func() {
 		b.toolbar(c)
+		if b.saveCloseNotice != "" {
+			ui.Row(c).FillWidth().Padding(8, 12).Children(func() {
+				ui.Text(c, b.saveCloseNotice).Wrap().Role(ui.RoleStatus)
+			})
+		}
 		if !b.closeHelpAcknowledged {
 			b.drawCloseHelp(c)
 		}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -54,6 +55,22 @@ func TestLargeCommentDecodeValidatesTheWholeResponse(t *testing.T) {
 				t.Fatalf("invalid response returned %d partial rows, error %v", len(got), err)
 			}
 		})
+	}
+}
+
+func TestDiscardedCommentTypesMatchOrdinaryDecoder(t *testing.T) {
+	for _, row := range []string{
+		`null`, `{}`, `{"body":null,"vposMs":null,"commands":[null,"x"],"userId":{"arbitrary":true}}`,
+		`{"B\u006fDY":"escaped","vposMs":-9223372036854775808,"ignored":{"body":1}}`,
+		`{"vposMs":9223372036854775808}`, `{"vposMs":1e1}`, `{"vposMs":1.0}`,
+		`{"body":false,"BODY":"later"}`, `{"B\u006fDY":false}`, `{"commandS":{}}`,
+		`{"commandS":[[null],"later"]}`, `{"un:known":[{"body":false}]}`,
+		`[]`, `1`, `true`, `"string"`,
+	} {
+		var ordinary timedComment
+		if err := json.Unmarshal([]byte(row), &ordinary); (err == nil) != (validateDiscardedComments([]byte(row)) == nil) {
+			t.Errorf("type check differs from ordinary decoder for %s: %v", row, err)
+		}
 	}
 }
 
@@ -110,5 +127,7 @@ func repeatedCommentJSON(n int, name string, at int) string {
 }
 
 func largeCommentResponse(threads string, status int) []byte {
-	return []byte(fmt.Sprintf(`{"data":{"threads":%s},"padding":"%s","meta":{"status":%d}}`, threads, strings.Repeat("x", chunkedCommentThreshold), status))
+	// Closing braces in a quoted value also count in the cheap upper
+	// bound, guaranteeing that these cases exercise the chunked decoder.
+	return []byte(fmt.Sprintf(`{"data":{"threads":%s},"padding":"%s","meta":{"status":%d}}`, threads, strings.Repeat("}", chunkedCommentThreshold), status))
 }

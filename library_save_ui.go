@@ -57,7 +57,7 @@ func (b *browser) receiveLibrarySave(s *librarySaveSession, result librarySaveRe
 			b.statusAnnouncements = append(b.statusAnnouncements, s.message)
 		}
 	} else {
-		if result.request.edit != nil {
+		if result.request.edit != nil && !result.unchangedSnapshot {
 			b.data = result.library
 			b.invalidateLibraryLists()
 			b.forgetRemovedPlayerPreviousView()

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/commenttext"
@@ -15,7 +16,11 @@ const chunkedCommentThreshold = 3 << 19
 var errRepeatedCommentArray = errors.New("repeated comment array")
 
 func decodeNativeCommentRows(data []byte, videoID string) ([]timedComment, error) {
-	if len(data) >= chunkedCommentThreshold {
+	// Every retained row is a JSON object. A successful response also
+	// has the envelope, meta, data and at least one thread object. Other
+	// closing braces only raise this upper bound, so long comments
+	// alone do not require chunked decoding.
+	if len(data) >= chunkedCommentThreshold && bytes.Count(data, []byte("}")) > nativeCommentLimit+4 {
 		var response streamEnvelope[struct{ Threads nativeCommentThreads }]
 		response.Data.Threads.videoID = videoID
 		err := json.Unmarshal(data, &response)
@@ -75,11 +80,8 @@ func (t *nativeCommentThreads) UnmarshalJSON(data []byte) error {
 	return visitCommentArray(data, 1, func(item []byte) error {
 		comments := nativeCommentRows{remaining: nativeCommentLimit - len(t.rows), videoID: t.videoID}
 		if err := visitCommentElements(item, '{', '}', 1, func(member []byte) error {
-			// A colon inside a quoted name cannot name the comments field.
-			// The surrounding syntax was already checked by json.Unmarshal.
-			name, value, _ := bytes.Cut(member, []byte(":"))
-			var key string
-			if json.Unmarshal(name, &key) != nil || !strings.EqualFold(key, "comments") {
+			name, value := commentObjectMember(member)
+			if !bytes.EqualFold(name, []byte("comments")) {
 				return nil
 			}
 			return comments.UnmarshalJSON(value)
@@ -102,41 +104,72 @@ type nativeCommentRows struct {
 	seen      bool
 }
 
-// Comments past the display limit still have to satisfy the same known
-// field types. Their string contents and author data are never retained.
-type discardCommentString struct{}
+// commentObjectMember is called only for objects from syntax-validated
+// JSON. A literal colon inside a quoted key means the key cannot match
+// any of the known fields. Decode escaped names exactly as encoding/json.
+func commentObjectMember(member []byte) ([]byte, []byte) {
+	name, value, _ := bytes.Cut(member, []byte(":"))
+	name = bytes.TrimSpace(name)
+	if len(name) < 2 || name[len(name)-1] != '"' {
+		return nil, nil
+	}
+	if bytes.ContainsRune(name, '\\') {
+		var field string
+		_ = json.Unmarshal(name, &field)
+		return []byte(field), bytes.TrimSpace(value)
+	}
+	return name[1 : len(name)-1], bytes.TrimSpace(value)
+}
 
-func (*discardCommentString) UnmarshalJSON(raw []byte) error {
+// Syntax has already been validated by the envelope decoder. After the
+// display limit, check only known field types without copying the tail or
+// decoding any of its already-validated strings.
+func validateDiscardedComments(data []byte) error {
+	return visitCommentElementGroups(data, 1, func(item []byte) error {
+		return visitCommentElements(item, '{', '}', 1, func(member []byte) error {
+			name, value := commentObjectMember(member)
+			if bytes.Equal(value, []byte("null")) {
+				return nil
+			}
+			switch {
+			case bytes.EqualFold(name, []byte("body")):
+				return validateDiscardedCommentString(value)
+			case bytes.EqualFold(name, []byte("vposMs")):
+				if _, err := strconv.ParseInt(string(value), 10, 64); err != nil {
+					return errInvalidStreamJSON
+				}
+			case bytes.EqualFold(name, []byte("commands")):
+				return visitCommentArray(value, 1, validateDiscardedCommentString)
+			}
+			return nil
+		})
+	})
+}
+
+func validateDiscardedCommentString(raw []byte) error {
+	raw = bytes.TrimSpace(raw)
 	if raw[0] == '"' || bytes.Equal(raw, []byte("null")) {
 		return nil
 	}
 	return errInvalidStreamJSON
 }
 
-type discardedNativeComment struct {
-	Body     discardCommentString
-	VposMs   int64
-	Commands []discardCommentString
-}
-
 func (r *nativeCommentRows) UnmarshalJSON(data []byte) error {
 	const batchSize = 128
 	var scratch []timedComment
-	var discarded []discardedNativeComment
 	var batch []byte
 	if r.seen {
 		return errRepeatedCommentArray
 	}
 	r.seen = true
 	return visitCommentArray(data, batchSize, func(items []byte) error {
-		// Whole batches keep the ordinary typed decoder, including type
-		// checks after the number of retained comments reaches its limit.
+		if len(r.rows) == r.remaining {
+			return validateDiscardedComments(items)
+		}
+		// Retained rows go through the usual typed decoder.
 		batch = append(batch[:0], '[')
 		batch = append(batch, items...)
 		batch = append(batch, ']')
-		if len(r.rows) == r.remaining {
-			return json.Unmarshal(batch, &discarded)
-		}
 		clear(scratch)
 		if err := json.Unmarshal(batch, &scratch); err != nil {
 			return err
@@ -160,7 +193,10 @@ func visitCommentElements(data []byte, opener, closer byte, groupSize int, visit
 	if len(data) < 2 || data[0] != opener || data[len(data)-1] != closer {
 		return errors.New("invalid comment container")
 	}
-	data = data[1 : len(data)-1]
+	return visitCommentElementGroups(data[1:len(data)-1], groupSize, visit)
+}
+
+func visitCommentElementGroups(data []byte, groupSize int, visit func([]byte) error) error {
 	start, depth, count := 0, 0, 0
 	quoted := false
 	for i := 0; i < len(data); i++ {

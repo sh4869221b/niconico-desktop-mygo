@@ -34,7 +34,7 @@ func (b *browser) startNativeAudioSaves(dispatch func(func())) {
 			b.reportNativeAudioSave(err)
 			closingFailed := err != nil && b.cancelAppSaveClose()
 			if closingFailed {
-				b.reportStatus("音量設定を保存できなかったため、終了を中止しました。")
+				b.reportSaveCloseError("音量設定を保存できなかったため、終了を中止しました。")
 			}
 			if p := b.player; p != nil && p.win != nil {
 				p.win.Invalidate()

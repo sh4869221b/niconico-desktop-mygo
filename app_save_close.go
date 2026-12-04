@@ -13,11 +13,16 @@ func (b *browser) requestAppSaveClose(resume func()) bool {
 	}
 	b.checkingSaveClose = true
 	defer func() { b.checkingSaveClose = false }()
+	if b.resumingSaveClose == nil {
+		b.saveCloseNotice = ""
+	}
 	b.resumingSaveClose = resume
 	// Final web progress may pump a callback. Read the other queues afterward.
 	libraryReady := b.requestLibraryClose()
 	audioReady := b.requestNativeAudioClose()
-	if libraryReady && audioReady && b.resumingSaveClose != nil {
+	ngReady := b.requestCommentNGClose()
+	qualityReady := b.requestNativeQualityClose()
+	if libraryReady && audioReady && ngReady && qualityReady && b.resumingSaveClose != nil {
 		b.resumingSaveClose = nil
 		return true
 	}
@@ -43,4 +48,12 @@ func (b *browser) cancelAppSaveClose() bool {
 		b.librarySaves.closeBy = time.Time{}
 	}
 	return true
+}
+
+func (b *browser) reportSaveCloseError(message string) {
+	b.saveCloseNotice = message
+	b.statusAnnouncements = append(b.statusAnnouncements, message)
+	if b.win != nil {
+		b.win.Invalidate()
+	}
 }
