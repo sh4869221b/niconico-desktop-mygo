@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/egoist/mygo/mfstage"
 	"net/http"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 )
 
 type nativePlayer struct {
+	stage                 nativeStage
 	cancel                context.CancelFunc
 	stream                *ui.VideoPlayer
 	relay                 *hlsRelay
@@ -74,6 +76,7 @@ type nativeCommentData struct {
 
 func (p *playerWindow) stopNative() {
 	if n := p.native; n != nil {
+		n.stage.stop()
 		n.scrub.Cancel()
 		n.cancel()
 		if n.stream != nil {
@@ -103,6 +106,7 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 		restore.apply(n)
 	}
 	p.native, p.target = n, route.target
+	n.stage.start(p)
 	p.win.SetTitle(appName + " ・ 独自プレーヤー")
 	p.win.Invalidate()
 	var session *http.Cookie
@@ -268,6 +272,10 @@ func readPlaybackCookie(list func(mygo.CookieFilter) ([]mygo.Cookie, error), now
 }
 
 func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
+	if mfstage.Enabled && p.native != nil {
+		span := mfstage.Begin(mfstage.View)
+		defer span.End(0)
+	}
 	c.SetTheme(readableAppTheme(c.Theme()))
 	n := p.native
 	if n == nil {
@@ -372,7 +380,9 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 		}
 		duration := s.Duration()
 		if s.Ready() && !s.Preparing() {
+			span := mfstage.Begin(mfstage.CommentInstall)
 			n.installComments(b.commentNG.blocked)
+			span.End(0)
 			if n.startAt > 0 && duration > 0 {
 				n.seek(min(n.startAt, duration), "startup")
 				n.startAt = 0
@@ -382,6 +392,9 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 			}
 		}
 		current, confirmed := s.ConfirmedPosition()
+		if mfstage.Enabled {
+			n.stage.observe(current, confirmed, !s.Playing(), w, h, n.showComments, !n.hideCommentPanel, !n.follow.manual)
+		}
 		if confirmed {
 			n.retryAt, n.handoffKnown = current, true
 		} else {
@@ -412,7 +425,11 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 			} else {
 				panel.Width(max(246, min(340, w*0.30))).FillHeight()
 			}
-			panel.Children(func() { b.drawNativeComments(c, n, current) })
+			panel.Children(func() {
+				span := mfstage.Begin(mfstage.CommentPanel)
+				b.drawNativeComments(c, n, current)
+				span.End(0)
+			})
 		})
 		ui.Scroll(c.Key("player-controls")).FillWidth().MaxHeight(h * 0.15).Shrink(0).Children(func() {
 			ui.Row(c).FillWidth().Padding(8, 12).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
@@ -537,6 +554,7 @@ func formatPlaybackDuration(d time.Duration) string {
 }
 
 func (n *nativePlayer) seek(at time.Duration, source string) {
+	n.stage.seek()
 	n.scrub.Cancel()
 	if n.stream != nil {
 		traceSeek58(at, source)
@@ -584,7 +602,9 @@ func drawNativeVideo(c *ui.Context, n *nativePlayer, current time.Duration) {
 				}
 			})
 			r := n.commentViewport
+			span := mfstage.Begin(mfstage.Danmaku)
 			n.danmaku.draw(c, danmakuBounds(r, videoBounds(r, vw, vh)), n.comments, current.Milliseconds())
+			span.End(0)
 		}
 	})
 }

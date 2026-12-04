@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/egoist/mygo/mfstage"
 	"sort"
 	"time"
 
@@ -157,6 +158,7 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 	}
 	n.commentList.Key = func(i int) any { return n.commentRows[i] }
 	n.commentList.Selected = &n.selectedComment
+	span := mfstage.Begin(mfstage.CommentFollow)
 	follow := &n.follow
 	force := !follow.positioned || at < follow.lastAt || at-follow.lastAt > 250*time.Millisecond
 	follow.lastAt = at
@@ -169,6 +171,7 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 			}
 		}
 	}
+	span.End(0)
 	group := int64(-1)
 	if !follow.manual {
 		group = reachedCommentGroup(at, n.allComments, n.commentRows)

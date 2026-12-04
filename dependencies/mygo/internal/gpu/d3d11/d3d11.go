@@ -15,6 +15,7 @@ package d3d11
 import (
 	"errors"
 	"fmt"
+	"github.com/egoist/mygo/mfstage"
 	"image"
 	"os"
 	"sync"
@@ -284,6 +285,7 @@ type canvasTexture struct {
 
 // Renderer draws scenes into a window.
 type Renderer struct {
+	stage stageRenderer
 	// A startup video is silent until the renderer presents this image.
 	startImage                       uint64
 	startImageDrawn, startImageShown bool
@@ -1028,7 +1030,9 @@ func (r *Renderer) Render(s *scene.Scene) error {
 		r.held = false
 	}
 	resized := r.swapChain != 0 && (s.Width != r.w || s.Height != r.h)
+	span := r.stage.recording().Begin(mfstage.RendererDraw)
 	drawn, err := r.drawFrame(s)
+	span.End(0)
 	r.recovering = r.uncapped && !r.resizing && r.gaveUp
 	if err == errAside {
 		// Resizing the buffers may wait on DXGI: another goroutine does,
@@ -1911,7 +1915,9 @@ const dxgiStatusOccluded = 0x087A0001
 // screen has room for it: what the frame drew, when it drew in part, and
 // DXGI the rest of the last frame.
 func (r *Renderer) present(sync uintptr) error {
+	span := r.stage.recording().Begin(mfstage.LatencyTake)
 	r.lat.take()
+	span.End(0)
 	if r.presentFlags(sync)&presentDoNotWait != 0 {
 		return r.showSoon(sync)
 	}
@@ -1924,12 +1930,12 @@ func (r *Renderer) present(sync uintptr) error {
 func (r *Renderer) show(sync uintptr) error {
 	params := r.presentParams()
 	flags := r.presentFlags(sync)
-	hr := presentCall(r.swapChain, sync, flags, params)
+	hr := r.stagePresent(sync, flags, params)
 	if flags&presentDoNotWait != 0 && uint32(hr) == dxgiErrorInvalidCall {
 		// A swap chain that takes no DXGI_PRESENT_DO_NOT_WAIT presents
 		// as without it, from now on.
 		r.noWaitRefused = true
-		hr = presentCall(r.swapChain, sync, flags&^presentDoNotWait, params)
+		hr = r.stagePresent(sync, flags&^presentDoNotWait, params)
 	}
 	if uint32(hr) == dxgiErrorWasStillDrawing {
 		return errStillDrawing

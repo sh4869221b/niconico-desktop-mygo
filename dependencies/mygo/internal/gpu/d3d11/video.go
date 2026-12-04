@@ -3,6 +3,7 @@
 package d3d11
 
 import (
+	"github.com/egoist/mygo/mfstage"
 	"unsafe"
 
 	"github.com/egoist/mygo/internal/scene"
@@ -125,7 +126,9 @@ func (r *Renderer) sharedView(s *scene.Surface) uintptr {
 		v.shared[s.NativeID] = t
 	}
 	if t.lastFrame != r.frame || !v.holds(t.mutex) {
+		span := r.stage.recording().Begin(mfstage.RendererAcquire)
 		hr := call(t.mutex, keyedAcquireSync, 0, acquireTimeout)
+		span.End(hr)
 		if failed(hr) || hr == waitTimeout {
 			return 0
 		}
@@ -148,7 +151,8 @@ func (v *videoState) holds(mutex uintptr) bool {
 // frame read, its draws issued.
 func (r *Renderer) releaseShared() {
 	for _, m := range r.video.acquired {
-		call(m, keyedReleaseSync, 0)
+		span := r.stage.recording().Begin(mfstage.RendererRelease)
+		span.End(call(m, keyedReleaseSync, 0))
 	}
 	r.video.acquired = r.video.acquired[:0]
 }
