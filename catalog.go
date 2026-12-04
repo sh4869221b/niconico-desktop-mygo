@@ -274,6 +274,8 @@ type catalog struct {
 	http *http.Client
 	// Reads a matching cookie from this app's profile only, on approved account API routes.
 	session func(target string) (*http.Cookie, error)
+	// Used only by the dedicated account-check diagnostic copy.
+	beginHTTP func() func()
 }
 
 func newCatalog(session func(string) (*http.Cookie, error)) catalog {
@@ -340,6 +342,10 @@ func (c catalog) request(ctx context.Context, host, path string, q url.Values, p
 			return nil, errSignIn
 		}
 		req.AddCookie(cookie)
+	}
+	if c.beginHTTP != nil {
+		finishHTTP := c.beginHTTP()
+		defer finishHTTP()
 	}
 	res, err := c.http.Do(req)
 	if err != nil {

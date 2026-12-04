@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 	"unsafe"
+
+	"github.com/egoist/mygo/internal/authsta"
 )
 
 const staProbeDomain = "auth-sta.example.invalid"
@@ -197,12 +199,26 @@ func TestAuthSTASyntheticSharedProfile(t *testing.T) {
 	defer cancel()
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		values, err := readAuthSTAWithObserver(ctx, config, "MyGoSTAProbe", "https://"+staProbeDomain+"/", staProbeCookie, watchBrowser)
+		var tick int64
+		timing := authsta.NewTiming(func() int64 { tick++; return tick })
+		values, err := readAuthSTAWithObserver(ctx, config, "MyGoSTAProbe", "https://"+staProbeDomain+"/", staProbeCookie, watchBrowser, timing)
 		if err != nil {
 			trackingUncertain = true
 			t.Fatal(err)
 		}
 		if len(values) == 1 && values[0].Name == staProbeCookie {
+			want := []int{authsta.Setup, authsta.CookieRead, authsta.Teardown}
+			var previous int64
+			timing.Intervals(func(phase int, start, end int64) {
+				if len(want) == 0 || phase != want[0] || start <= previous || end <= start {
+					t.Fatalf("unexpected native interval: phase=%d start=%d end=%d", phase, start, end)
+				}
+				want = want[1:]
+				previous = end
+			})
+			if len(want) != 0 {
+				t.Fatalf("missing native intervals: %v", want)
+			}
 			break
 		}
 		if time.Now().After(deadline) {

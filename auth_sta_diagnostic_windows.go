@@ -37,14 +37,17 @@ func (b *browser) tryDiagnosticAuthTick() bool {
 	}
 	session := b.session
 	start := authQPC()
-	b.checkLoginWith(func(ctx context.Context, normal catalog, check uint64) (loginState, bool) {
+	b.checkLoginWith(func(ctx context.Context, normal catalog, check uint64, timing *mygo.DiagnosticAuthSTATiming) (loginState, bool) {
 		defer authDiagnosticInFlight.Store(false)
-		read, err := session.Cookies.DiagnosticAuthCookieReader()
+		finishSnapshot := timing.Begin(mygo.DiagnosticAuthSnapshot)
+		read, err := session.Cookies.DiagnosticAuthCookieReader(timing)
+		finishSnapshot()
 		if err != nil {
 			authSTAResult(check, start, false, err, false)
 			return loginUnknown, false
 		}
 		probe := normal
+		probe.beginHTTP = func() func() { return timing.Begin(mygo.DiagnosticAuthHTTP) }
 		var cookieErr error
 		cookieRead := false
 		probe.session = func(target string) (*http.Cookie, error) {
@@ -91,6 +94,13 @@ func authSTAResult(check uint64, start int64, available bool, err error, account
 	log.Printf("auth_sta_detail %d %d %d %d %d %d %d", check, start, end, stage, reason, nativeCode, hresult)
 }
 
-func authSTADisposition(check uint64, disposition int) {
+func newAuthSTATiming() *mygo.DiagnosticAuthSTATiming {
+	return mygo.NewDiagnosticAuthSTATiming(authQPC)
+}
+
+func authSTADisposition(check uint64, disposition int, timing *mygo.DiagnosticAuthSTATiming) {
 	log.Printf("auth_sta_apply %d %d %d", check, authQPC(), disposition)
+	timing.Intervals(func(phase int, start, end int64) {
+		log.Printf("auth_sta_span %d %d %d %d", check, phase, start, end)
+	})
 }

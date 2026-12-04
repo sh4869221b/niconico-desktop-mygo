@@ -170,3 +170,48 @@ path before doing another timed playback A/B. The configuration-selection
 unit test and the disposable-profile canary now also cover a nonempty
 language and can be run with
 `-run '^TestAuthSTA(ApplicationAcceptsConfiguredLanguage|EnvironmentUsesAcceptedOptions|SyntheticSharedProfile)$'`.
+
+### Localizing playback gaps around one dedicated check
+
+The dedicated path creates a new STA, environment and hidden controller for
+each check. After the cookie job it retires the controller, window and STA
+before the account HTTP request starts. The existing browser process group
+can stay alive because the original environment still owns its views.
+The earlier `auth_sta` interval combines those steps, and `auth_sta_apply`
+is a receipt after the UI callback. They cannot time the individual stages.
+
+`auth_sta_span check phase start end` uses the same QPC counter as
+`auth_present`. The diagnostic records at most one interval per phase
+per check and emits them from the check worker after UI dispatch. A phase
+that never ran or lacks a valid pair is omitted. The existing result and
+fallback receipts retain their meaning.
+
+| Phase | Interval |
+|---|---|
+| 1 | Snapshot request to the application STA and return to the check worker |
+| 2 | STA launch through environment, host, controller and Cookie Manager setup to entry of the cookie job. Early setup failure also covers its partial cleanup |
+| 3 | Cookie job entry through request, callback and selected cookie-property reads or timeout |
+| 4 | Cookie job completion through controller, host and STA teardown. This times the probe's resources |
+| 5 | Account HTTP client call through response body consumption and close. Cookie selection occurs before this interval |
+| 6 | Result dispatch request through entry of the application UI callback |
+| 7 | Application UI callback through commit or discard, including any invalidation and follow-on work that runs inside it |
+
+Run one approved mode-1 session with the same authorized 1080p playback,
+verified decoded size, geometry and danmaku settings. Start playback
+early enough for a warm periodic tick. Use at least ten seconds before
+one warm check and continue for a second after its apply receipt.
+Stop after that window. Require a successful check and a complete set of
+spans for that check. Compare the player renderer's Present intervals
+of at least 100 ms with the spans, using positive interval intersection.
+Report overlaps with their durations. Leave mixed, unobserved and
+outside-phase intervals unattributed. This check localizes overlap.
+It does not repeat the performance A/B or prove a cause.
+
+Repeat a single window only if a result could distinguish phases that
+overlapped or were missed. Consider a pre-initialized, idle auth-only
+controller comparison if the observed gaps repeatedly concentrate in
+setup or teardown. A retained controller would require owner-STA startup
+and close, no idle polling, one outstanding job, and explicit handling
+of session lifetime and fallback before performance testing. If the
+gaps are in cookie processing, HTTP or UI dispatch, reducing controller
+churn alone does not address those intervals.

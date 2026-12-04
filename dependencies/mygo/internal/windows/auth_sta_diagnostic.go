@@ -185,7 +185,7 @@ func pumpAuthProbeUntil(ready func() bool) error {
 
 // DiagnosticCookieReader snapshots configuration on the application STA.
 // The returned function is called by the existing account request worker.
-func (a appController) DiagnosticCookieReader(store platform.DataStore) (func(context.Context, string, string) ([]platform.Cookie, error), error) {
+func (a appController) DiagnosticCookieReader(store platform.DataStore, timing *authsta.Timing) (func(context.Context, string, string) ([]platform.Cookie, error), error) {
 	b, s := a.b, storeOf(store)
 	if s == nil || s.private || s.closed || s.b != b || s.profile == "" {
 		return nil, authsta.Reject(authsta.Store)
@@ -204,15 +204,15 @@ func (a appController) DiagnosticCookieReader(store platform.DataStore) (func(co
 	}
 	profile := s.profile
 	return func(ctx context.Context, url, name string) ([]platform.Cookie, error) {
-		return readAuthSTA(ctx, config, profile, url, name)
+		return readAuthSTAWithObserver(ctx, config, profile, url, name, nil, timing)
 	}, nil
 }
 
 func readAuthSTA(ctx context.Context, config webViewEnvironmentConfig, profile, url, name string) ([]platform.Cookie, error) {
-	return readAuthSTAWithObserver(ctx, config, profile, url, name, nil)
+	return readAuthSTAWithObserver(ctx, config, profile, url, name, nil, nil)
 }
 
-func readAuthSTAWithObserver(ctx context.Context, config webViewEnvironmentConfig, profile, url, name string, observeBrowser func(uint32) error) ([]platform.Cookie, error) {
+func readAuthSTAWithObserver(ctx context.Context, config webViewEnvironmentConfig, profile, url, name string, observeBrowser func(uint32) error, timing *authsta.Timing) ([]platform.Cookie, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, authsta.FromError(authsta.Transaction, err)
 	}
@@ -222,7 +222,15 @@ func readAuthSTAWithObserver(ctx context.Context, config webViewEnvironmentConfi
 	done := make(chan struct{})
 	var values []platform.Cookie
 	var readErr error
+	finishSetup := timing.Begin(authsta.Setup)
+	var finishTeardown func()
 	jobs <- func(manager uintptr) {
+		finishSetup()
+		finishRead := timing.Begin(authsta.CookieRead)
+		defer func() {
+			finishRead()
+			finishTeardown = timing.Begin(authsta.Teardown)
+		}()
 		if err := ctx.Err(); err != nil {
 			readErr = authsta.FromError(authsta.CookieStart, err)
 			return
@@ -264,7 +272,17 @@ func readAuthSTAWithObserver(ctx context.Context, config webViewEnvironmentConfi
 		}
 	}
 	close(jobs)
-	go func() { defer close(done); runAuthSTA(ctx, config, profile, jobs, ready, observeBrowser) }()
+	go func() {
+		defer close(done)
+		runAuthSTA(ctx, config, profile, jobs, ready, observeBrowser)
+		if finishTeardown == nil {
+			// Startup failed before the cookie job ran. This also includes cleanup
+			// of any resources that were created before the failure.
+			finishSetup()
+		} else {
+			finishTeardown()
+		}
+	}()
 	// Wait on the request goroutine so teardown completes before another tick
 	// may start. The main STA continues pumping throughout.
 	<-done

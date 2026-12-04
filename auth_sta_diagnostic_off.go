@@ -2,8 +2,12 @@
 
 package main
 
+import "github.com/egoist/mygo"
+
 func (b *browser) tryDiagnosticAuthTick() bool { return false }
 
 func authCheckTiming(int) func() { return func() {} }
 
-func authSTADisposition(uint64, int) {}
+func newAuthSTATiming() *mygo.DiagnosticAuthSTATiming { return nil }
+
+func authSTADisposition(uint64, int, *mygo.DiagnosticAuthSTATiming) {}

@@ -69,11 +69,11 @@ func TestAuthSTAApplicationAcceptsConfiguredLanguage(t *testing.T) {
 	}
 	app := appController{b}
 	store := &dataStore{b: b, profile: "synthetic"}
-	if read, err := app.DiagnosticCookieReader(store); read == nil || err != nil {
+	if read, err := app.DiagnosticCookieReader(store, nil); read == nil || err != nil {
 		t.Fatalf("normal configured language was rejected: %v", err)
 	}
 	store.private = true
-	read, err := app.DiagnosticCookieReader(store)
+	read, err := app.DiagnosticCookieReader(store, nil)
 	if got := authsta.Details(authsta.Bridge, err); read != nil || got.Stage != authsta.Store || got.Reason != authsta.Rejected {
 		t.Fatalf("unexpected private profile result: %+v", got)
 	}

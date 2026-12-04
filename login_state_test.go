@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"net/http"
+	"reflect"
 	"testing"
 	"time"
 
@@ -54,5 +55,41 @@ func TestSharedLoginState(t *testing.T) {
 	}, target, time.Now())
 	if err == nil || errors.Is(err, errSignIn) {
 		t.Fatalf("failed to distinguish the cookie store error: %v", err)
+	}
+}
+
+func TestLoginTimingStartsHTTPAfterCookie(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		cookieErr error
+		want      []string
+	}{
+		{"HTTP failure", nil, []string{"cookie", "HTTP start", "transport", "HTTP end"}},
+		{"cookie failure", errors.New("fixture unavailable"), []string{"cookie"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var events []string
+			c := newCatalog(func(string) (*http.Cookie, error) {
+				events = append(events, "cookie")
+				if tc.cookieErr != nil {
+					return nil, tc.cookieErr
+				}
+				return &http.Cookie{Name: "user_session", Value: "fixture", Secure: true}, nil
+			})
+			c.beginHTTP = func() func() {
+				events = append(events, "HTTP start")
+				return func() { events = append(events, "HTTP end") }
+			}
+			c.http.Transport = requestFunc(func(*http.Request) (*http.Response, error) {
+				events = append(events, "transport")
+				return nil, errors.New("fixture HTTP transport failure")
+			})
+			if got := c.checkLogin(t.Context()); got != loginUnknown {
+				t.Fatalf("login check state = %v, want unknown", got)
+			}
+			if !reflect.DeepEqual(events, tc.want) {
+				t.Fatalf("events = %v, want %v", events, tc.want)
+			}
+		})
 	}
 }

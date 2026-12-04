@@ -14,7 +14,7 @@ import (
 
 // DiagnosticAuthCookieReader is an opt-in experiment for the account-check
 // worker. The result belongs to the normal in-process HTTP request path.
-func (m CookiesModule) DiagnosticAuthCookieReader() (func(context.Context, CookieFilter) ([]Cookie, error), error) {
+func (m CookiesModule) DiagnosticAuthCookieReader(timing *DiagnosticAuthSTATiming) (func(context.Context, CookieFilter) ([]Cookie, error), error) {
 	result := nativeCall(func(done func(nativeResult)) {
 		store, ok := m.store(func(r nativeResult) {
 			done(nativeResult{err: authsta.FromError(authsta.Store, r.err)})
@@ -23,13 +23,13 @@ func (m CookiesModule) DiagnosticAuthCookieReader() (func(context.Context, Cooki
 			return
 		}
 		app, ok := backend().App().(interface {
-			DiagnosticCookieReader(platform.DataStore) (func(context.Context, string, string) ([]platform.Cookie, error), error)
+			DiagnosticCookieReader(platform.DataStore, *authsta.Timing) (func(context.Context, string, string) ([]platform.Cookie, error), error)
 		})
 		if !ok {
 			done(nativeResult{err: authsta.Reject(authsta.Bridge)})
 			return
 		}
-		read, err := app.DiagnosticCookieReader(store)
+		read, err := app.DiagnosticCookieReader(store, timing)
 		done(nativeResult{list: read, err: err})
 	})
 	if result.err != nil {

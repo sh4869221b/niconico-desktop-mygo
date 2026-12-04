@@ -63,7 +63,7 @@ func (b *browser) checkLogin() {
 	b.checkLoginWith(nil, 0)
 }
 
-func (b *browser) checkLoginWith(probe func(context.Context, catalog, uint64) (loginState, bool), source int) {
+func (b *browser) checkLoginWith(probe func(context.Context, catalog, uint64, *mygo.DiagnosticAuthSTATiming) (loginState, bool), source int) {
 	if b.closed || b.session == nil {
 		return
 	}
@@ -86,14 +86,20 @@ func (b *browser) checkLoginWith(probe func(context.Context, catalog, uint64) (l
 		defer cancel()
 		var state loginState
 		valid := true
+		var timing *mygo.DiagnosticAuthSTATiming
 		if probe == nil {
 			state = b.catalog.checkLogin(ctx)
 		} else {
-			state, valid = probe(ctx, b.catalog, check)
+			timing = newAuthSTATiming()
+			state, valid = probe(ctx, b.catalog, check, timing)
 		}
 		finishTiming()
 		disposition := 0
+		finishQueue := timing.Begin(mygo.DiagnosticAuthUIQueue)
 		mygo.RunOnMain(func() {
+			finishQueue()
+			finishApply := timing.Begin(mygo.DiagnosticAuthUIApply)
+			defer finishApply()
 			if b.closed || b.loginCheck != check {
 				return
 			}
@@ -113,7 +119,7 @@ func (b *browser) checkLoginWith(probe func(context.Context, catalog, uint64) (l
 			b.win.Invalidate()
 		})
 		if probe != nil {
-			authSTADisposition(check, disposition)
+			authSTADisposition(check, disposition, timing)
 		}
 	}()
 }
