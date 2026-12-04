@@ -1,10 +1,6 @@
 package main
 
-import (
-	"math"
-
-	"github.com/egoist/mygo/ui"
-)
+import "github.com/egoist/mygo/ui"
 
 func ordinaryShareURL(raw string) (string, string) {
 	canonicalURL, kind := canonical(raw)
@@ -36,7 +32,7 @@ func copyURL(c *ui.Context, target string, notice func(string)) {
 func playerShareURLs(p *playerWindow, live playbackPage) (string, string) {
 	raw := p.target
 	webWatch := screenRoute{}
-	if p.native == nil && live != nil && p.document.loaded && !p.document.loading && p.failedWebTarget == "" && !p.replaceFailedWebView && !live.IsLoading() {
+	if live != nil && p.document.loaded && !p.document.loading && p.failedWebTarget == "" && !p.replaceFailedWebView && !live.IsLoading() {
 		shown := routeFor(live.URL())
 		// The requested video can already have changed before WebView signals loading.
 		if shown.kind == screenVideo && shown.link == p.webVideo {
@@ -47,31 +43,63 @@ func playerShareURLs(p *playerWindow, live playbackPage) (string, string) {
 	if routeFor(base).kind != screenVideo {
 		return "", ""
 	}
-	seconds, verified := float64(0), false
-	if n := p.native; n != nil {
-		if n.stream != nil && n.stream.Ready() && !n.stream.Preparing() {
-			seconds = n.stream.Position().Seconds()
-			verified = true
-		}
-	} else if webWatch.kind == screenVideo && !p.returningToVideo && p.restoring == nil && p.playedPosition != nil && p.playedVideo != "" &&
+	if webWatch.kind == screenVideo && !p.returningToVideo && p.restoring == nil && p.playedPosition != nil && p.playedVideo != "" &&
 		p.document.video == webWatch.link && p.playedWatch.link == webWatch.link {
-		seconds = p.playedPosition.seconds
-		verified = true
+		return base, timedPlayerShareURL(base, p.playedPosition.seconds)
 	}
-	if !verified || math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds < 0 || seconds >= 1<<33 {
-		return base, ""
-	}
-	return base, playbackRestoreURL(base, seconds)
+	return base, ""
 }
+
+func validPlayerShareTime(seconds float64) bool {
+	return seconds >= 0 && seconds < 1<<33
+}
+
+func timedPlayerShareURL(base string, seconds float64) string {
+	if !validPlayerShareTime(seconds) {
+		return ""
+	}
+	return playbackRestoreURL(base, seconds)
+}
+
 func (p *playerWindow) drawSharing(c *ui.Context, live playbackPage) {
 	base, timed := playerShareURLs(p, live)
+	p.drawShareButtons(c, base, timed != "", func() string { return timed })
+}
+
+func (p *playerWindow) nativeShareURL() string {
+	if p.nativeShareTarget != p.target {
+		p.nativeShareTarget = p.target
+		p.nativeShareBase = ""
+		if route := routeFor(p.target); route.kind == screenVideo {
+			p.nativeShareBase = route.link
+		}
+	}
+	return p.nativeShareBase
+}
+
+func (p *playerWindow) drawNativeSharing(c *ui.Context, n *nativePlayer) {
+	base, stream := p.nativeShareURL(), n.stream
+	p.drawShareButtons(c, base, n.canSharePosition(), func() string {
+		return timedPlayerShareURL(base, stream.Position().Seconds())
+	})
+}
+
+func (n *nativePlayer) canSharePosition() bool {
+	return n.stream != nil && n.stream.Ready() && !n.stream.Preparing() && !n.sharePositionInvalid
+}
+
+func (p *playerWindow) drawShareButtons(c *ui.Context, base string, timedReady bool, timedURL func() string) {
 	ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
 		notice := func(s string) { p.shareNotice = s }
 		if ui.Button(c, "動画URLをコピー").Disabled(base == "").Clicked() {
 			copyURL(c, base, notice)
 		}
-		if ui.Button(c, "この時点のURLをコピー").Disabled(timed == "").Clicked() {
-			copyURL(c, timed, notice)
+		if ui.Button(c, "この時点のURLをコピー").Disabled(base == "" || !timedReady).Clicked() {
+			if timed := timedURL(); timed != "" {
+				copyURL(c, timed, notice)
+			} else {
+				notice("現在の再生位置を取得できませんでした。")
+			}
 		}
 		if p.shareNotice != "" {
 			ui.Text(c, p.shareNotice).Wrap().Role(ui.RoleStatus)

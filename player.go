@@ -37,6 +37,8 @@ type playerWindow struct {
 	previousViewKey        string
 	previousViewAt         time.Time
 	shareNotice            string
+	nativeShareTarget      string
+	nativeShareBase        string
 	progressSaveNotice     string
 	webHistoryPending      bool
 	webVideo               string // the video currently allowed in this WebView
