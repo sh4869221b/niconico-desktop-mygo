@@ -107,23 +107,39 @@ func normalize(xs []entry, limit int, videosOnly bool) []entry {
 	return out
 }
 func loadLibrary(path string) (library, error) {
-	f, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return library{}, nil
-	}
+	raw, err := readLibrary(path)
 	if err != nil {
 		return library{}, err
+	}
+	return decodeLibrary(raw)
+}
+
+// A nil result denotes a missing file, distinct from an empty, invalid file.
+func readLibrary(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	defer f.Close()
 	raw, err := io.ReadAll(io.LimitReader(f, maxLibraryBytes+1))
 	if err != nil {
-		return library{}, err
+		return nil, err
 	}
 	if len(raw) > maxLibraryBytes {
-		return library{}, errors.New("library exceeds size limit")
+		return nil, errors.New("library exceeds size limit")
+	}
+	return raw, nil
+}
+
+func decodeLibrary(raw []byte) (library, error) {
+	if raw == nil {
+		return library{}, nil
 	}
 	var l *library
-	if err = json.Unmarshal(raw, &l); err != nil {
+	if err := json.Unmarshal(raw, &l); err != nil {
 		return library{}, err
 	}
 	if l == nil {

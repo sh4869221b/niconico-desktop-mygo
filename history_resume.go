@@ -3,7 +3,6 @@ package main
 import (
 	"math"
 	"net/url"
-	"slices"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -96,6 +95,7 @@ func (b *browser) savePlaybackProgress(p *playerWindow, now time.Time, force, fi
 		path := b.historySettingsPath
 		canRecord = func() bool { return canRecordAt(path) }
 	}
+	progress := libraryProgress{key: key, visit: visit, seconds: seconds, duration: duration, completed: completed}
 	edit := func(data *library) bool {
 		at := visit
 		if queuedVisit != nil {
@@ -104,12 +104,14 @@ func (b *browser) savePlaybackProgress(p *playerWindow, now time.Time, force, fi
 		if at.IsZero() || !canRecord() {
 			return false
 		}
-		i := slices.IndexFunc(data.History, func(e entry) bool { return e.URL == key && e.LastViewedAt.Equal(at) })
+		sample := progress
+		sample.visit = at
+		i := sample.index(data.History)
 		if i < 0 {
 			return false
 		}
 		e := &data.History[i]
-		if e.PositionKnown && e.PositionSeconds == seconds && e.DurationSeconds == duration && e.Completed == completed {
+		if sample.samePosition(*e) {
 			return false
 		}
 		e.PositionKnown, e.PositionSeconds, e.DurationSeconds, e.Completed = true, seconds, duration, completed
@@ -122,7 +124,11 @@ func (b *browser) savePlaybackProgress(p *playerWindow, now time.Time, force, fi
 	}
 	var accepted bool
 	if b.librarySaves != nil {
-		accepted = b.submitLibrarySave(librarySaveRequest{edit: edit, complete: complete, finalProgress: final})
+		request := librarySaveRequest{edit: edit, complete: complete, finalProgress: final}
+		if !force && !final && queuedVisit == nil {
+			request.progress = progress
+		}
+		accepted = b.submitLibrarySave(request)
 	} else {
 		accepted = b.mutateLibrary(edit, complete)
 	}
