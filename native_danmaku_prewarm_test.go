@@ -37,9 +37,17 @@ func TestDanmakuPrewarmKeepsRenderedFrames(t *testing.T) {
 		selected = nil
 		switch i {
 		case 9:
+			// Reference the original resize path, which measured every cue again.
+			clear(control.measures)
 			r.W = 380
 		case 10:
 			view.SetScale(1.5)
+		case 13:
+			clear(control.measures)
+			r.W = 280
+		case 14:
+			clear(control.measures)
+			r.H = 160
 		case 15:
 			cues = cues[50:]
 			control.cuesChanged, candidate.cuesChanged = true, true
@@ -176,5 +184,59 @@ func TestDanmakuPrewarmBudgets(t *testing.T) {
 	d.prepareFrame(ui.Rect{W: rect.W + 20, H: rect.H}, 1, cues, 0, time.UnixMilli(16), d.prewarm.revision)
 	if len(d.prewarm.prepared) != 0 || revision == d.prewarm.revision {
 		t.Fatal("prepared against a stale video rectangle")
+	}
+}
+
+func TestDanmakuWidthOnlyReusesMovingMeasurements(t *testing.T) {
+	for _, tc := range []struct {
+		name                      string
+		changeHeight, changeScale bool
+		wantScroll                bool
+	}{
+		{name: "width only", wantScroll: true},
+		{name: "height", changeHeight: true},
+		{name: "DPI then width", changeScale: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cues := makeDanmakuCues([]timedComment{
+				{Body: "移動", VposMs: 1000},
+				{Body: "固定\n複数行", VposMs: 1000, Commands: []string{"ue"}},
+			})
+			r := ui.Rect{W: 320, H: 180}
+			var d danmakuOverlay
+			ms := int64(1100)
+			view := ui.NewTester(func(c *ui.Context) { d.draw(c, r, cues, ms) }, 440, 260)
+			if len(d.active) != 2 || len(d.measures) != 2 {
+				t.Fatal("initial geometry was not measured")
+			}
+			scroll, fixed := cues[0].measureKey(), cues[1].measureKey()
+			if scroll.fixed || !fixed.fixed {
+				t.Fatal("fixture lacks distinct measurement modes")
+			}
+			want := d.measures[scroll]
+			// Leave both keys outside the seek replay window so misses cannot
+			// silently repopulate the cache and hide an unnecessary measurement.
+			ms = 20000
+			view.Frame()
+			if tc.changeScale {
+				view.SetScale(1.5)
+				view.SetScale(1)
+			}
+			r.W = 390
+			if tc.changeHeight {
+				r.H = 220
+			}
+			view.Frame()
+			got, ok := d.measures[scroll]
+			if ok != tc.wantScroll || ok && want != got {
+				t.Fatalf("moving geometry after resize: present %t, value %v", ok, got)
+			}
+			if _, ok := d.measures[fixed]; ok {
+				t.Fatal("old fixed geometry survived a new width")
+			}
+			if len(d.active) != 0 {
+				t.Fatal("expired comments returned on resize")
+			}
+		})
 	}
 }

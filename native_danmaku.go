@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -202,13 +203,16 @@ type danmakuOverlay struct {
 	width, height float32
 	// The last video time and next comment allow incremental playback. On a seek,
 	// prime the lanes from earlier comments instead of depending on wall-clock time.
-	last        int64
-	next        int
-	lanes       commentLanes
-	active      []drawnComment
-	measures    map[commentMeasureKey]commentMeasure
-	cuesChanged bool
-	prewarm     danmakuPrewarm
+	last     int64
+	next     int
+	lanes    commentLanes
+	active   []drawnComment
+	measures map[commentMeasureKey]commentMeasure
+	// A DPI transition can precede the resize notification. Preserve the
+	// current lanes until geometry changes, then discard the old dimensions.
+	metricsScaleChanged bool
+	cuesChanged         bool
+	prewarm             danmakuPrewarm
 }
 
 // The official player lets comments cross the letterbox bars of a narrow
@@ -223,10 +227,19 @@ func (d *danmakuOverlay) draw(ctx *ui.Context, r ui.Rect, comments []danmakuCue,
 	if r.W < 10 || r.H < 30 {
 		return
 	}
-	d.prewarm.setScale(ctx.RenderScale())
+	if d.prewarm.setScale(ctx.RenderScale()) {
+		d.metricsScaleChanged = true
+	}
 	resized := d.width != r.W || d.height != r.H
 	if resized {
-		clear(d.measures)
+		if d.height != r.H || d.metricsScaleChanged {
+			clear(d.measures)
+		} else {
+			// Moving text takes its font size from the height. Only fixed text
+			// can shrink or change its centered multiline extent to fit the width.
+			maps.DeleteFunc(d.measures, func(key commentMeasureKey, _ commentMeasure) bool { return key.fixed })
+		}
+		d.metricsScaleChanged = false
 	}
 	if resized || d.cuesChanged || ms < d.last || ms-d.last >= scrollLifetime {
 		d.prewarm.reset()
