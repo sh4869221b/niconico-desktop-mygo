@@ -74,6 +74,7 @@ type nativeCommentData struct {
 
 func (p *playerWindow) stopNative() {
 	if n := p.native; n != nil {
+		n.danmaku.prewarm.reset()
 		n.scrub.Cancel()
 		n.cancel()
 		if n.stream != nil {
@@ -186,6 +187,7 @@ func newNativeAttempt(route screenRoute, at time.Duration, paused bool, cancel c
 
 func (n *nativePlayer) failStream(message string) {
 	traceNativeFailure58(message)
+	n.danmaku.prewarm.reset()
 	n.scrub.Cancel()
 	if n.startAt > 0 {
 		n.retryAt = n.startAt
@@ -305,6 +307,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 				}
 				if n.stream != nil && ui.Button(c, "弾幕を表示").Checked(n.showComments).Clicked() {
 					n.showComments = !n.showComments
+					n.danmaku.prewarm.reset()
 					b.nativeDisplay.Danmaku = "hide"
 					if n.showComments {
 						b.nativeDisplay.Danmaku = "show"
@@ -537,6 +540,7 @@ func formatPlaybackDuration(d time.Duration) string {
 }
 
 func (n *nativePlayer) seek(at time.Duration, source string) {
+	n.danmaku.prewarm.reset()
 	n.scrub.Cancel()
 	if n.stream != nil {
 		traceSeek58(at, source)
@@ -546,6 +550,7 @@ func (n *nativePlayer) seek(at time.Duration, source string) {
 }
 
 func (n *nativePlayer) togglePlayback() {
+	n.danmaku.prewarm.reset()
 	n.scrub.Cancel()
 	if n.stream != nil {
 		toggleNativePlayback(n.stream)
@@ -574,18 +579,30 @@ func drawNativeVideo(c *ui.Context, n *nativePlayer, current time.Duration) {
 				n.togglePlayback()
 			}
 		}
-		if n.showComments && s.Ready() && !s.Preparing() && len(n.comments) > 0 {
-			// Use the actual laid-out video size, including during resize.
-			view.DrawOver(func(_ *ui.Painter, r ui.Rect) {
-				r.X, r.Y = 0, 0
-				if n.commentViewport != r {
-					n.commentViewport = r
-					c.Invalidate()
-				}
-			})
-			r := n.commentViewport
-			n.danmaku.draw(c, danmakuBounds(r, videoBounds(r, vw, vh)), n.comments, current.Milliseconds())
+		if !n.showComments || !s.Ready() || s.Preparing() || len(n.comments) == 0 {
+			n.danmaku.prewarm.reset()
+			return
 		}
+		canPrepare := s.Playing() && !s.Buffering()
+		if !canPrepare {
+			n.danmaku.prewarm.reset()
+		}
+		ms := current.Milliseconds()
+		r := n.commentViewport
+		n.danmaku.draw(c, danmakuBounds(r, videoBounds(r, vw, vh)), n.comments, ms)
+		revision, frame := n.danmaku.prewarm.revision, c.Now()
+		// Prepare after building the current overlay, using the rectangle
+		// resolved by layout and only during ordinary playback.
+		view.DrawOver(func(painter *ui.Painter, r ui.Rect) {
+			r.X, r.Y = 0, 0
+			if n.commentViewport != r {
+				n.commentViewport = r
+				c.Invalidate()
+			}
+			if canPrepare && n.stream == s && n.showComments && s.Playing() && !s.Preparing() && !s.Buffering() {
+				n.danmaku.prepareFrame(danmakuBounds(r, videoBounds(r, vw, vh)), painter.Scale(), n.comments, ms, frame, revision)
+			}
+		})
 	})
 }
 

@@ -208,6 +208,7 @@ type danmakuOverlay struct {
 	active      []drawnComment
 	measures    map[commentMeasureKey]commentMeasure
 	cuesChanged bool
+	prewarm     danmakuPrewarm
 }
 
 // The official player lets comments cross the letterbox bars of a narrow
@@ -222,11 +223,13 @@ func (d *danmakuOverlay) draw(ctx *ui.Context, r ui.Rect, comments []danmakuCue,
 	if r.W < 10 || r.H < 30 {
 		return
 	}
+	d.prewarm.setScale(ctx.RenderScale())
 	resized := d.width != r.W || d.height != r.H
 	if resized {
 		clear(d.measures)
 	}
 	if resized || d.cuesChanged || ms < d.last || ms-d.last >= scrollLifetime {
+		d.prewarm.reset()
 		d.cuesChanged = false
 		d.width, d.height = r.W, r.H
 		d.lanes.reset(r.H)
@@ -295,33 +298,46 @@ func (d *danmakuOverlay) draw(ctx *ui.Context, r ui.Rect, comments []danmakuCue,
 
 // The same text, size and alignment share metrics within a video viewport.
 // Keep only numeric geometry. Shaped layouts and glyphs belong to MyGo.
+func (c danmakuCue) measureKey() commentMeasureKey {
+	return commentMeasureKey{c.body, c.style.size, c.style.position != scrollComment}
+}
+
 func (d *danmakuOverlay) measure(c danmakuCue) commentMeasure {
-	key := commentMeasureKey{c.body, c.style.size, c.style.position != scrollComment}
+	key := c.measureKey()
 	if m, ok := d.measures[key]; ok {
 		return m
 	}
-	size := max(6, c.style.size*d.height/360)
-	font := ui.Font{Family: "Arial", Size: size, Weight: 700, Lang: "ja", LineHeight: 1.15}
-	width, height := ui.ShapeText(c.body, font, 0).Size()
-	if key.fixed {
-		// Fixed comments should remain readable even when a line is wider than the picture.
-		if width > d.width-4 || height > d.height-4 {
-			font.Size *= max(0.15, min((d.width-4)/width, (d.height-4)/height))
-			width, height = ui.ShapeText(c.body, font, 0).Size()
-		}
-		if strings.Contains(c.body, "\n") {
-			layout := ui.ShapeRichTextWith([]ui.Span{{Text: c.body}}, font, ui.TextShape{Width: width + 0.5, Align: ui.Center})
-			width, height = commentExtent(layout)
-		}
+	m, prepared := d.prewarm.prepared[key]
+	if prepared {
+		delete(d.prewarm.prepared, key)
+	} else {
+		m = d.measureUncached(key)
 	}
-
-	m := commentMeasure{width, height, font.Size}
 	// The player owns one cue list (at most 15,000 comments).
 	if d.measures == nil {
 		d.measures = make(map[commentMeasureKey]commentMeasure)
 	}
 	d.measures[key] = m
 	return m
+}
+
+func (d *danmakuOverlay) measureUncached(key commentMeasureKey) commentMeasure {
+	size := max(6, key.size*d.height/360)
+	font := ui.Font{Family: "Arial", Size: size, Weight: 700, Lang: "ja", LineHeight: 1.15}
+	width, height := ui.ShapeText(key.body, font, 0).Size()
+	if key.fixed {
+		// Fixed comments should remain readable even when a line is wider than the picture.
+		if width > d.width-4 || height > d.height-4 {
+			font.Size *= max(0.15, min((d.width-4)/width, (d.height-4)/height))
+			width, height = ui.ShapeText(key.body, font, 0).Size()
+		}
+		if strings.Contains(key.body, "\n") {
+			layout := ui.ShapeRichTextWith([]ui.Span{{Text: key.body}}, font, ui.TextShape{Width: width + 0.5, Align: ui.Center})
+			width, height = commentExtent(layout)
+		}
+	}
+
+	return commentMeasure{width, height, font.Size}
 }
 
 func commentExtent(layout *ui.TextLayout) (w, h float32) {
