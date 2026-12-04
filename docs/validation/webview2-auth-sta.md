@@ -87,3 +87,23 @@ comparisons, with no complete interval distribution or display proof.
 Measure startup using a common launch reference and the first successful
 MF size receipt. The first Present of the player window can precede video. Sample process CPU and working set separately,
 including the WebView2 process group consistently on both arms.
+
+### Repeated retirement check
+
+Run the synthetic profile test three times in the same Windows test process:
+
+```powershell
+go test -mod=readonly -tags mygo_auth_sta_canary -timeout 180s -count 3 -v -run '^TestAuthSTASyntheticSharedProfile$' github.com/egoist/mygo/internal/windows
+```
+
+Each iteration closes one owner while the other still reads from the
+profile. Cleanup joins both owners, waits up to 12 seconds in total for
+browser process handles obtained from the probe controllers, then removes
+only the disposable directory created for that iteration. The process
+handles are opened for synchronization only. A short, bounded retry covers
+directory handles from retiring helpers. If ownership or process
+retirement cannot be verified, the test fails and keeps the temporary
+directory. Check for three PASS results, no retirement timeout or
+directory-deletion failure, and note any WebView2 class-unregistration
+warning such as 1411. Use the regular Windows app-approval process before
+moving to signed-in A/B.

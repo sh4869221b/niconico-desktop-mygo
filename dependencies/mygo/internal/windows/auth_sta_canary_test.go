@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"os"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 	"unsafe"
@@ -79,29 +81,95 @@ func TestAuthSTASyntheticSharedProfile(t *testing.T) {
 			t.Skip("WebView2 configuration override is set")
 		}
 	}
-	dir := t.TempDir()
-	start := func() chan func(uintptr) {
+	dir, err := os.MkdirTemp("", "mygo-auth-sta-")
+	if err != nil {
+		t.Fatal("creating disposable WebView2 directory")
+	}
+
+	var processMu sync.Mutex
+	var processes []syscall.Handle
+	trackingClosed := false
+	trackingUncertain := false
+	watchBrowser := func(pid uint32) error {
+		handle, err := syscall.OpenProcess(syscall.SYNCHRONIZE, false, pid)
+		if err != nil {
+			return err
+		}
+		processMu.Lock()
+		if trackingClosed {
+			_ = syscall.CloseHandle(handle)
+		} else {
+			processes = append(processes, handle)
+		}
+		processMu.Unlock()
+		return nil
+	}
+	var owners []func() bool
+	t.Cleanup(func() {
+		stopped := true
+		for i := len(owners) - 1; i >= 0; i-- {
+			if !owners[i]() {
+				stopped = false
+			}
+		}
+		processMu.Lock()
+		trackingClosed = true
+		handles := processes
+		processMu.Unlock()
+		defer func() {
+			for _, handle := range handles {
+				_ = syscall.CloseHandle(handle)
+			}
+		}()
+		if !stopped {
+			t.Error("STA shutdown timed out; temporary profile retained")
+			return
+		}
+		if trackingUncertain || len(handles) == 0 {
+			t.Error("browser retirement could not be verified; temporary profile retained")
+			return
+		}
+		if err := waitAuthProbeBrowsers(handles, 12*time.Second); err != nil {
+			t.Errorf("temporary profile retained: %v", err)
+			return
+		}
+		if err := removeAuthProbeDir(dir, 4*time.Second); err != nil {
+			t.Error("temporary profile deletion did not complete")
+		}
+	})
+	type probeOwner struct {
+		jobs chan func(uintptr)
+		stop func() bool
+	}
+	start := func() probeOwner {
 		jobs := make(chan func(uintptr))
 		ready := make(chan error, 1)
 		done := make(chan struct{})
-		go func() { defer close(done); runAuthSTA(context.Background(), dir, "MyGoSTAProbe", jobs, ready) }()
-		t.Cleanup(func() {
+		go func() {
+			defer close(done)
+			runAuthSTA(context.Background(), dir, "MyGoSTAProbe", jobs, ready, watchBrowser)
+		}()
+		stop := sync.OnceValue(func() bool {
 			close(jobs)
 			select {
 			case <-done:
+				return true
 			case <-time.After(20 * time.Second):
-				t.Error("STA shutdown timed out")
+				return false
 			}
 		})
+		owners = append(owners, stop)
 		select {
 		case err := <-ready:
 			if err != nil {
+				trackingUncertain = true
 				t.Fatal(err)
 			}
 		case <-time.After(20 * time.Second):
+			trackingUncertain = true
 			t.Fatal("STA startup timed out")
 		}
-		return jobs
+		return probeOwner{jobs, stop}
 	}
 	run := func(jobs chan func(uintptr), fn func(uintptr) error) {
 		result := make(chan error, 1)
@@ -122,13 +190,14 @@ func TestAuthSTASyntheticSharedProfile(t *testing.T) {
 	official, auth := start(), start()
 	// Exercise the application transaction helper while both existing
 	// controllers keep the named profile open.
-	run(official, func(manager uintptr) error { return setAuthProbeCookie(manager, true) })
+	run(official.jobs, func(manager uintptr) error { return setAuthProbeCookie(manager, true) })
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		values, err := readAuthSTA(ctx, dir, "MyGoSTAProbe", "https://"+staProbeDomain+"/", staProbeCookie)
+		values, err := readAuthSTAWithObserver(ctx, dir, "MyGoSTAProbe", "https://"+staProbeDomain+"/", staProbeCookie, watchBrowser)
 		if err != nil {
+			trackingUncertain = true
 			t.Fatal(err)
 		}
 		if len(values) == 1 && values[0].Name == staProbeCookie {
@@ -146,8 +215,8 @@ func TestAuthSTASyntheticSharedProfile(t *testing.T) {
 	}
 
 	for _, want := range []bool{false, true, false} {
-		run(official, func(manager uintptr) error { return setAuthProbeCookie(manager, want) })
-		run(auth, func(manager uintptr) error {
+		run(official.jobs, func(manager uintptr) error { return setAuthProbeCookie(manager, want) })
+		run(auth.jobs, func(manager uintptr) error {
 			deadline := time.Now().Add(time.Second)
 			for {
 				got, err := readAuthProbeCookie(context.Background(), manager, nil)
@@ -161,7 +230,7 @@ func TestAuthSTASyntheticSharedProfile(t *testing.T) {
 			}
 		})
 	}
-	run(auth, func(manager uintptr) error {
+	run(auth.jobs, func(manager uintptr) error {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		if _, err := readAuthProbeCookie(ctx, manager, cancel); !errors.Is(err, context.Canceled) {
@@ -169,4 +238,50 @@ func TestAuthSTASyntheticSharedProfile(t *testing.T) {
 		}
 		return nil
 	})
+	if !official.stop() {
+		t.Fatal("first owner did not stop")
+	}
+	run(auth.jobs, func(manager uintptr) error {
+		present, err := readAuthProbeCookie(context.Background(), manager, nil)
+		if err != nil {
+			return err
+		}
+		if present {
+			return errors.New("marker reappeared after first owner stopped")
+		}
+		return nil
+	})
+
+}
+
+func waitAuthProbeBrowsers(processes []syscall.Handle, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for _, handle := range processes {
+		remaining := max(0, time.Until(deadline))
+		event, err := syscall.WaitForSingleObject(handle, uint32(remaining/time.Millisecond))
+		if err != nil {
+			return err
+		}
+		if event != syscall.WAIT_OBJECT_0 {
+			return errors.New("test browser retirement timed out")
+		}
+	}
+	return nil
+}
+
+func removeAuthProbeDir(dir string, timeout time.Duration) error {
+	const errorSharingViolation = syscall.Errno(32)
+	deadline := time.Now().Add(timeout)
+	for {
+		err := os.RemoveAll(dir)
+		if err == nil {
+			return nil
+		}
+		// Helper processes can still release directory handles after the browser
+		// process has signaled. Retry only removal failures that can clear.
+		if (!errors.Is(err, syscall.ERROR_DIR_NOT_EMPTY) && !errors.Is(err, errorSharingViolation)) || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }

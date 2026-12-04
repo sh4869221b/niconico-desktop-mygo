@@ -16,7 +16,7 @@ import (
 )
 
 // Each owner creates and closes its own environment, HWND and controller.
-func runAuthSTA(ctx context.Context, dir, profile string, jobs <-chan func(uintptr), ready chan<- error) {
+func runAuthSTA(ctx context.Context, dir, profile string, jobs <-chan func(uintptr), ready chan<- error, observeBrowser func(uint32) error) {
 	if err := ctx.Err(); err != nil {
 		ready <- err
 		return
@@ -113,6 +113,18 @@ func runAuthSTA(ctx context.Context, dir, profile string, jobs <-chan func(uintp
 		return
 	}
 	defer release(view)
+	if observeBrowser != nil {
+		var pid uint32
+		hr = comCall(view, wvGetBrowserProcessId, uintptr(unsafe.Pointer(&pid)))
+		if failed(hr) || pid == 0 {
+			ready <- hresultError("identifying probe browser process", hr)
+			return
+		}
+		if err := observeBrowser(pid); err != nil {
+			ready <- err
+			return
+		}
+	}
 	manager, err := cookieManagerOf(view)
 	if err != nil {
 		ready <- err
@@ -186,6 +198,10 @@ func (a appController) DiagnosticCookieReader(store platform.DataStore) (func(co
 }
 
 func readAuthSTA(ctx context.Context, dir, profile, url, name string) ([]platform.Cookie, error) {
+	return readAuthSTAWithObserver(ctx, dir, profile, url, name, nil)
+}
+
+func readAuthSTAWithObserver(ctx context.Context, dir, profile, url, name string, observeBrowser func(uint32) error) ([]platform.Cookie, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -232,7 +248,7 @@ func readAuthSTA(ctx context.Context, dir, profile, url, name string) ([]platfor
 		}
 	}
 	close(jobs)
-	go func() { defer close(done); runAuthSTA(ctx, dir, profile, jobs, ready) }()
+	go func() { defer close(done); runAuthSTA(ctx, dir, profile, jobs, ready, observeBrowser) }()
 	// Wait on the request goroutine so teardown completes before another tick
 	// may start. The main STA continues pumping throughout.
 	<-done
