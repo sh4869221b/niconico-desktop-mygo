@@ -26,3 +26,30 @@ Synthetic parity and cap tests:
 `go test -tags mygo_danmaku_prewarm -run TestDanmakuPrewarm .`
 Cold opening and burst:
 `go test -tags mygo_danmaku_prewarm -run '^$' -bench BenchmarkDanmakuColdBurst -benchtime=5x .`
+
+## Unattended application scenario
+
+Use [the isolated recheck scenario](mf-recheck-scenario.md) and its fixed
+public video on the approved existing session. Add `mygo_danmaku_prewarm`
+to its two build tags. Use one binary, set `MYGO_DANMAKU_PREWARM=0` or `1`
+before launch, and run serially with a fresh local working directory per arm.
+Check `completed`, the `prewarm` flag, actual 1080p, geometry and comment
+flags before comparing. Do not supply a separate stage report variable.
+The four-minute watchdog and local settings isolation still apply.
+
+The numeric receipt contains 21 fixed ten-second windows. Use 0–10 s as
+opening and keep the legacy 10–210 s aggregate. For a later dense comparison,
+choose the window with most comment admissions in the control, among windows
+10–210 s with adequate Present samples and zero replay frames. Use that same
+window in the candidate and compare its admissions and actual geometry to
+check matching. For a normal window use a nonzero control window near the
+median admissions under the same conditions. Report foreground measurement
+counts (including maximum per view), premeasurements and Present results in
+each. Counts describe the application view; an admission is a newly eligible
+cue entering the active overlay, before clipping, and rebuild/replay
+admissions are excluded. Cross-window Present intervals are excluded from
+these bins; the existing warm aggregate retains them. Binned Present metrics
+start at the first confirmed media sample and exclude earlier startup. Use
+sample counts and the first confirmed position and elapsed timestamps (from recorder creation) to interpret the opening; no
+benefit is assumed for the first simultaneous burst. CPU/GPU/memory and
+first-picture wall latency require separate matched measurements.

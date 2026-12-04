@@ -62,7 +62,9 @@ func (d *danmakuOverlay) prewarmUpcoming(cues []danmakuCue, ms int64, deadline t
 	}
 	span := mfstage.Begin(mfstage.CommentPrewarm)
 	defer span.End(0)
-	for i, added := d.next, 0; i < min(len(cues), d.next+prewarmScan) && added < prewarmCount && len(d.prewarm.values) < prewarmEntries; i++ {
+	added := 0
+	defer func() { mfstage.CommentPrepared(ms, added) }()
+	for i := d.next; i < min(len(cues), d.next+prewarmScan) && added < prewarmCount && len(d.prewarm.values) < prewarmEntries; i++ {
 		cue := cues[i]
 		if cue.start <= ms || cue.start-ms > prewarmHorizonMS || !now().Before(deadline) {
 			return

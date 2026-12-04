@@ -39,6 +39,10 @@ func (s *nativeStage) stop() {
 		return
 	}
 	result := s.rec.Stop()
+	if s.out == nil {
+		s.rec = nil
+		return
+	}
 	err := json.NewEncoder(s.out).Encode(result)
 	closeErr := s.out.Close()
 	if err != nil || closeErr != nil {

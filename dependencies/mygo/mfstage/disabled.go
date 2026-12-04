@@ -16,3 +16,6 @@ func (*Recorder) Begin(Stage) Span                { return Span{} }
 func (*Recorder) Picture(uint32, uint32, uintptr) {}
 func (*Recorder) Signal(Stage, bool)              {}
 func (Span) End(uintptr)                          {}
+
+func CommentFrame(int64, int, int, bool) {}
+func CommentPrepared(int64, int)         {}

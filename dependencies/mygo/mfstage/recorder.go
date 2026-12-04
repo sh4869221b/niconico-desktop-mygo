@@ -36,6 +36,7 @@ var names = [stageCount]string{
 }
 
 type Recorder struct {
+	comments                    *commentWindows
 	origin                      time.Time
 	window                      uintptr // equality only, never included in the report
 	mu                          sync.Mutex
@@ -108,11 +109,17 @@ type Span struct {
 	start int64
 }
 
-func Start(window uintptr) *Recorder {
+func Start(window uintptr) *Recorder                  { return start(window, false) }
+func StartCommentComparison(window uintptr) *Recorder { return start(window, true) }
+
+func start(window uintptr, comparison bool) *Recorder {
 	if window == 0 {
 		return nil
 	}
 	r := &Recorder{origin: time.Now(), window: window}
+	if comparison {
+		r.comments = &commentWindows{}
+	}
 	if !current.CompareAndSwap(nil, r) {
 		return nil
 	}
@@ -167,7 +174,7 @@ func (r *Recorder) now() int64 { return time.Since(r.origin).Nanoseconds() }
 func Begin(stage Stage) Span { return Current().Begin(stage) }
 
 func (r *Recorder) Begin(stage Stage) Span {
-	if r == nil || !r.warm.Load() {
+	if r == nil || (!r.warm.Load() && !(r.comments != nil && stage == Present)) {
 		return Span{}
 	}
 	s := Span{r, stage, r.now()}
@@ -225,6 +232,9 @@ func (r *Recorder) observe(at int64, position time.Duration, confirmed, paused b
 		return
 	}
 	point := sample{at, position.Milliseconds()}
+	if r.comments != nil {
+		r.comments.observe(point)
+	}
 	if !r.windowEntered {
 		if position >= warmTo {
 			r.abortLocked("measurement-window-missed")
@@ -299,6 +309,9 @@ func (r *Recorder) record(v row) {
 	defer r.mu.Unlock()
 	if asyncStage(v.stage) && r.async[v.stage] == v.start {
 		r.async[v.stage] = 0
+	}
+	if !r.ended && r.comments != nil && v.stage == Present && v.result == 0 && v.end >= v.start {
+		r.comments.present(v.end)
 	}
 	if r.ended || !r.windowEntered || v.start < r.entry.NS || v.end < v.start {
 		return
@@ -464,21 +477,25 @@ type stageReport struct {
 }
 
 type Report struct {
-	Complete           bool                   `json:"complete"`
-	Reason             string                 `json:"reason"`
-	Entry              sample                 `json:"first_warm_clock_sample"`
-	Exit               sample                 `json:"last_warm_clock_sample"`
-	Geometry           Geometry               `json:"geometry"`
-	DecodedWH          [2]uint32              `json:"mf_decoded_width_height"`
-	FirstWarmPresentNS int64                  `json:"first_warm_present_ns"`
-	LastWarmPresentNS  int64                  `json:"last_warm_present_ns"`
-	PresentIntervals   intervalSummary        `json:"present_intervals"`
-	FocusIntervals     intervalSummary        `json:"present_intervals_118_to_122"`
-	Stages             map[string]stageReport `json:"stages"`
-	WaitingNS          int64                  `json:"mf_waiting_state_ns"`
-	BufferingNS        int64                  `json:"mf_buffering_notification_ns"`
-	Gaps               []gap                  `json:"retained_long_gaps"`
-	OmittedGaps        int                    `json:"omitted_long_gaps"`
+	FirstConfirmedNS       int64                  `json:"first_confirmed_ns,omitempty"`
+	FirstComparedPresentNS int64                  `json:"first_compared_present_ns,omitempty"`
+	CommentWindows         []commentWindowReport  `json:"comment_windows,omitempty"`
+	FirstConfirmedMS       *int64                 `json:"first_confirmed_media_ms,omitempty"`
+	Complete               bool                   `json:"complete"`
+	Reason                 string                 `json:"reason"`
+	Entry                  sample                 `json:"first_warm_clock_sample"`
+	Exit                   sample                 `json:"last_warm_clock_sample"`
+	Geometry               Geometry               `json:"geometry"`
+	DecodedWH              [2]uint32              `json:"mf_decoded_width_height"`
+	FirstWarmPresentNS     int64                  `json:"first_warm_present_ns"`
+	LastWarmPresentNS      int64                  `json:"last_warm_present_ns"`
+	PresentIntervals       intervalSummary        `json:"present_intervals"`
+	FocusIntervals         intervalSummary        `json:"present_intervals_118_to_122"`
+	Stages                 map[string]stageReport `json:"stages"`
+	WaitingNS              int64                  `json:"mf_waiting_state_ns"`
+	BufferingNS            int64                  `json:"mf_buffering_notification_ns"`
+	Gaps                   []gap                  `json:"retained_long_gaps"`
+	OmittedGaps            int                    `json:"omitted_long_gaps"`
 }
 
 func (r *Recorder) Stop() Report {
@@ -504,6 +521,14 @@ func (r *Recorder) Stop() Report {
 			continue
 		}
 		out.Stages[names[i]] = stageReport{m.calls, m.zero, m.one, m.cost.timing()}
+	}
+	if r.comments != nil {
+		out.CommentWindows = r.comments.report()
+		out.FirstConfirmedNS = r.comments.firstConfirmedNS
+		out.FirstComparedPresentNS = r.comments.firstPresentNS
+		if r.comments.firstSet {
+			out.FirstConfirmedMS = &r.comments.firstMS
+		}
 	}
 	sort.Slice(out.Gaps, func(i, j int) bool { return out.Gaps[i].StartNS < out.Gaps[j].StartNS })
 	return out

@@ -207,13 +207,14 @@ type danmakuOverlay struct {
 	width, height float32
 	// The last video time and next comment allow incremental playback. On a seek,
 	// prime the lanes from earlier comments instead of depending on wall-clock time.
-	last        int64
-	next        int
-	lanes       commentLanes
-	active      []drawnComment
-	measures    map[commentMeasureKey]commentMeasure
-	cuesChanged bool
-	prewarm     danmakuPrewarm
+	last             int64
+	next             int
+	lanes            commentLanes
+	active           []drawnComment
+	measures         map[commentMeasureKey]commentMeasure
+	cuesChanged      bool
+	foregroundMisses int
+	prewarm          danmakuPrewarm
 }
 
 // The official player lets comments cross the letterbox bars of a narrow
@@ -229,11 +230,15 @@ func (d *danmakuOverlay) draw(ctx *ui.Context, r ui.Rect, comments []danmakuCue,
 		return
 	}
 	d.prewarm.beforeDraw(ctx)
+	appeared := 0
+	hadView := d.width != 0
+	d.foregroundMisses = 0
 	resized := d.width != r.W || d.height != r.H
 	if resized {
 		clear(d.measures)
 	}
-	if resized || d.cuesChanged || ms < d.last || ms-d.last >= scrollLifetime {
+	rebuild := resized || d.cuesChanged || ms < d.last || ms-d.last >= scrollLifetime
+	if rebuild {
 		d.prewarm.reset()
 		d.cuesChanged = false
 		d.width, d.height = r.W, r.H
@@ -264,8 +269,12 @@ func (d *danmakuOverlay) draw(ctx *ui.Context, r ui.Rect, comments []danmakuCue,
 		box := commentBox{start: c.start, end: c.end, width: width, height: height}
 		box.y = d.lanes.place(box, style.position, r.W, r.H)
 		if c.end > ms {
+			appeared++
 			d.active = append(d.active, drawnComment{box, c.body, m.fontSize, style})
 		}
+	}
+	if mfstage.Enabled {
+		mfstage.CommentFrame(ms, appeared, d.foregroundMisses, hadView && rebuild)
 	}
 	if len(d.active) == 0 {
 		return
@@ -311,6 +320,9 @@ func (d *danmakuOverlay) measure(c danmakuCue) commentMeasure {
 	if m, ok := d.prewarm.take(key); ok {
 		d.rememberMeasure(key, m)
 		return m
+	}
+	if mfstage.Enabled {
+		d.foregroundMisses++
 	}
 	span := mfstage.Begin(mfstage.TextMeasure)
 	m := d.measureUncached(c, key)

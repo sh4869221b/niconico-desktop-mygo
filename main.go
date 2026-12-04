@@ -23,6 +23,7 @@ const appName = "Niconico Desktop MyGo"
 var version = "dev"
 
 type browser struct {
+	scenario                      mfRecheckScenario
 	win                           *mygo.Window
 	web                           *mygo.WebView
 	source, title, status         string
@@ -117,12 +118,23 @@ type browser struct {
 func main() {
 	mygo.App.SetName(appName)
 	b := &browser{index: -1, showLibrary: true}
+	if mfRecheckBuild {
+		if code := b.scenario.configure(os.Args[1:]); code != 0 {
+			os.Exit(code)
+		}
+	}
 	initial := home
 	if len(os.Args) > 1 && nicourl.ParseNavigation(os.Args[1]) != nil {
 		initial = os.Args[1]
 	}
 	mygo.App.WhenReady(func() { b.start(initial) })
-	if err := mygo.App.Run(); err != nil {
+	err := mygo.App.Run()
+	if mfRecheckBuild {
+		if code := b.scenario.appReturned(err != nil); code != 0 {
+			os.Exit(code)
+		}
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -131,8 +143,15 @@ func main() {
 func (b *browser) start(initial string) {
 	b.playMode = webPlayback
 	b.nativeVolume = defaultNativeVolume
-	if dir, err := os.UserConfigDir(); err == nil {
+	dir, err := os.UserConfigDir()
+	if mfRecheckBuild && b.scenario.active() {
+		err = nil
+	}
+	if err == nil {
 		profileDir := filepath.Join(dir, "NiconicoDesktopMyGo")
+		if mfRecheckBuild && b.scenario.active() {
+			profileDir = b.scenario.settingsDir()
+		}
 		b.playbackPath = filepath.Join(profileDir, "playback.json")
 		b.historySettingsPath = filepath.Join(profileDir, "history.json")
 		b.historyDisabled, b.historySettingsErr = loadHistoryRecording(b.historySettingsPath)
@@ -171,12 +190,15 @@ func (b *browser) start(initial string) {
 	} else {
 		b.storeWarning = "保存先を取得できません。"
 	}
+	if mfRecheckBuild {
+		b.scenario.applySettings(b)
+	}
 	b.win = mygo.NewWindow(mygo.WindowOptions{
-		StateKey: "main", Title: appName + " " + version, Width: 1260, Height: 850, MinWidth: 640, MinHeight: 520,
+		StateKey: b.scenario.stateKey("main"), Title: appName + " " + version, Width: 1260, Height: 850, MinWidth: 640, MinHeight: 520,
 		Content: ui.View(b.draw), Page: mygo.PageOptions{DevTools: mygo.DevToolsDisabled},
 	})
 	_ = b.win.SetIcon(appIconPNG)
-	if b.storeWarning == "" {
+	if b.storeWarning == "" && (!mfRecheckBuild || !b.scenario.active()) {
 		b.startLibrarySaves(mygo.RunOnMain)
 	}
 	b.win.OnClose(func(event *mygo.CloseEvent) {
@@ -217,6 +239,9 @@ func (b *browser) start(initial string) {
 		}
 	})
 	b.openNative(routeFor(home), true)
+	if mfRecheckBuild {
+		b.scenario.beforeStartupLogin(b.loginEvidence.next + 1)
+	}
 	b.checkLogin()
 	if initial != home {
 		b.navigate(initial)

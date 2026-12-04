@@ -303,7 +303,7 @@ func (b *browser) showPlayer(raw string, route screenRoute, mode playbackMode, h
 		p.restoring, p.restoreToken, p.target = restore, restore.token, restore.target
 	}
 	p.win = mygo.NewWindow(mygo.WindowOptions{
-		StateKey: "player", Title: appName + " · プレーヤー",
+		StateKey: b.scenario.stateKey("player"), Title: appName + " · プレーヤー",
 		Width: 1060, Height: 700, MinWidth: 560, MinHeight: 420,
 		Content: ui.View(func(c *ui.Context) { b.drawPlayer(p, c) }),
 		Page:    mygo.PageOptions{DevTools: mygo.DevToolsDisabled},
@@ -326,6 +326,9 @@ func (b *browser) showPlayer(raw string, route screenRoute, mode playbackMode, h
 		p.view = nil
 		p.document.resetTitleLookup()
 		p.stopNative()
+		if mfRecheckBuild {
+			b.scenario.playerClosed(p)
+		}
 	})
 	if mode == nativePlayback {
 		b.loadNativePlayer(p, route)
