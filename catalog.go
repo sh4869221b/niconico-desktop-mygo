@@ -268,6 +268,8 @@ type catalogPage struct {
 	total                     *int
 	rawCount                  int
 	collectionPaginationKnown bool
+	collectionScanAt          time.Time
+	collectionRefiltered      bool
 }
 
 type catalog struct {

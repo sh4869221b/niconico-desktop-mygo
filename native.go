@@ -62,6 +62,11 @@ func (b *browser) navigate(link string) {
 }
 
 func (b *browser) openNative(r screenRoute, add bool) {
+	var reused catalogPage
+	refiltered := false
+	if add && r.collectionQuery != "" {
+		reused, refiltered = b.refilterCurrentCollection(r, time.Now())
+	}
 	b.libraryExpanded = false
 	b.loginHelp = false
 	b.showSearchRoute(r)
@@ -82,7 +87,15 @@ func (b *browser) openNative(r screenRoute, add bool) {
 			b.index--
 		}
 	}
-	b.refreshNative()
+	if refiltered {
+		b.cancelLoad()
+		b.presentNativeResult(reused, nil)
+		if b.win != nil {
+			b.win.Invalidate()
+		}
+	} else {
+		b.refreshNative()
+	}
 	if checkLogin {
 		b.checkLogin()
 	}
@@ -176,6 +189,7 @@ func (b *browser) refreshNative() {
 				err = result
 			}
 			b.applyCatalogContext(r, &p)
+			b.retireCollectionScans(r, err)
 			b.presentNativeResult(p, err)
 			if err == nil {
 				b.updatePinTitle(r.target, b.currentTitle())
