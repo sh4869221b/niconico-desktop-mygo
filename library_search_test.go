@@ -60,9 +60,9 @@ func TestLibraryFilterRestartsTheScrollPosition(t *testing.T) {
 	for range 3 {
 		v.Scroll(start.Bounds.X+20, start.Bounds.Y+10, 0, 370)
 	}
-	passed, _ := v.Access(first)
-	shown, _ := v.Access(later)
-	if !passed.Offscreen || shown.Offscreen {
+	passed, built := v.Access(first)
+	shown, visible := v.Access(later)
+	if built && !passed.Offscreen || !visible || shown.Offscreen {
 		t.Fatalf("test did not scroll the library: first=%+v later=%+v", passed, shown)
 	}
 	if err := v.Click("ライブラリ内を検索"); err != nil {

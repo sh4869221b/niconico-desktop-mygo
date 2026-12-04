@@ -14,12 +14,13 @@ import (
 )
 
 const publicSearchMode = "公開検索"
+const signedInSearchMode = "ログイン検索"
 const snapshotTagTimeout = 2 * time.Second
 
 // Both regular search modes keep their original results. This only adds tags
 // returned by the anonymous public index, never repeats the user's query.
 func supportsSearchTagBatch(mode string) bool {
-	return mode == publicSearchMode || mode == "ログイン検索"
+	return mode == publicSearchMode || mode == signedInSearchMode
 }
 
 var errSearchTagDeparture = errors.New("left search page")
@@ -33,9 +34,10 @@ const (
 )
 
 type searchTagLookup struct {
-	cancel      context.CancelCauseFunc
-	resumed     bool
-	interrupted bool
+	cancel        context.CancelCauseFunc
+	tagGeneration uint64
+	resumed       bool
+	interrupted   bool
 }
 
 func (b *browser) cancelSearchTagLookup(cause error) {
@@ -47,14 +49,19 @@ func (b *browser) cancelSearchTagLookup(cause error) {
 
 func (b *browser) resumeSearchTagLookup(visit *catalogVisit) {
 	if job := visit.searchTags; !b.closed && job != nil && job.interrupted && !job.resumed {
-		b.startSearchTagLookup(visit, true)
+		if visit.page.searchMode == signedInSearchMode && job.tagGeneration != b.searchTagCache.generation {
+			visit.searchTags = nil
+		} else {
+			b.startSearchTagLookup(visit, true)
+		}
 	}
 }
 
 func (b *browser) startSearchTagLookup(visit *catalogVisit, resumed bool) {
 	ctx, cancel := context.WithCancelCause(context.Background())
-	job := &searchTagLookup{cancel: cancel, resumed: resumed}
+	job := &searchTagLookup{cancel: cancel, resumed: resumed, tagGeneration: b.searchTagCache.generation}
 	epoch, page := b.epoch, visit.page
+	signedIn := page.searchMode == signedInSearchMode
 	visit.searchTags, b.activeSearchTagLookup = job, job
 	go func() {
 		defer cancel(nil)
@@ -67,7 +74,13 @@ func (b *browser) startSearchTagLookup(visit *catalogVisit, resumed bool) {
 				return
 			}
 			visit.searchTags = nil
+			if signedIn && job.tagGeneration != b.searchTagCache.generation {
+				return
+			}
 			if outcome == searchTagsUpdated && b.applySearchTagUpdate(epoch, result) {
+				if signedIn {
+					b.searchTagCache.remember(page, result, time.Now())
+				}
 				b.win.Invalidate()
 			}
 			if outcome == searchTagsInterrupted && !job.resumed {
@@ -158,7 +171,15 @@ func (c catalog) enrichPublicSearchTags(ctx context.Context, page catalogPage) (
 		}
 		// An empty or missing value in a dated index cannot establish that the
 		// live video has no tags now. Leave that row in the unknown state.
-		tagsByID[id], _ = searchVideoTags(row.Tags)
+		tags, _ := searchVideoTags(row.Tags)
+		if page.searchMode == signedInSearchMode {
+			// Packed tag strings can be substrings of a much larger JSON
+			// value. Keep only the backing bytes the tags actually need.
+			for i, tag := range tags {
+				tags[i] = strings.Clone(tag)
+			}
+		}
+		tagsByID[id] = tags
 	}
 	var updatedItems []card
 	for i, item := range page.items {

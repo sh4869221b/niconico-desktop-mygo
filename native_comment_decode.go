@@ -73,16 +73,23 @@ func (t *nativeCommentThreads) UnmarshalJSON(data []byte) error {
 	}
 	t.seen = true
 	return visitCommentArray(data, 1, func(item []byte) error {
-		thread := struct{ Comments nativeCommentRows }{
-			Comments: nativeCommentRows{remaining: nativeCommentLimit - len(t.rows), videoID: t.videoID},
-		}
-		if err := json.Unmarshal(item, &thread); err != nil {
+		comments := nativeCommentRows{remaining: nativeCommentLimit - len(t.rows), videoID: t.videoID}
+		if err := visitCommentElements(item, '{', '}', 1, func(member []byte) error {
+			// A colon inside a quoted name cannot name the comments field.
+			// The surrounding syntax was already checked by json.Unmarshal.
+			name, value, _ := bytes.Cut(member, []byte(":"))
+			var key string
+			if json.Unmarshal(name, &key) != nil || !strings.EqualFold(key, "comments") {
+				return nil
+			}
+			return comments.UnmarshalJSON(value)
+		}); err != nil {
 			return err
 		}
 		if len(t.rows) == 0 {
-			t.rows = thread.Comments.rows
+			t.rows = comments.rows
 		} else {
-			t.rows = append(t.rows, thread.Comments.rows...)
+			t.rows = append(t.rows, comments.rows...)
 		}
 		return nil
 	})
@@ -95,9 +102,27 @@ type nativeCommentRows struct {
 	seen      bool
 }
 
+// Comments past the display limit still have to satisfy the same known
+// field types. Their string contents and author data are never retained.
+type discardCommentString struct{}
+
+func (*discardCommentString) UnmarshalJSON(raw []byte) error {
+	if raw[0] == '"' || bytes.Equal(raw, []byte("null")) {
+		return nil
+	}
+	return errInvalidStreamJSON
+}
+
+type discardedNativeComment struct {
+	Body     discardCommentString
+	VposMs   int64
+	Commands []discardCommentString
+}
+
 func (r *nativeCommentRows) UnmarshalJSON(data []byte) error {
 	const batchSize = 128
 	var scratch []timedComment
+	var discarded []discardedNativeComment
 	var batch []byte
 	if r.seen {
 		return errRepeatedCommentArray
@@ -109,6 +134,9 @@ func (r *nativeCommentRows) UnmarshalJSON(data []byte) error {
 		batch = append(batch[:0], '[')
 		batch = append(batch, items...)
 		batch = append(batch, ']')
+		if len(r.rows) == r.remaining {
+			return json.Unmarshal(batch, &discarded)
+		}
 		clear(scratch)
 		if err := json.Unmarshal(batch, &scratch); err != nil {
 			return err
@@ -121,12 +149,16 @@ func (r *nativeCommentRows) UnmarshalJSON(data []byte) error {
 // visitCommentArray divides an already syntax-validated JSON array into
 // element groups without materializing a RawMessage for each element.
 func visitCommentArray(data []byte, groupSize int, visit func([]byte) error) error {
+	return visitCommentElements(data, '[', ']', groupSize, visit)
+}
+
+func visitCommentElements(data []byte, opener, closer byte, groupSize int, visit func([]byte) error) error {
 	data = bytes.TrimSpace(data)
 	if bytes.Equal(data, []byte("null")) {
 		return nil
 	}
-	if len(data) < 2 || data[0] != '[' || data[len(data)-1] != ']' {
-		return errors.New("expected a comments array")
+	if len(data) < 2 || data[0] != opener || data[len(data)-1] != closer {
+		return errors.New("invalid comment container")
 	}
 	data = data[1 : len(data)-1]
 	start, depth, count := 0, 0, 0

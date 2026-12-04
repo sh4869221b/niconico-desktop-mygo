@@ -66,6 +66,14 @@ func TestLargeCommentDecodePreservesOrdinaryRepeatedArraySemantics(t *testing.T)
 	}
 }
 
+func TestLargeCommentDecodeAcceptsEscapedCommentFieldAndNestedUnknownValues(t *testing.T) {
+	data := largeCommentResponse(`[{"un:known":[{"comments":0}],"\u0063OMMENTS":[{"body":"kept","vposMs":2}],"other":{"comments":"ignored"}}]`, 200)
+	rows, err := decodeNativeCommentRows(data, "sm9")
+	if err != nil || len(rows) != 1 || rows[0].Body != "kept" || rows[0].VposMs != 2 {
+		t.Fatalf("escaped key or surrounding data changed decoding: %+v, %v", rows, err)
+	}
+}
+
 func TestNativeCommentRequestKeepsSizeBoundAndHonorsCancellation(t *testing.T) {
 	var watch watchData
 	watch.Comment.NVComment.Server = "https://nvcomment.nicovideo.jp"

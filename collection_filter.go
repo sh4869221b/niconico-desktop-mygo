@@ -18,6 +18,8 @@ var errCollectionDeadline = errors.New("一覧全体の取得が制限時間を�
 const (
 	collectionScanTimeout = 30 * time.Second
 	collectionRetryDelay  = 250 * time.Millisecond
+	collectionRefilterTTL = 30 * time.Second
+	collectionRefilterMax = 500
 )
 
 func (c catalog) filterCollection(ctx context.Context, r screenRoute) (catalogPage, error) {
@@ -33,9 +35,10 @@ func (c catalog) scanCollection(ctx context.Context, r screenRoute, budget, retr
 	var result catalogPage
 	var matches []card
 	var total *int
-	var creatorVideoIDs map[string]struct{}
-	if r.kind == screenUser {
-		creatorVideoIDs = make(map[string]struct{})
+	reusable := r.kind == screenList || r.kind == screenUser
+	var videoIDs map[string]struct{}
+	if reusable {
+		videoIDs = make(map[string]struct{})
 	}
 	loaded := 0
 	retryUsed := false
@@ -98,23 +101,38 @@ func (c catalog) scanCollection(ctx context.Context, r screenRoute, budget, retr
 			return catalogPage{}, errIncompleteCollection
 		}
 		loaded += p.rawCount
+		if loaded > collectionRefilterMax {
+			reusable = false
+			if r.kind == screenList {
+				videoIDs = nil
+			}
+		}
 		if !p.collectionPaginationKnown || p.more && p.rawCount == 0 || total != nil && loaded > *total {
 			return catalogPage{}, errIncompleteCollection
 		}
 		for _, item := range p.items {
-			if item.masked || item.link == "" {
+			if item.masked {
 				continue
 			}
-			if creatorVideoIDs != nil {
+			if item.link == "" {
+				reusable = false
+				continue
+			}
+			if videoIDs != nil {
 				// Offset pages can repeat an upload while their raw counts still
 				// add up. The catalog builds lowercase watch links; bare numeric
 				// watch aliases do not establish a canonical video identity.
 				id := strings.TrimPrefix(item.link, home+"watch/")
 				if nicourl.IsVideoID(id) {
-					if _, seen := creatorVideoIDs[id]; seen {
-						return catalogPage{}, errIncompleteCollection
+					if _, seen := videoIDs[id]; seen {
+						if r.kind == screenUser {
+							return catalogPage{}, errIncompleteCollection
+						}
+						reusable = false
 					}
-					creatorVideoIDs[id] = struct{}{}
+					videoIDs[id] = struct{}{}
+				} else {
+					reusable = false
 				}
 			}
 			if strings.Contains(strings.ToLower(item.title), query) {
@@ -130,10 +148,63 @@ func (c catalog) scanCollection(ctx context.Context, r screenRoute, budget, retr
 			}
 			result.items, result.more = matches, false
 			result.emptyNotice = "条件に一致する動画はありません。"
+			if reusable {
+				result.collectionScanAt = time.Now()
+			}
 			return result, nil
 		}
 	}
 	return catalogPage{}, errIncompleteCollection
+}
+
+// Reuse only the previous complete, anonymous scan. A stricter substring
+// query cannot match any rows the previous query excluded.
+func (b *browser) refilterCurrentCollection(next screenRoute, now time.Time) (catalogPage, bool) {
+	if b.index < 0 || b.closed || b.official || b.busy || b.resultErr != nil ||
+		next.kind != screenList && next.kind != screenUser {
+		return catalogPage{}, false
+	}
+	current := b.navigation[b.index]
+	previousQuery := strings.ToLower(current.collectionQuery)
+	nextQuery := strings.ToLower(next.collectionQuery)
+	current.collectionQuery, next.collectionQuery = "", ""
+	p := b.result
+	if current != next || previousQuery == "" || previousQuery == nextQuery ||
+		!strings.Contains(nextQuery, previousQuery) || p.collectionScanAt.IsZero() ||
+		!now.Before(p.collectionScanAt.Add(collectionRefilterTTL)) {
+		return catalogPage{}, false
+	}
+	p.items = nil
+	for _, item := range b.result.items {
+		if strings.Contains(strings.ToLower(item.title), nextQuery) {
+			p.items = append(p.items, item)
+		}
+	}
+	p.collectionRefiltered = true
+	return p, true
+}
+
+func (b *browser) retireCollectionScans(r screenRoute, err error) {
+	if r.kind != screenList && r.kind != screenUser {
+		return
+	}
+	hidden := false
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone} {
+		hidden = hidden || errors.Is(err, catalogHTTPStatus(status)) || errors.Is(err, catalogListAPIStatus(status))
+	}
+	for i, visit := range b.nativeVisits {
+		if visit == nil || !visit.hasPage {
+			continue
+		}
+		previous := b.navigation[i]
+		if previous.kind == r.kind && previous.key == r.key && previous.collectionQuery != "" {
+			if hidden {
+				visit.dropPage()
+			} else {
+				visit.page.collectionScanAt = time.Time{}
+			}
+		}
+	}
 }
 
 type collectionFilterKey struct {
@@ -173,5 +244,8 @@ func (b *browser) drawCollectionFilter(c *ui.Context, r screenRoute, p catalogPa
 	})
 	if r.collectionQuery != "" && !b.busy && b.resultErr == nil {
 		ui.Text(c, fmt.Sprintf("一覧全体から %d 件", len(p.items))).Role(ui.RoleStatus)
+		if p.collectionRefiltered {
+			ui.Text(c, "直前に取得した公開一覧から絞り込みました。「更新」で最新の一覧を取得できます。").Wrap()
+		}
 	}
 }
