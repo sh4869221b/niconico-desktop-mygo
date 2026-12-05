@@ -65,6 +65,7 @@ func (c catalog) series(ctx context.Context, r screenRoute) (catalogPage, error)
 	}
 	query := url.Values{"page": {strconv.Itoa(r.page + 1)}, "pageSize": {strconv.Itoa(requestSize)}}
 	result, err := c.seriesResponse(ctx, path, query, false)
+	public := err == nil
 	if seriesDenied(err) && c.session != nil && ctx.Err() == nil {
 		result, err = c.seriesResponse(ctx, path, query, true)
 	}
@@ -109,6 +110,7 @@ func (c catalog) series(ctx context.Context, r screenRoute) (catalogPage, error)
 		}
 		return page, nil
 	}
+	page.snapshotVideoMetadata = public
 	if title := strings.TrimSpace(data.Detail.Title); title != "" {
 		page.title = title
 	}

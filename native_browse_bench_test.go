@@ -21,6 +21,8 @@ func browseFixture(kind screenKind, n int) (screenRoute, catalog) {
 		case screenSearch:
 			rows = append(rows, video)
 		case screenUser:
+			// This fixture measures list/history work without a missing-data lookup.
+			video = strings.TrimSuffix(video, "}") + `,"registeredAt":"2026-11-29T20:10:00+09:00","tags":[]}`
 			rows = append(rows, `{"essential":`+video+`}`)
 		case screenList:
 			rows = append(rows, `{"video":`+video+`}`)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/url"
 	"slices"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 const publicSearchMode = "公開検索"
 const signedInSearchMode = "ログイン検索"
 const snapshotTagTimeout = 2 * time.Second
+const snapshotVideoBatchSize = 100
 
 // Both regular search modes keep their original results. This only adds tags
 // returned by the anonymous public index, never repeats the user's query.
@@ -81,7 +83,9 @@ func (b *browser) startSearchTagLookup(visit *catalogVisit, resumed bool) {
 				if signedIn {
 					b.searchTagCache.remember(page, result, time.Now())
 				}
-				b.win.Invalidate()
+				if b.win != nil {
+					b.win.Invalidate()
+				}
 			}
 			if outcome == searchTagsInterrupted && !job.resumed {
 				job.interrupted, visit.searchTags = true, job
@@ -95,8 +99,8 @@ func (b *browser) startSearchTagLookup(visit *catalogVisit, resumed bool) {
 	}()
 }
 
-func missingSearchTagID(item card) string {
-	if item.tagsKnown || item.masked {
+func snapshotID(item card) string {
+	if item.masked {
 		return ""
 	}
 	id, ok := strings.CutPrefix(item.link, home+"watch/")
@@ -106,26 +110,49 @@ func missingSearchTagID(item card) string {
 	return id
 }
 
-// enrichPublicSearchTags looks up only the missing tags for a successful regular
-// search. Snapshot's q= and OR filters match the supplied public content IDs;
-// they do not repeat the user's search. Keep the live page's order and metadata.
+func missingSearchTagID(item card) string {
+	if item.tagsKnown {
+		return ""
+	}
+	return snapshotID(item)
+}
+
+func (page catalogPage) missingSnapshotID(item card) string {
+	if page.snapshotVideoMetadata && item.sortMetrics["f"] == "" {
+		return snapshotID(item)
+	}
+	return missingSearchTagID(item)
+}
+
+func (page catalogPage) supportsSnapshotLookup() bool {
+	return page.snapshotVideoMetadata || supportsSearchTagBatch(page.searchMode)
+}
+
+// Fills missing metadata from the anonymous public index without repeating
+// the user's query, replacing the original rows, or sending cookies.
+// Collection reads are bounded to one request (up to 100 IDs); ordinary search
+// keeps its existing single 32-ID, tags-only request.
 func (c catalog) enrichPublicSearchTags(ctx context.Context, page catalogPage) (catalogPage, searchTagOutcome) {
-	if !supportsSearchTagBatch(page.searchMode) || ctx.Err() != nil {
+	if !page.supportsSnapshotLookup() || ctx.Err() != nil {
 		if context.Cause(ctx) == errSearchTagDeparture {
 			return page, searchTagsInterrupted
 		}
 		return page, searchTagsUnchanged
 	}
+	fields, limit := "contentId,tags", searchPageSize
+	if page.snapshotVideoMetadata {
+		fields, limit = "contentId,tags,startTime", snapshotVideoBatchSize
+	}
 	params := url.Values{
-		"q": {""}, "fields": {"contentId,tags"}, "_sort": {"-startTime"},
+		"q": {""}, "fields": {fields}, "_sort": {"-startTime"},
 		"_context": {"NiconicoDesktopMyGo"},
 	}
 	requested := make(map[string]bool)
 	for _, item := range page.items {
-		if id := missingSearchTagID(item); id != "" && !requested[id] {
+		if id := page.missingSnapshotID(item); id != "" && !requested[id] {
 			params.Set("filters[contentId]["+strconv.Itoa(len(requested))+"]", id)
 			requested[id] = true
-			if len(requested) == searchPageSize {
+			if len(requested) == limit {
 				break
 			}
 		}
@@ -150,8 +177,8 @@ func (c catalog) enrichPublicSearchTags(ctx context.Context, page catalogPage) (
 			TotalCount *int
 		}
 		Data []struct {
-			ContentID string
-			Tags      json.RawMessage
+			ContentID, StartTime string
+			Tags                 json.RawMessage
 		}
 	}](data)
 	if err != nil || result.Meta.Status != 200 || len(result.Data) > len(requested) ||
@@ -159,14 +186,18 @@ func (c catalog) enrichPublicSearchTags(ctx context.Context, page catalogPage) (
 		return page, searchTagsUnchanged
 	}
 
-	tagsByID := make(map[string][]string)
+	type metadata struct {
+		tags   []string
+		posted string
+	}
+	byID := make(map[string]metadata)
 	for _, row := range result.Data {
 		id := row.ContentID
 		if !requested[id] {
 			continue
 		}
-		if _, seen := tagsByID[id]; seen {
-			tagsByID[id] = nil
+		if _, seen := byID[id]; seen {
+			byID[id] = metadata{}
 			continue
 		}
 		// An empty or missing value in a dated index cannot establish that the
@@ -179,15 +210,36 @@ func (c catalog) enrichPublicSearchTags(ctx context.Context, page catalogPage) (
 				tags[i] = strings.Clone(tag)
 			}
 		}
-		tagsByID[id] = tags
+		byID[id] = metadata{tags, row.StartTime}
 	}
 	var updatedItems []card
+	var addedTags, addedPosted bool
 	for i, item := range page.items {
-		if tags := tagsByID[missingSearchTagID(item)]; len(tags) != 0 {
-			if updatedItems == nil {
-				updatedItems = slices.Clone(page.items)
+		md := byID[page.missingSnapshotID(item)]
+		addTags := !item.tagsKnown && len(md.tags) != 0
+		var posted string
+		if page.snapshotVideoMetadata && item.sortMetrics["f"] == "" {
+			posted = catalogDateTime(md.posted)
+		}
+		if !addTags && posted == "" {
+			continue
+		}
+		if updatedItems == nil {
+			updatedItems = slices.Clone(page.items)
+		}
+		row := &updatedItems[i]
+		if addTags {
+			row.tags, row.tagsKnown = md.tags, true
+			addedTags = true
+		}
+		if posted != "" {
+			row.sortMetrics = maps.Clone(item.sortMetrics)
+			if row.sortMetrics == nil {
+				row.sortMetrics = make(map[string]string, 1)
 			}
-			updatedItems[i].tags, updatedItems[i].tagsKnown = tags, true
+			row.sortMetrics["f"] = posted
+			row.details.posted = videoPostedDate(md.posted)
+			addedPosted = true
 		}
 	}
 	if updatedItems == nil {
@@ -199,6 +251,8 @@ func (c catalog) enrichPublicSearchTags(ctx context.Context, page catalogPage) (
 		}
 		return page, searchTagsUnchanged
 	}
-	page.items, page.hasSnapshotTags = updatedItems, true
+	page.items = updatedItems
+	page.hasSnapshotTags = page.hasSnapshotTags || addedTags
+	page.hasSnapshotPosted = page.hasSnapshotPosted || addedPosted
 	return page, searchTagsUpdated
 }

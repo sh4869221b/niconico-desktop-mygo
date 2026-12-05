@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/draw"
 	"io"
+	"math"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -371,6 +372,34 @@ func (p *VideoPlayer) SetRate(r float64) *VideoPlayer {
 		p.eng.e.SetRate(r)
 	}
 	return p
+}
+
+// TrySetRate changes the playback rate and surfaces rejections from system
+// engines that expose them. A rejected rate leaves the previous rate intact.
+func (p *VideoPlayer) TrySetRate(r float64) error {
+	if p.closed {
+		return errors.New("ui: video player is closed")
+	}
+	if r <= 0 || math.IsNaN(r) || math.IsInf(r, 0) {
+		return errors.New("ui: invalid video playback rate")
+	}
+	if p.eng != nil {
+		if e, ok := p.eng.e.(interface{ TrySetRate(float64) error }); ok {
+			if err := e.TrySetRate(r); err != nil {
+				return err
+			}
+			p.rate = r
+			p.eng.wakeWindow()
+			return nil
+		}
+	} else if p.moved && p.rt != nil && !p.rt.closed {
+		// Count the time before the change at the previous rate.
+		now := p.rt.now()
+		p.pos += time.Duration(float64(p.played(p.rt, now)) * p.rate)
+		p.at = now
+	}
+	p.SetRate(r)
+	return nil
 }
 
 // Rate returns how fast the video plays (SetRate).

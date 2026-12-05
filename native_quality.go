@@ -104,7 +104,7 @@ type nativeQualityState struct {
 	commentAnchor                  *nativeCommentAnchor
 	at                             time.Duration
 	paused, muted                  bool
-	volume                         float64
+	volume, playbackRate           float64
 	showComments, hideCommentPanel bool
 	showOverview, showKeys         bool
 	manualCommentFollow            bool
@@ -112,6 +112,7 @@ type nativeQualityState struct {
 
 func (s *nativeQualityState) apply(n *nativePlayer) {
 	n.startAt, n.retryAt, n.pauseRequested = s.at, s.at, s.paused
+	n.restorePlaybackRate = s.playbackRate
 	n.showComments, n.hideCommentPanel = s.showComments, s.hideCommentPanel
 	n.showOverview, n.showKeys = s.showOverview, s.showKeys
 	n.follow.manual = s.manualCommentFollow
@@ -127,6 +128,7 @@ func (b *browser) captureNativeQuality(n *nativePlayer, route screenRoute) *nati
 		state.at = n.qualityRestore.at
 	}
 	state.paused = n.pauseRequested
+	state.playbackRate = n.currentPlaybackRate()
 	state.showComments, state.hideCommentPanel = n.showComments, n.hideCommentPanel
 	state.showOverview, state.showKeys = n.showOverview, n.showKeys
 	state.manualCommentFollow = n.follow.manual

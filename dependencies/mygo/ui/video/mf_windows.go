@@ -117,6 +117,7 @@ const (
 	engineTransferVideoFrame  = 43
 	engineOnVideoStreamTick   = 44
 	engineExSetSourceFromByte = 45
+	engineExIsRateSupported   = 50
 	engineExFrameStep         = 51
 
 	errorGetErrorCode    = 3
@@ -852,6 +853,19 @@ func (e *mfEngine) SetLoop(loop bool) {
 func (e *mfEngine) SetRate(r float64) {
 	callSetDouble(e.engine, engineSetDefaultRate, r)
 	callSetDouble(e.engine, engineSetPlaybackRate, r)
+}
+
+// TrySetRate only changes the current rate. The default is used when a source
+// opens; callers that replace a source reapply the chosen rate after startup.
+func (e *mfEngine) TrySetRate(r float64) error {
+	if e.ex != 0 && uint32(callSetDouble(e.ex, engineExIsRateSupported, r)) == 0 {
+		return fmt.Errorf("Media Foundation does not support playback rate %.2f for this source", r)
+	}
+	result := callSetDouble(e.engine, engineSetPlaybackRate, r)
+	if failed(result) {
+		return fmt.Errorf("Media Foundation rejected playback rate %.2f (0x%08X)", r, uint32(result))
+	}
+	return nil
 }
 
 func (e *mfEngine) SetVolume(v float64) { callSetDouble(e.engine, engineSetVolume, v) }
