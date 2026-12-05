@@ -91,6 +91,7 @@ func (b *browser) openNative(r screenRoute, add bool) {
 	if refiltered {
 		b.cancelLoad()
 		b.presentNativeResult(reused, nil)
+		b.lookupMissingSnapshotMetadata(reused)
 		if b.win != nil {
 			b.win.Invalidate()
 		}
@@ -202,7 +203,7 @@ func (b *browser) refreshNative() {
 			}
 			b.applyCatalogContext(r, &p)
 			b.retireCollectionScans(r, err)
-			lookupTags := err == nil && r.kind == screenSearch && supportsSearchTagBatch(p.searchMode)
+			lookupTags := err == nil && p.supportsSnapshotLookup()
 			if lookupTags && p.searchMode == signedInSearchMode {
 				lookupTags = tagGeneration == b.searchTagCache.generation
 				if lookupTags {
@@ -219,14 +220,20 @@ func (b *browser) refreshNative() {
 			if b.win != nil {
 				b.win.Invalidate()
 			}
-			if lookupTags &&
-				slices.ContainsFunc(p.items, func(item card) bool { return missingSearchTagID(item) != "" }) {
-				b.startSearchTagLookup(b.nativeVisit(), false)
+			if lookupTags {
+				b.lookupMissingSnapshotMetadata(p)
 			}
 		})
 	}()
 	if b.win != nil {
 		b.win.Invalidate()
+	}
+}
+
+func (b *browser) lookupMissingSnapshotMetadata(page catalogPage) {
+	if page.supportsSnapshotLookup() &&
+		slices.ContainsFunc(page.items, func(item card) bool { return page.missingSnapshotID(item) != "" }) {
+		b.startSearchTagLookup(b.nativeVisit(), false)
 	}
 }
 
@@ -475,9 +482,6 @@ func (b *browser) drawNative(c *ui.Context) {
 		if r.kind == screenSearch && !b.busy && b.resultErr == nil {
 			ui.Text(scope, p.searchRange(r)).TextColor(t.TextMuted).Wrap()
 			ui.Text(scope, searchSourceNotice(p.searchMode)).TextColor(t.TextMuted).Wrap()
-			if p.hasSnapshotTags {
-				ui.Text(scope, "一部のタグはスナップショットの索引から取得しました。最新のタグは動画詳細で確認できます。").TextColor(t.TextMuted).Wrap()
-			}
 		}
 		if b.busy {
 			ui.Text(scope, "読み込み中…").TextColor(t.TextMuted)
@@ -492,6 +496,12 @@ func (b *browser) drawNative(c *ui.Context) {
 				b.refreshNative()
 			}
 			return
+		}
+		if p.hasSnapshotTags {
+			ui.Text(scope, "一部のタグはスナップショットの索引から取得しました。最新のタグは動画詳細で確認できます。").TextColor(t.TextMuted).Wrap()
+		}
+		if p.hasSnapshotPosted {
+			ui.Text(scope, "一部の投稿日時はスナップショットの索引から取得しました。").TextColor(t.TextMuted).Wrap()
 		}
 		if len(p.items) != 0 {
 			introRows := 0
@@ -681,18 +691,11 @@ func (b *browser) drawCatalogItem(scope *ui.Context, kind screenKind, item card,
 				} else if p.name != "" {
 					ui.Text(scope, p.name).SingleLine().Ellipsis("…").MaxWidth(240).MinWidth(0).Focusable().Tooltip(p.name)
 				}
-				posted := item.sortMetrics["f"]
-				if posted != "" {
-					posted = "投稿日時：" + posted
-					ui.Text(scope, posted).TextColor(t.TextMuted).FontSize(12).Wrap()
-				}
-				if metric := item.searchMetric(b.navigation[b.index]); metric != "" && metric != posted {
-					ui.Text(scope, metric).TextColor(t.TextMuted).FontSize(12).Wrap()
-				}
-				if item.tagsKnown {
-					b.drawVideoTags(scope, item.tags, "タグはありません。")
-				} else {
-					ui.Text(scope, "タグ未取得（動画タイトルから詳細を確認）").TextColor(t.TextMuted).Wrap()
+			}
+			switch kind {
+			case screenSearch, screenSeries, screenUser, screenList, screenOwnList:
+				if !item.masked {
+					b.drawCatalogVideoMetadata(scope, kind, item)
 				}
 			}
 		})
@@ -700,6 +703,25 @@ func (b *browser) drawCatalogItem(scope *ui.Context, kind screenKind, item card,
 			b.navigate(item.owner)
 		}
 	})
+}
+
+func (b *browser) drawCatalogVideoMetadata(scope *ui.Context, kind screenKind, item card) {
+	t := scope.Theme()
+	posted := item.sortMetrics["f"]
+	if posted != "" {
+		posted = "投稿日時：" + posted
+		ui.Text(scope, posted).TextColor(t.TextMuted).FontSize(12).Wrap()
+	}
+	if kind == screenSearch {
+		if metric := item.searchMetric(b.navigation[b.index]); metric != "" && metric != posted {
+			ui.Text(scope, metric).TextColor(t.TextMuted).FontSize(12).Wrap()
+		}
+	}
+	if item.tagsKnown {
+		b.drawVideoTags(scope, item.tags, "タグはありません。")
+	} else {
+		ui.Text(scope, "タグ未取得（動画タイトルから詳細を確認）").TextColor(t.TextMuted).Wrap()
+	}
 }
 
 type thumbnailPress struct {

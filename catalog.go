@@ -262,6 +262,8 @@ type catalogPage struct {
 	title, summary, author    string
 	searchMode                string
 	hasSnapshotTags           bool
+	hasSnapshotPosted         bool
+	snapshotVideoMetadata     bool // successful anonymous video list, safe to look up publicly
 	items, links              []card
 	description               []descriptionPart
 	tags                      []string
@@ -718,6 +720,7 @@ func (c catalog) list(ctx context.Context, r screenRoute) (catalogPage, error) {
 	} else {
 		return p, listContentsMissing
 	}
+	p.snapshotVideoMetadata = !private
 	p.collectionPaginationKnown = hasNext != nil || p.total != nil
 	p.more = hasMoreTotal(hasNext, r.page, p.total, limit)
 	p.rawCount = len(rows)

@@ -19,10 +19,19 @@ func TestCollectionRefilterAndSearchTagsSurviveHistoryNavigation(t *testing.T) {
 		b.catalog.session = func(string) (*http.Cookie, error) {
 			return &http.Cookie{Name: "user_session", Value: "synthetic", Secure: true}, nil
 		}
-		var primary, batches, scans int
+		var primary, batches, scans, collectionBatches int
 		b.catalog.http.Transport = requestFunc(func(req *http.Request) (*http.Response, error) {
 			switch {
 			case req.URL.Host == snapshotHost:
+				if req.URL.Query().Get("fields") == "contentId,tags,startTime" {
+					collectionBatches++
+					var rows []string
+					for i := range 6 {
+						id := req.URL.Query().Get(fmt.Sprintf("filters[contentId][%d]", i))
+						rows = append(rows, fmt.Sprintf(`{"contentId":%q,"tags":"collection-fixture","startTime":"2026-11-29T20:10:00+09:00"}`, id))
+					}
+					return testResponse(200, `{"meta":{"status":200},"data":[`+strings.Join(rows, ",")+`]}`), nil
+				}
 				batches++
 				return testResponse(200, `{"meta":{"status":200},"data":[{"contentId":"sm100","tags":"shared-fixture"}]}`), nil
 			case strings.HasPrefix(req.URL.Path, "/v2/mylists/"):
@@ -43,14 +52,14 @@ func TestCollectionRefilterAndSearchTagsSurviveHistoryNavigation(t *testing.T) {
 		r.collectionQuery = "red"
 		b.openNative(r, true)
 		pump()
-		if scans != 3 || len(b.result.items) != 6 {
+		if scans != 3 || collectionBatches != 1 || len(b.result.items) != 6 || !b.result.hasSnapshotTags {
 			t.Fatalf("collection did not complete its three pages: scans=%d error=%v", scans, b.resultErr)
 		}
 		clickTagBackFixture(t, view, "一覧全体の動画タイトル", pump)
 		view.Key(ui.Ctrl, ui.KeyA)
 		view.Type("red one")
 		clickTagBackFixture(t, view, "絞り込む", pump)
-		if scans != 3 || !b.result.collectionRefiltered || len(b.result.items) != 3 {
+		if scans != 3 || collectionBatches != 1 || !b.result.collectionRefiltered || len(b.result.items) != 3 || !b.result.items[0].tagsKnown {
 			t.Fatal("collection narrowing did not reuse the scan")
 		}
 		clickTagBackFixture(t, view, "戻る", pump)
@@ -60,7 +69,7 @@ func TestCollectionRefilterAndSearchTagsSurviveHistoryNavigation(t *testing.T) {
 		}
 		clickTagBackFixture(t, view, "進む", pump)
 		clickTagBackFixture(t, view, "進む", pump)
-		if scans != 3 || len(b.result.items) != 3 || batches != 1 {
+		if scans != 3 || len(b.result.items) != 3 || batches != 1 || collectionBatches != 1 {
 			t.Fatal("forward navigation fetched an already restored collection or search tags")
 		}
 		b.searchInput.field = "next fixture"

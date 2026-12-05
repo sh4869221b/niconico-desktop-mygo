@@ -49,6 +49,9 @@ type nativePlayer struct {
 	focusCommentList      bool
 	quality               streamQuality
 	qualityRestore        *nativeQualityState
+	playbackRate          float64 // Last accepted speed, also kept after a playback error.
+	restorePlaybackRate   float64 // Applied once the replacement stream is ready.
+	playbackRateNotice    string
 	videoID               string
 	handoffKnown          bool
 	retryAt               time.Duration
@@ -287,6 +290,9 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 	t := c.Theme()
 	w, h := c.Size()
 	b.applyPendingCommentNG(n)
+	if s := n.stream; n.restorePlaybackRate != 0 && s != nil && s.Ready() && !s.Preparing() && s.Err() == nil {
+		n.applyRestoredPlaybackRate()
+	}
 	ui.Column(c).Fill().Background(t.Surface).Children(func() {
 		if p.progressSaveNotice != "" {
 			ui.Text(c, p.progressSaveNotice).Wrap().Role(ui.RoleStatus)
@@ -295,6 +301,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 			ui.Row(c).FillWidth().Padding(8, 12).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
 				ui.Text(c, "独自プレーヤー（試験版）").Bold()
 				b.drawNativeQuality(c, p, n, b.switchNativeQuality)
+				n.drawPlaybackRate(c)
 				fullscreen := "全画面"
 				if p.win != nil && p.win.IsFullScreen() {
 					fullscreen = "全画面を解除"
@@ -347,6 +354,9 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 			}
 			if b.nativeQualityNotice != "" {
 				ui.Text(c, b.nativeQualityNotice).Role(ui.RoleStatus).Wrap()
+			}
+			if n.playbackRateNotice != "" {
+				ui.Text(c, n.playbackRateNotice).Role(ui.RoleStatus).Wrap()
 			}
 		})
 		s := n.stream
