@@ -126,7 +126,7 @@ func TestAuthenticatedMissingTagsAndBatchTimeoutStayUnknown(t *testing.T) {
 				}
 				time.Sleep(snapshotTagTimeout + time.Millisecond)
 				pump()
-				if batches != 1 || b.result.items[0].tagsKnown || !v.HasText("タグ未取得（動画タイトルから詳細を確認）") || v.HasText("タグはありません。") {
+				if batches != 1 || b.result.items[0].tagsKnown || !v.HasText("タグ未取得（タイトルで詳細を開く）") || v.HasText("タグはありません。") {
 					t.Fatal("timeout invented tags/empty or retried")
 				}
 			})
