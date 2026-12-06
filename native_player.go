@@ -355,10 +355,10 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 			if b.nativeQualityNotice != "" {
 				ui.Text(c, b.nativeQualityNotice).Role(ui.RoleStatus).Wrap()
 			}
-			if n.playbackRateNotice != "" {
-				ui.Text(c, n.playbackRateNotice).Role(ui.RoleStatus).Wrap()
-			}
 		})
+		if n.playbackRateNotice != "" {
+			ui.Text(c, n.playbackRateNotice).Role(ui.RoleStatus).Wrap()
+		}
 		s := n.stream
 		if s != nil {
 			switch decodeErr := s.Err(); {
