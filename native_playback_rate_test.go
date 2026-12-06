@@ -19,7 +19,8 @@ func TestNativePlayerPlaybackRateControl(t *testing.T) {
 	n := &nativePlayer{stream: stream, recorded: true}
 	p := &playerWindow{native: n}
 	b := &browser{player: p}
-	view := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560)
+	view := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 760, 480)
+	view.SetScale(1.5)
 	for i := 0; i < 20 && !view.Focused("再生速度"); i++ {
 		view.Key(0, ui.KeyTab)
 	}
@@ -32,6 +33,13 @@ func TestNativePlayerPlaybackRateControl(t *testing.T) {
 	view.Key(0, ui.KeyEnter)
 	if stream.Rate() != 1.5 || n.currentPlaybackRate() != 1.5 || !stream.Paused() {
 		t.Fatalf("speed %.2f; pause state %t", stream.Rate(), stream.Paused())
+	}
+	// Exercise the failure path without depending on a Windows codec rejecting a supported menu item.
+	n.setPlaybackRate(-1)
+	view.Frame()
+	status, ok := view.AccessByRole(ui.RoleStatus, n.playbackRateNotice)
+	if !ok || status.Offscreen || status.Bounds.H <= 0 || !view.Focused("再生速度") {
+		t.Fatalf("rejection must be visible without scrolling or moving focus: %+v", status)
 	}
 	stream.Seek(250 * time.Millisecond)
 	if stream.Rate() != 1.5 || !stream.Paused() {
