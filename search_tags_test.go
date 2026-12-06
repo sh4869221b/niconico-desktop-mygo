@@ -13,7 +13,7 @@ func TestSearchTagAvailabilityThroughBrowseUI(t *testing.T) {
 	const keyword = "レッツゴー！陰陽師"
 	const detailTag = "陰陽師"
 	const title = "新・豪血寺一族 -煩悩解放 - レッツゴー！陰陽師"
-	const unknown = "タグ未取得（動画タイトルから詳細を確認）"
+	const unknown = "タグ未取得（タイトルで詳細を開く）"
 	const empty = "タグはありません。"
 	const posted = "投稿日時：2026/11/28 21:34 +09:00"
 	for _, endpoint := range []string{"通常検索", "スナップショット"} {

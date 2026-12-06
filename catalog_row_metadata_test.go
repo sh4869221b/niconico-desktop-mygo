@@ -16,7 +16,7 @@ func TestSeriesVideoMetadataUpdatesRowsAndOpensTagSearch(t *testing.T) {
 	tagBackSynctest(t, func(t *testing.T) {
 		const livePosted = "投稿日時：2026/11/29 20:10 +09:00"
 		const snapshotPosted = "投稿日時：2026/11/30 10:25 +09:00"
-		const notice = "タグ未取得（動画タイトルから詳細を確認）"
+		const notice = "タグ未取得（タイトルで詳細を開く）"
 		const emptyNotice = "タグはありません。"
 		const liveRow = `{"id":"sm9","title":"シリーズ動画A","registeredAt":"2026-11-29T20:10:00+09:00","tag":{"items":[{"name":"現在のタグ"}]}}`
 		var catalogCalls, indexCalls int

@@ -250,7 +250,9 @@ func (b *browser) applySearchTagUpdate(epoch uint64, page catalogPage) bool {
 		return false
 	}
 	b.result = page
-	b.nativeVisit().page = page
+	visit := b.nativeVisit()
+	visit.page = page
+	visit.revealUpdatedTitle = true
 	return true
 }
 
@@ -374,134 +376,18 @@ func (b *browser) drawNative(c *ui.Context) {
 			})
 			return
 		}
-		title := p.title
-		if title == "" {
-			title = r.key
+		header := ui.Scroll(scope.Key("catalog-header")).FillWidth().MinHeight(0)
+		if !b.busy && b.resultErr == nil {
+			// Keep the list or detail pane reachable even when headings and notices wrap.
+			header.MaxHeightPercent(75)
 		}
-		if title == "" {
-			title = "マイリスト"
-		}
-		if r.kind == screenSearch {
-			_, label := canonical(r.link)
-			ui.Text(scope, label).TextColor(t.TextMuted)
-		}
-		ui.Text(scope, title).FontSize(24).Bold().Wrap().Focusable().Bind(&b.contentFocus)
-		if r.kind == screenVideo {
-			ui.Text(scope, videoDetailText(r, p)).Wrap().TextColor(t.TextMuted)
-		}
-		actions := ui.Row(scope).Gap(8).Wrap().AlignItems(ui.Center)
-		notice := listSearchNotice(r.kind)
-		var filter *collectionFilterControls
-		if notice != "" {
-			filter = ui.Local(actions, "collection filter", func() collectionFilterControls { return collectionFilterControls{} })
-		}
-		actions.Children(func() {
-			switch r.kind {
-			case screenSearch:
-				b.drawSearchSort(scope, r)
-			case screenVideo:
-				if ui.PrimaryButton(scope, "再生").Clicked() {
-					b.openPlayer(r.target)
-				}
-			case screenUser:
-				if ui.Button(scope, "公開マイリスト").Clicked() {
-					b.navigate(home + "user/" + r.key + "/mylist")
-				}
-				if ui.Button(scope, "シリーズ").Clicked() {
-					b.navigate(home + "user/" + r.key + "/series")
-				}
-			case screenUserSeries:
-				if ui.Button(scope, "投稿動画").Clicked() {
-					b.navigate(home + "user/" + r.key + "/video")
-				}
-			case screenSeries:
-				if target := p.publisher.seriesURL(); target != "" && ui.Button(scope, "投稿者のシリーズ").Clicked() {
-					b.navigate(target)
-				}
-			case screenUserLists:
-				if ui.Button(scope, "投稿動画").Clicked() {
-					b.navigate(home + "user/" + r.key + "/video")
-				}
-			case screenOwnLists, screenOwnList:
-				if r.kind == screenOwnList && ui.Button(scope, "自分のマイリスト").Clicked() {
-					b.navigate(mylists)
-				}
-			}
-			officialLabel := "公式ページ"
-			if r.kind == screenUser || r.kind == screenList || r.kind == screenOwnList {
-				officialLabel = "公式ページで絞り込み・並べ替え"
-			}
-			if r.kind != screenVideo && ui.Button(scope, officialLabel).Clicked() {
-				b.openOfficial(r.target)
-			}
-			if filter != nil && r.collectionQuery == "" && !filter.open {
-				button := ui.Button(scope, "一覧全体を絞り込む")
-				if filter.focusButton {
-					filter.focusButton = false
-					button.Focus()
-				}
-				if button.Clicked() {
-					filter.open, filter.focusInput = true, true
-				}
-			}
-		})
-		if filter != nil {
-			ui.Text(scope, notice).TextColor(t.TextMuted).Wrap()
-			if filter.open || r.collectionQuery != "" {
-				b.drawCollectionFilter(scope, r, p, filter)
-			}
-		}
-		if r.collectionQuery == "" && (r.page > 0 || p.more || r.kind == screenSearch) {
-			ui.Row(scope).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
-				if ui.Button(scope, "最初のページ").Disabled(r.page == 0).Clicked() {
-					b.openNative(r.withPage(0), true)
-				}
-				if ui.Button(scope, "前へ").Disabled(b.busy || r.page == 0).Clicked() {
-					b.pageNative(-1)
-				}
-				ui.Text(scope, fmt.Sprintf("%d ページ", r.page+1))
-				if r.kind == screenSearch {
-					pageControls := ui.Row(scope.Key(r.page)).Gap(4)
-					value := ui.Local(pageControls, "page number", func() string { return strconv.Itoa(r.page + 1) })
-					pageControls.Children(func() {
-						input := ui.TextInput(scope, value).Label("移動先ページ").Width(72)
-						page, valid := p.searchPageNumber(*value)
-						if ui.Button(scope, "指定ページへ").Disabled(b.busy || !valid).Clicked() || input.Submitted() && !b.busy && valid {
-							b.openNative(r.withPage(page), true)
-						}
-					})
-				}
-				if ui.Button(scope, "次へ").Disabled(b.busy || !p.more || r.page == maxCatalogPage).Clicked() {
-					b.pageNative(1)
-				}
+		header.Children(func() {
+			ui.Column(scope).FillWidth().Gap(10).Children(func() {
+				b.drawCatalogHeader(scope, r, p, epoch)
 			})
-		}
-		if b.epoch != epoch {
+		})
+		if b.epoch != epoch || b.busy || b.resultErr != nil {
 			return
-		}
-		if r.kind == screenSearch && !b.busy && b.resultErr == nil {
-			ui.Text(scope, p.searchRange(r)).TextColor(t.TextMuted).Wrap()
-			ui.Text(scope, searchSourceNotice(p.searchMode)).TextColor(t.TextMuted).Wrap()
-		}
-		if b.busy {
-			ui.Text(scope, "読み込み中…").TextColor(t.TextMuted)
-			return
-		}
-		if b.resultErr != nil {
-			if r.kind == screenSearch {
-				ui.Text(scope, "同じ条件で「再試行」するか、「公式ページ」を開いてください。並べ替えを変更する場合は上の選択欄から選べます。").Wrap()
-			}
-			ui.Text(scope, b.resultErr.Error()).Wrap()
-			if !errors.Is(b.resultErr, errSignIn) && ui.Button(scope, "再試行").Clicked() {
-				b.refreshNative()
-			}
-			return
-		}
-		if p.hasSnapshotTags {
-			ui.Text(scope, "一部のタグはスナップショットの索引から取得しました。最新のタグは動画詳細で確認できます。").TextColor(t.TextMuted).Wrap()
-		}
-		if p.hasSnapshotPosted {
-			ui.Text(scope, "一部の投稿日時はスナップショットの索引から取得しました。").TextColor(t.TextMuted).Wrap()
 		}
 		if len(p.items) != 0 {
 			introRows := 0
@@ -512,6 +398,8 @@ func (b *browser) drawNative(c *ui.Context) {
 			listScope := scope.Key(visit)
 			pane := ui.Column(listScope).Grow(1).MinHeight(0).MinWidth(0)
 			state := &visit.list
+			revealUpdatedTitle := visit.revealUpdatedTitle
+			visit.revealUpdatedTitle = false
 			// Links identify a row even if a refresh puts other rows above it.
 			// A duplicate link uses its occurrence, rather than sharing focus keys.
 			keys := visit.keysFor(p.items, introRows)
@@ -541,7 +429,7 @@ func (b *browser) drawNative(c *ui.Context) {
 						ui.Column(listScope).FillWidth().Gap(8).Children(func() { b.drawCatalogIntro(listScope, p) })
 						return
 					}
-					b.drawCatalogItem(listScope, r.kind, p.items[i-introRows], visit)
+					b.drawCatalogItem(listScope, r.kind, p.items[i-introRows], visit, revealUpdatedTitle)
 				}).Grow(1).MinHeight(0).Gap(6)
 			})
 			return
@@ -559,6 +447,143 @@ func (b *browser) drawNative(c *ui.Context) {
 			})
 		})
 	})
+}
+
+func (b *browser) drawCatalogHeader(scope *ui.Context, r screenRoute, p catalogPage, epoch uint64) {
+	t := scope.Theme()
+	title := p.title
+	if title == "" {
+		title = r.key
+	}
+	if title == "" {
+		title = "マイリスト"
+	}
+	if r.kind == screenSearch {
+		_, label := canonical(r.link)
+		ui.Text(scope, label).TextColor(t.TextMuted)
+	}
+	heading := ui.Text(scope, title).FontSize(24).Bold().Wrap().Focusable().Bind(&b.contentFocus)
+	if width, _ := scope.Size(); r.kind == screenSearch && width < 900 {
+		// The full query is also available in the editable search field.
+		heading.MaxLines(2).Ellipsis("…").Tooltip(title)
+	}
+	if r.kind == screenVideo {
+		ui.Text(scope, videoDetailText(r, p)).Wrap().TextColor(t.TextMuted)
+	}
+	actions := ui.Row(scope).Gap(8).Wrap().AlignItems(ui.Center)
+	notice := listSearchNotice(r.kind)
+	var filter *collectionFilterControls
+	if notice != "" {
+		filter = ui.Local(actions, "collection filter", func() collectionFilterControls { return collectionFilterControls{} })
+	}
+	actions.Children(func() {
+		switch r.kind {
+		case screenSearch:
+			b.drawSearchSort(scope, r)
+		case screenVideo:
+			if ui.PrimaryButton(scope, "再生").Clicked() {
+				b.openPlayer(r.target)
+			}
+		case screenUser:
+			if ui.Button(scope, "公開マイリスト").Clicked() {
+				b.navigate(home + "user/" + r.key + "/mylist")
+			}
+			if ui.Button(scope, "シリーズ").Clicked() {
+				b.navigate(home + "user/" + r.key + "/series")
+			}
+		case screenUserSeries:
+			if ui.Button(scope, "投稿動画").Clicked() {
+				b.navigate(home + "user/" + r.key + "/video")
+			}
+		case screenSeries:
+			if target := p.publisher.seriesURL(); target != "" && ui.Button(scope, "投稿者のシリーズ").Clicked() {
+				b.navigate(target)
+			}
+		case screenUserLists:
+			if ui.Button(scope, "投稿動画").Clicked() {
+				b.navigate(home + "user/" + r.key + "/video")
+			}
+		case screenOwnLists, screenOwnList:
+			if r.kind == screenOwnList && ui.Button(scope, "自分のマイリスト").Clicked() {
+				b.navigate(mylists)
+			}
+		}
+		officialLabel := "公式ページ"
+		if r.kind == screenUser || r.kind == screenList || r.kind == screenOwnList {
+			officialLabel = "公式ページで絞り込み・並べ替え"
+		}
+		if r.kind != screenVideo && ui.Button(scope, officialLabel).Clicked() {
+			b.openOfficial(r.target)
+		}
+		if filter != nil && r.collectionQuery == "" && !filter.open {
+			button := ui.Button(scope, "一覧全体を絞り込む")
+			if filter.focusButton {
+				filter.focusButton = false
+				button.Focus()
+			}
+			if button.Clicked() {
+				filter.open, filter.focusInput = true, true
+			}
+		}
+	})
+	if filter != nil {
+		ui.Text(scope, notice).TextColor(t.TextMuted).Wrap()
+		if filter.open || r.collectionQuery != "" {
+			b.drawCollectionFilter(scope, r, p, filter)
+		}
+	}
+	if r.collectionQuery == "" && (r.page > 0 || p.more || r.kind == screenSearch) {
+		ui.Row(scope).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
+			if ui.Button(scope, "最初のページ").Disabled(r.page == 0).Clicked() {
+				b.openNative(r.withPage(0), true)
+			}
+			if ui.Button(scope, "前へ").Disabled(b.busy || r.page == 0).Clicked() {
+				b.pageNative(-1)
+			}
+			ui.Text(scope, fmt.Sprintf("%d ページ", r.page+1))
+			if r.kind == screenSearch {
+				pageControls := ui.Row(scope.Key(r.page)).Gap(4)
+				value := ui.Local(pageControls, "page number", func() string { return strconv.Itoa(r.page + 1) })
+				pageControls.Children(func() {
+					input := ui.TextInput(scope, value).Label("移動先ページ").Width(72)
+					page, valid := p.searchPageNumber(*value)
+					if ui.Button(scope, "指定ページへ").Disabled(b.busy || !valid).Clicked() || input.Submitted() && !b.busy && valid {
+						b.openNative(r.withPage(page), true)
+					}
+				})
+			}
+			if ui.Button(scope, "次へ").Disabled(b.busy || !p.more || r.page == maxCatalogPage).Clicked() {
+				b.pageNative(1)
+			}
+		})
+	}
+	if b.epoch != epoch {
+		return
+	}
+	if r.kind == screenSearch && !b.busy && b.resultErr == nil {
+		ui.Text(scope, p.searchRange(r)).TextColor(t.TextMuted).Wrap()
+		ui.Text(scope, searchSourceNotice(p.searchMode)).TextColor(t.TextMuted).Wrap()
+	}
+	if b.busy {
+		ui.Text(scope, "読み込み中…").TextColor(t.TextMuted)
+		return
+	}
+	if b.resultErr != nil {
+		if r.kind == screenSearch {
+			ui.Text(scope, "同じ条件で「再試行」するか、「公式ページ」を開いてください。並べ替えを変更する場合は上の選択欄から選べます。").Wrap()
+		}
+		ui.Text(scope, b.resultErr.Error()).Wrap()
+		if !errors.Is(b.resultErr, errSignIn) && ui.Button(scope, "再試行").Clicked() {
+			b.refreshNative()
+		}
+		return
+	}
+	if p.hasSnapshotTags {
+		ui.Text(scope, "一部のタグはスナップショットの索引から取得しました。最新のタグは動画詳細で確認できます。").TextColor(t.TextMuted).Wrap()
+	}
+	if p.hasSnapshotPosted {
+		ui.Text(scope, "一部の投稿日時はスナップショットの索引から取得しました。").TextColor(t.TextMuted).Wrap()
+	}
 }
 
 func (b *browser) resultStatus(r screenRoute) string {
@@ -646,7 +671,7 @@ func (b *browser) drawCatalogIntro(scope *ui.Context, p catalogPage) {
 	}
 }
 
-func (b *browser) drawCatalogItem(scope *ui.Context, kind screenKind, item card, visit *catalogVisit) {
+func (b *browser) drawCatalogItem(scope *ui.Context, kind screenKind, item card, visit *catalogVisit, revealUpdatedTitle bool) {
 	t := scope.Theme()
 	if item.link == "" {
 		ui.Column(scope).FillWidth().Gap(4).Padding(6, 8).Background(t.Surface).Children(func() {
@@ -661,6 +686,11 @@ func (b *browser) drawCatalogItem(scope *ui.Context, kind screenKind, item card,
 			title := ui.Button(scope, "").Label(item.title).Tooltip(item.title).FillWidth().MinWidth(0).Justify(ui.Start).Children(func() {
 				ui.Text(scope, item.title).Wrap().MaxLines(2)
 			})
+			// Preserve a visible focus target across row remeasurement, but
+			// respect manual scrolling if the user already left it offscreen.
+			if revealUpdatedTitle && title.Focused() && title.InView() {
+				title.ScrollIntoView()
+			}
 			if visit.restoreFocus && visit.focusLink == item.link {
 				visit.restoreFocus = false
 				title.Focus()
@@ -720,7 +750,7 @@ func (b *browser) drawCatalogVideoMetadata(scope *ui.Context, kind screenKind, i
 	if item.tagsKnown {
 		b.drawVideoTags(scope, item.tags, "タグはありません。")
 	} else {
-		ui.Text(scope, "タグ未取得（動画タイトルから詳細を確認）").TextColor(t.TextMuted).Wrap()
+		ui.Text(scope, "タグ未取得（タイトルで詳細を開く）").TextColor(t.TextMuted).Wrap()
 	}
 }
 
