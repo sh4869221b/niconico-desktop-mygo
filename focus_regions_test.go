@@ -56,3 +56,44 @@ func TestF6CyclesRegionsAndSkipsHiddenLibrary(t *testing.T) {
 		t.Fatal("cycle did not return to search")
 	}
 }
+
+func TestLoginHelpParticipatesInContentFocusCycle(t *testing.T) {
+	const heading = "公式ログインを開く前に"
+	b := &browser{navigation: []screenRoute{routeFor(home)}, closed: true, showLibrary: true, closeHelpAcknowledged: true}
+	v := ui.NewTester(b.draw, 640, 520)
+	if err := v.Click("ログイン"); err != nil {
+		t.Fatal(err)
+	}
+	v.Key(ui.Ctrl, ui.KeyL)
+	v.Key(0, ui.KeyF6)
+	v.Key(0, ui.KeyF6)
+	if !v.Focused(heading) {
+		t.Fatal("F6 did not reach the login instructions")
+	}
+	v.Key(0, ui.KeyTab)
+	if !v.Focused("公式ログインを開く") {
+		t.Fatal("Tab did not reach the login action after its instructions")
+	}
+	v.Key(ui.Shift, ui.KeyF6)
+	if !v.Focused("登録・履歴領域") {
+		t.Fatal("reverse F6 did not return to the library")
+	}
+	if err := v.Click("ライブラリを広く表示"); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Click("結果へ移動"); err != nil || !v.Focused(heading) {
+		t.Fatal("could not return from the expanded library to the login instructions", err)
+	}
+	b.official, b.officialTarget = true, login // WebView2 startup failed and the native help is still visible.
+	v.Frame()
+	v.Key(ui.Ctrl, ui.KeyL)
+	v.Key(ui.Shift, ui.KeyF6)
+	if !v.Focused(heading) {
+		t.Fatal("the retry instructions were treated as an active WebView")
+	}
+	v.Key(0, ui.KeyTab)
+	if !v.Focused("ログイン画面を再試行") {
+		t.Fatal("the retry action did not follow its instructions")
+	}
+
+}

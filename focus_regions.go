@@ -7,7 +7,7 @@ func (b *browser) focusRegionShortcut(c *ui.Context) {
 	if !back && !c.Shortcut(0, ui.KeyF6) {
 		return
 	}
-	if b.official {
+	if b.official && !b.loginHelp {
 		b.searchFocus.Focus(c)
 		return
 	}

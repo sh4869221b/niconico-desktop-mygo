@@ -712,10 +712,6 @@ func (b *browser) draw(c *ui.Context) {
 				b.drawLoginHelp(c, b.official && b.officialTarget == login)
 			} else if !b.official {
 				b.drawNative(c)
-				if b.focusContent {
-					b.focusContent = false
-					b.contentFocus.Focus(c)
-				}
 			} else if b.web != nil {
 				ui.WebView(c, b.web).Grow(1).MinWidth(0)
 			} else {
@@ -725,6 +721,10 @@ func (b *browser) draw(c *ui.Context) {
 						b.drawLoginHelp(c, true)
 					}
 				})
+			}
+			if b.focusContent && (b.loginHelp || !b.official) {
+				b.focusContent = false
+				b.contentFocus.Focus(c)
 			}
 		})
 		savingLibrary := b.librarySaves != nil && b.librarySaves.pending != 0
@@ -835,7 +835,7 @@ func (b *browser) toolbar(c *ui.Context) {
 					b.libraryExpanded = false
 				}
 			}
-			if ui.Button(c, "結果へ移動").Disabled(b.official).Tooltip("本文へ移動（F6 で領域間を移動、Shift+F6 で逆順）").Clicked() {
+			if ui.Button(c, "結果へ移動").Disabled(b.official && !b.loginHelp).Tooltip("本文へ移動（F6 で領域間を移動、Shift+F6 で逆順）").Clicked() {
 				b.focusResults(c)
 			}
 			if ui.Button(c, "マイリスト").Clicked() {
@@ -928,8 +928,8 @@ func (b *browser) sidebar(c *ui.Context) {
 }
 
 func (b *browser) drawLoginHelp(c *ui.Context, retry bool) {
-	ui.Column(c).Grow(1).MinWidth(0).Padding(20).Gap(12).Children(func() {
-		ui.Text(c, "公式ログインを開く前に").FontSize(24).Bold()
+	ui.Column(c).Bind(&b.contentRegion).Grow(1).MinWidth(0).Padding(20).Gap(12).Children(func() {
+		ui.Text(c, "公式ログインを開く前に").FontSize(24).Bold().Focusable().Bind(&b.contentFocus)
 		ui.Text(c, "Windowsでは Microsoft Edge WebView2 Runtime が必要です。ニコニコの公式ログインを同じアプリ内で開きます。").Wrap()
 		ui.Text(c, "ニコニコのアカウントでログインしてください。外部事業者の認証先とアプリ外の別窓への移動には対応していません。").Wrap()
 		label := "公式ログインを開く"
