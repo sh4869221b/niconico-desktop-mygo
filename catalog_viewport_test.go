@@ -37,14 +37,22 @@ func TestNarrowSearchKeepsResultsReachableDuringTagLookup(t *testing.T) {
 		if err := view.Click("結果へ移動"); err != nil || !view.Focused(b.searchInput.term) {
 			t.Fatal("could not focus the full search heading")
 		}
-		// Tab through the separate header. Its controls must scroll into view.
+		heading, ok := view.Access(b.searchInput.term)
+		if !ok || heading.Description != b.searchInput.term {
+			t.Fatal("the abbreviated heading lost its full query")
+		}
+		page, ok := view.Access("移動先ページ")
+		if !ok || page.Offscreen || page.Bounds.H <= 0 {
+			t.Fatal("the long query pushed the page controls out of view")
+		}
+		// The page controls remain in the keyboard path through the header.
 		for range 20 {
 			if view.Focused("移動先ページ") {
 				break
 			}
 			view.Key(0, ui.KeyTab)
 		}
-		page, ok := view.Access("移動先ページ")
+		page, ok = view.Access("移動先ページ")
 		if !ok || !page.Focused || page.Offscreen || page.Bounds.H <= 0 {
 			t.Fatalf("page control unreachable: %+v", page)
 		}

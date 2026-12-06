@@ -458,7 +458,11 @@ func (b *browser) drawCatalogHeader(scope *ui.Context, r screenRoute, p catalogP
 		_, label := canonical(r.link)
 		ui.Text(scope, label).TextColor(t.TextMuted)
 	}
-	ui.Text(scope, title).FontSize(24).Bold().Wrap().Focusable().Bind(&b.contentFocus)
+	heading := ui.Text(scope, title).FontSize(24).Bold().Wrap().Focusable().Bind(&b.contentFocus)
+	if width, _ := scope.Size(); r.kind == screenSearch && width < 900 {
+		// The full query is also available in the editable search field.
+		heading.MaxLines(2).Ellipsis("…").Tooltip(title)
+	}
 	if r.kind == screenVideo {
 		ui.Text(scope, videoDetailText(r, p)).Wrap().TextColor(t.TextMuted)
 	}
