@@ -15,13 +15,17 @@ func TestNarrowSearchKeepsResultsReachableDuringTagLookup(t *testing.T) {
 		const selectedTitle = "作品 20"
 		longTag := strings.Repeat("長いタグ", 12)
 		release := make(chan struct{})
+		var metadata []string
+		for i := 1; i <= 32; i++ {
+			metadata = append(metadata, fmt.Sprintf(`{"contentId":"sm%d","tags":"%s タグ二つ目"}`, i, longTag))
+		}
 		b, view, pump := newTagBackFixture(t, func(req *http.Request) (*http.Response, error) {
 			select {
 			case <-release:
 			case <-req.Context().Done():
 				return nil, req.Context().Err()
 			}
-			return testResponse(200, fmt.Sprintf(`{"meta":{"status":200},"data":[{"contentId":"sm20","tags":"%s タグ二つ目"}]}`, longTag)), nil
+			return testResponse(200, `{"meta":{"status":200},"data":[`+strings.Join(metadata, ",")+`]}`), nil
 		})
 		defer func() { b.cancelLoad(); pump() }()
 		b.showLibrary = true
@@ -57,8 +61,15 @@ func TestNarrowSearchKeepsResultsReachableDuringTagLookup(t *testing.T) {
 			t.Fatalf("page control unreachable: %+v", page)
 		}
 		visit := b.nativeVisit()
-		visit.list.ScrollTo(19, ui.Start)
-		view.Frame()
+		// Scroll until the target title enters from below, leaving part of the
+		// preceding result in view. It will grow when its own tags arrive.
+		for range 200 {
+			selected, ok := view.AccessByRole(ui.RoleButton, selectedTitle)
+			if ok && selected.Bounds.H >= 20 {
+				break
+			}
+			view.Scroll(title.Bounds.X+20, title.Bounds.Y+10, 0, 12)
+		}
 		clickTagBackFixture(t, view, selectedTitle, pump)
 		clickTagBackFixture(t, view, "戻る", pump)
 		before, _ := visit.list.Visible()
@@ -71,8 +82,12 @@ func TestNarrowSearchKeepsResultsReachableDuringTagLookup(t *testing.T) {
 		button, ok := view.Access("タグ検索 " + longTag)
 		selected, shown := view.AccessByRole(ui.RoleButton, selectedTitle)
 		if !ok || button.Description != longTag || !shown || selected.Offscreen ||
-			!view.Focused(selectedTitle) || before != after {
-			t.Fatalf("tag update displaced the result: first row %d -> %d, selected %+v, tag %+v", before, after, selected, button)
+			!view.Focused(selectedTitle) || selected.Bounds.H <= 0 || after < before || after > before+1 {
+			t.Fatalf("updated result: first row %d -> %d, focused=%v bounds=%v, full tag=%v", before, after, selected.Focused, selected.Bounds, ok && button.Description == longTag)
+		}
+		clickTagBackFixture(t, view, selectedTitle, pump)
+		if b.current() != home+"watch/sm20" {
+			t.Fatal("visible title did not open its detail after the metadata update")
 		}
 	})
 }

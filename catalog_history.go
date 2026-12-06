@@ -16,6 +16,7 @@ type catalogVisit struct {
 	list                      ui.ListState
 	focusLink                 string
 	restoreFocus, revealFocus bool
+	revealUpdatedTitle        bool
 	keyedItems                []card
 	rowKeys                   []catalogRowKey
 }

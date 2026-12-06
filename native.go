@@ -250,7 +250,9 @@ func (b *browser) applySearchTagUpdate(epoch uint64, page catalogPage) bool {
 		return false
 	}
 	b.result = page
-	b.nativeVisit().page = page
+	visit := b.nativeVisit()
+	visit.page = page
+	visit.revealUpdatedTitle = true
 	return true
 }
 
@@ -396,6 +398,8 @@ func (b *browser) drawNative(c *ui.Context) {
 			listScope := scope.Key(visit)
 			pane := ui.Column(listScope).Grow(1).MinHeight(0).MinWidth(0)
 			state := &visit.list
+			revealUpdatedTitle := visit.revealUpdatedTitle
+			visit.revealUpdatedTitle = false
 			// Links identify a row even if a refresh puts other rows above it.
 			// A duplicate link uses its occurrence, rather than sharing focus keys.
 			keys := visit.keysFor(p.items, introRows)
@@ -425,7 +429,7 @@ func (b *browser) drawNative(c *ui.Context) {
 						ui.Column(listScope).FillWidth().Gap(8).Children(func() { b.drawCatalogIntro(listScope, p) })
 						return
 					}
-					b.drawCatalogItem(listScope, r.kind, p.items[i-introRows], visit)
+					b.drawCatalogItem(listScope, r.kind, p.items[i-introRows], visit, revealUpdatedTitle)
 				}).Grow(1).MinHeight(0).Gap(6)
 			})
 			return
@@ -667,7 +671,7 @@ func (b *browser) drawCatalogIntro(scope *ui.Context, p catalogPage) {
 	}
 }
 
-func (b *browser) drawCatalogItem(scope *ui.Context, kind screenKind, item card, visit *catalogVisit) {
+func (b *browser) drawCatalogItem(scope *ui.Context, kind screenKind, item card, visit *catalogVisit, revealUpdatedTitle bool) {
 	t := scope.Theme()
 	if item.link == "" {
 		ui.Column(scope).FillWidth().Gap(4).Padding(6, 8).Background(t.Surface).Children(func() {
@@ -682,6 +686,11 @@ func (b *browser) drawCatalogItem(scope *ui.Context, kind screenKind, item card,
 			title := ui.Button(scope, "").Label(item.title).Tooltip(item.title).FillWidth().MinWidth(0).Justify(ui.Start).Children(func() {
 				ui.Text(scope, item.title).Wrap().MaxLines(2)
 			})
+			// Preserve a visible focus target across row remeasurement, but
+			// respect manual scrolling if the user already left it offscreen.
+			if revealUpdatedTitle && title.Focused() && title.InView() {
+				title.ScrollIntoView()
+			}
 			if visit.restoreFocus && visit.focusLink == item.link {
 				visit.restoreFocus = false
 				title.Focus()
