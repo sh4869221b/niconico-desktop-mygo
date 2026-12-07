@@ -99,9 +99,11 @@ type VideoPlayer struct {
 
 	// eng, unless nil, plays the video with the system's framework; the
 	// fields after it are a decoder's.
-	eng  media.Engine
-	loop bool
-	held bool
+	eng        media.Engine
+	preparing  media.StartPreparer
+	startImage *scene.Image
+	loop       bool
+	held       bool
 	// seen says a Video showed it, which lets it play.
 	seen  bool
 	ready bool
@@ -146,10 +148,10 @@ type VideoPlayer struct {
 
 // videoStatus is what a player reports.
 type videoStatus struct {
-	playing, ready, buffering, ended bool
-	err                              error
-	w, h                             int
-	dur                              time.Duration
+	playing, ready, buffering, ended, preparing bool
+	err                                         error
+	w, h                                        int
+	dur                                         time.Duration
 }
 
 // videoResume is where a player's next run of decoding goes on.
@@ -433,7 +435,7 @@ func (p *VideoPlayer) holdEngine() {
 	if p.e != nil {
 		p.seen = true
 	}
-	p.hold(!p.seen || p.muted && (p.e == nil || p.e.reduceMotion || p.e.out()))
+	p.hold(p.preparing != nil || !p.seen || p.muted && (p.e == nil || p.e.reduceMotion || p.e.out()))
 }
 
 // schedule moves the video on in d.
@@ -479,6 +481,9 @@ func (p *VideoPlayer) tickEngine() {
 		p.ready = true
 		if changed {
 			p.bmp.showPicture(pic)
+			if p.preparing != nil {
+				p.startImage = p.bmp.img
+			}
 			p.sought = true
 		}
 		if p.state == media.Loading {
@@ -500,7 +505,7 @@ func (p *VideoPlayer) tickEngine() {
 		} else if seeking {
 			p.schedule(16 * time.Millisecond)
 		}
-	case seeking:
+	case seeking || p.preparing != nil && p.err == nil && p.startImage == nil:
 		p.schedule(16 * time.Millisecond)
 	}
 }
@@ -573,7 +578,7 @@ func (p *VideoPlayer) untilNext() time.Duration {
 // publish tells bindings what changed of the player.
 func (p *VideoPlayer) publish() {
 	w, h := p.bmp.Size()
-	s := videoStatus{playing: p.Playing(), ready: p.ready, ended: p.ended, err: p.err, w: w, h: h, dur: p.duration()}
+	s := videoStatus{playing: p.Playing(), preparing: p.preparing != nil, ready: p.ready, ended: p.ended, err: p.err, w: w, h: h, dur: p.duration()}
 	if p.eng != nil {
 		s.ended = !p.closed && p.state == media.Ended
 		s.buffering = p.state == media.Buffering
@@ -654,9 +659,46 @@ func (p *VideoPlayer) Pause() {
 	}
 	p.paused = true
 	p.moving = false
-	if p.eng != nil {
+	if p.eng != nil && p.preparing == nil {
 		p.eng.Pause()
 	}
+	p.changed()
+}
+
+// PrepareStart holds playback at the requested position until the first picture is presented.
+func (p *VideoPlayer) PrepareStart(at time.Duration) bool {
+	preparer, ok := p.eng.(media.StartPreparer)
+	if !ok || p.closed || p.seen || p.preparing != nil {
+		return false
+	}
+	p.preparing = preparer
+	preparer.PrepareStart(max(0, at))
+	p.publish()
+	return true
+}
+
+// Preparing reports whether the initial picture still awaits presentation.
+func (p *VideoPlayer) Preparing() bool { return p.status.Get().preparing }
+
+func (p *VideoPlayer) presentSoftwareStart(s *scene.Scene) {
+	if p.startImage == nil {
+		return
+	}
+	for _, op := range s.Ops {
+		if op.Image == p.startImage && op.Rect.W > 0 && op.Rect.H > 0 && op.Image.Pixels() != nil {
+			p.presentedStart()
+			return
+		}
+	}
+}
+
+func (p *VideoPlayer) presentedStart() {
+	if p.closed || p.preparing == nil {
+		return
+	}
+	p.preparing.PresentStart()
+	p.preparing, p.startImage = nil, nil
+	p.holdEngine()
 	p.changed()
 }
 
@@ -747,7 +789,7 @@ func (p *VideoPlayer) position() time.Duration {
 
 // ConfirmedPosition reports the position suitable for a resume point.
 func (p *VideoPlayer) ConfirmedPosition() (time.Duration, bool) {
-	if p.closed || !p.Ready() || p.Err() != nil {
+	if p.closed || p.Preparing() || !p.Ready() || p.Err() != nil {
 		return 0, false
 	}
 	if engine, ok := p.eng.(interface{ ConfirmedPosition() (time.Duration, bool) }); ok {
@@ -763,11 +805,15 @@ func (p *VideoPlayer) ConfirmedPosition() (time.Duration, bool) {
 // there unless paused: the frame of a decoder's video showing at d, which
 // it decodes from the start up to it.
 func (p *VideoPlayer) Seek(d time.Duration) {
-	if p.closed {
+	if p.closed || p.preparing != nil {
 		return
 	}
 	if p.eng != nil {
-		p.eng.Seek(max(d, 0))
+		if seeker, ok := p.eng.(media.PausedSeeker); ok && p.paused {
+			seeker.SeekPaused(max(d, 0))
+		} else {
+			p.eng.Seek(max(d, 0))
+		}
 		now := time.Now()
 		p.seekUntil, p.seekLast, p.sought = now.Add(time.Second), now.Add(10*time.Second), false
 		if p.state == media.Ended {
@@ -853,6 +899,7 @@ func (p *VideoPlayer) Close() {
 	if p.closed {
 		return
 	}
+	p.preparing, p.startImage = nil, nil
 	p.cancelTick()
 	p.setWake(nil)
 	if p.eng != nil {
