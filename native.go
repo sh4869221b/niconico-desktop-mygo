@@ -264,7 +264,12 @@ func (b *browser) applySearchTagUpdate(epoch uint64, page catalogPage) bool {
 	b.result = page
 	visit := b.nativeVisit()
 	visit.page = page
-	visit.revealUpdatedTitle = true
+	if visit.focusedTitle.Valid() && visit.focusedTitle.Focused() &&
+		visit.focusedTitle.Bounds().H > 0 {
+		visit.focusLink = visit.focusedLink
+		visit.restoreFocus = true
+		visit.revealUpdatedTitle = true
+	}
 	b.catalogChanged()
 	return true
 }
@@ -436,7 +441,16 @@ func (b *browser) drawCatalogPage() {
 				introRows = 1
 			}
 			visit := b.nativeVisit()
+			oldKeys := visit.rowKeys
 			keys := visit.keysFor(p.items, introRows)
+			if visit.listScroll != nil {
+				visit.listScroll.RemapRow(func(index int) int {
+					if index < 0 || index >= len(oldKeys) {
+						return -1
+					}
+					return slices.Index(keys, oldKeys[index])
+				})
+			}
 			rows := make([]catalogListRow, len(keys))
 			for i, key := range keys {
 				rows[i] = catalogListRow{key: key, index: i}
@@ -725,7 +739,7 @@ func (b *browser) drawSearchSort(r screenRoute) {
 func (b *browser) drawCatalogIntro(p catalogPage) {
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if r := b.navigation[b.index]; r.kind == screenVideo {
-		drawPreviousView(b.lastViewedAt(r.link))
+		b.drawCatalogPreviousView(r.link)
 		ui.Text("タグ").Style(s.FontWeight(s.Bold))
 		notice := "タグ情報を取得できませんでした。"
 		if p.tagsKnown {
@@ -767,17 +781,17 @@ func (b *browser) drawCatalogItem(kind screenKind, item card, visit *catalogVisi
 			title := ui.Button("").Label(item.title).Tooltip(item.title).Style(s.Width(s.Fill), s.MinWidth(0), s.Justify(s.Start)).Children(func() {
 				ui.Text(item.title).Style(s.MaxLines(2))
 			})
-			// Preserve a visible focus target across row remeasurement, but
-			// respect manual scrolling if the user already left it offscreen.
-			// TODO(mygo 1.0): .InView takes ui.InViewOptions{Amount, Margin} and returns a ui.Reader[bool] in 1.0: read it with Get in a binding
-			if revealUpdatedTitle && title.Focused() && title.InView(ui.InViewOptions{}).Get() {
-				// TODO(mygo 1.0): .ScrollIntoView takes ui.ScrollIntoViewOptions{Align: …} in 1.0 (zero: as little as shows it) and returns nothing
-				title.ScrollIntoView(ui.ScrollIntoViewOptions{})
-			}
+			title.OnFocus(func(focused bool) {
+				if focused {
+					visit.focusedTitle, visit.focusedLink = title, item.link
+				}
+			})
 			if visit.restoreFocus && visit.focusLink == item.link {
 				visit.restoreFocus = false
-				// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
-				title.Focus()
+				title.AutoFocus()
+				if revealUpdatedTitle {
+					title.ScrollIntoView(ui.ScrollIntoViewOptions{})
+				}
 			}
 			// TODO(mygo 1.0): this handler changes visit.focusLink, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 			title.OnClick(func() {
@@ -793,7 +807,7 @@ func (b *browser) drawCatalogItem(kind screenKind, item card, visit *catalogVisi
 					b.thumbnails.retry(item.thumbnail)
 				})
 			}
-			drawPreviousView(b.lastViewedAt(item.link))
+			b.drawCatalogPreviousView(item.link)
 			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if kind == screenSearch {
 				p := videoPublisher{item.ownerName, item.owner}

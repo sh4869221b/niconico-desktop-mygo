@@ -90,6 +90,15 @@ func (s *ScrollState) ScrollTo(x, y float32, a ...Animation) {
 	}
 }
 
+// RemapRow restores the saved top row by its new index after the data changes.
+// The fractional offset into that row is preserved.
+func (s *ScrollState) RemapRow(index func(int) int) {
+	if s.row.ok {
+		s.row.i = index(s.row.i)
+		s.row.ok = s.row.i >= 0
+	}
+}
+
 // TrackScroll keeps where the element, a scroll container (ScrollView, a
 // List, a GridView), shows its content in s: s reads where the user
 // scrolled it, and its ScrollTo scrolls it. Bound to a state already

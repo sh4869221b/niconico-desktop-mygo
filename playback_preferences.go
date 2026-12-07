@@ -103,17 +103,18 @@ func (b *browser) drawPlaybackSettings() {
 		ui.Text("独自：日本語弾幕と端末内のローカルNGを利用できます。コメント投稿や一部の配信には対応していません。")
 		ui.Text("どちらも別ウィンドウで開きます。ここで選ぶ既定は次に開く動画から適用します。再生中の「公式 WebView で開く」はその動画だけの切替で、既定は変わりません。")
 		// TODO(mygo 1.0): this handler changes b.settingsNG.manageNG, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-		ui.Button("ローカルNG管理").Checked(b.settingsNG.manageNG).OnClick(func() {
-			b.settingsNG.manageNG = !b.settingsNG.manageNG
-		})
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if b.settingsNG.manageNG {
-			ui.Text("この端末のNG設定（公式プレーヤーには適用されません）")
-			if b.settingsNG.ngNotice != "" {
-				ui.Text(b.settingsNG.ngNotice).Role(ui.RoleStatus)
-			}
-			ui.Column().Style(s.Height(180), s.Width(s.Fill)).Children(func() { b.drawCommentNG(&b.settingsNG) })
+		if b.settingsNG.commentManage == nil {
+			b.settingsNG.commentManage = ui.NewSignal(b.settingsNG.manageNG)
 		}
+		manage := b.settingsNG.commentManage
+		ui.Button("ローカルNG管理").Checked(manage).OnClick(func() {
+			b.settingsNG.manageNG = !manage.Peek()
+			manage.Set(b.settingsNG.manageNG)
+		})
+		ui.Show(manage, func() {
+			ui.Text("この端末のNG設定（公式プレーヤーには適用されません）")
+			ui.Column().Style(s.Height(180), s.Width(s.Fill)).Children(func() { b.drawCommentNG(&b.settingsNG) })
+		})
 		b.drawNativeDisplaySettings()
 		b.drawHistorySettings()
 		b.drawStorageSettings()

@@ -59,6 +59,7 @@ type nativePlayer struct {
 	playbackRate          float64 // Last accepted speed, also kept after a playback error.
 	restorePlaybackRate   float64 // Applied once the replacement stream is ready.
 	playbackRateNotice    string
+	rateNotice            *ui.Signal[string]
 	videoID               string
 	handoffKnown          bool
 	retryAt               time.Duration
@@ -404,9 +405,12 @@ func (b *browser) drawNativePlayer(p *playerWindow, n *nativePlayer, c *ui.Conte
 			}
 		})
 		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if n.playbackRateNotice != "" {
-			ui.Text(n.playbackRateNotice).Role(ui.RoleStatus)
+		if n.rateNotice == nil {
+			n.rateNotice = ui.NewSignal(n.playbackRateNotice)
 		}
+		ui.Show(func() bool { return n.rateNotice.Get() != "" }, func() {
+			ui.Text(n.rateNotice).Role(ui.RoleStatus)
+		})
 		s := n.stream
 		if s != nil {
 			switch decodeErr := s.Err(); {
@@ -452,26 +456,49 @@ func (b *browser) drawNativePlayer(p *playerWindow, n *nativePlayer, c *ui.Conte
 				n.installComments(b.commentNG.blocked)
 			}
 		})
-		duration := s.Duration()
-		if s.Ready() && !s.Preparing() {
+		type playbackReady struct {
+			ready    bool
+			duration time.Duration
+		}
+		ui.Watch(func() playbackReady {
+			return playbackReady{s.Ready() && !s.Preparing(), s.Duration()}
+		}, func(state, _ playbackReady) {
+			if !state.ready || p.native != n || n.stream != s {
+				return
+			}
 			n.installComments(b.commentNG.blocked)
-			if n.startAt > 0 && duration > 0 {
-				n.seek(min(n.startAt, duration), "startup")
+			if n.startAt > 0 && state.duration > 0 {
+				n.seek(min(n.startAt, state.duration), "startup")
 				n.startAt = 0
+			}
+			if n.restorePlaybackRate != 0 && s.Err() == nil {
+				n.applyRestoredPlaybackRate()
 			}
 			if !n.recorded {
 				n.recorded = b.recordVideo(p, p.target, p.title)
 			}
-		}
-		current, confirmed := s.ConfirmedPosition()
-		if confirmed {
-			n.retryAt, n.handoffKnown = current, true
-		} else {
-			current = s.Position()
-		}
-		// Reuse the position already sampled for video and controls. The
-		// share button samples again only when it is activated.
-		n.sharePositionInvalid = !validPlayerShareTime(current.Seconds())
+		})
+		ui.Watch(func() struct {
+			at    time.Duration
+			ended bool
+		} {
+			return struct {
+				at    time.Duration
+				ended bool
+			}{s.Position(), s.Ended()}
+		}, func(_, _ struct {
+			at    time.Duration
+			ended bool
+		}) {
+			if p.native != n || n.stream != s {
+				return
+			}
+			if at, confirmed := s.ConfirmedPosition(); confirmed {
+				n.retryAt, n.handoffKnown = at, true
+			}
+			n.sharePositionInvalid = !validPlayerShareTime(s.Position().Seconds())
+			b.recordPlaybackProgress(p, c.Now(), false)
+		})
 		compact := w < 780
 		var body ui.Element
 		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
@@ -503,7 +530,7 @@ func (b *browser) drawNativePlayer(p *playerWindow, n *nativePlayer, c *ui.Conte
 				// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
 				panel.Style(style.Width(max(246, min(340, w*0.30))), style.Height(style.Fill))
 			}
-			panel.Children(func() { b.drawNativeComments(n, current) })
+			panel.Children(func() { b.drawNativeComments(n, s.Position()) })
 		})
 		// TODO(mygo 1.0): .MaxHeight(h * 0.15) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.MaxHeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.ScrollView().Key("player-controls").Style(style.Width(style.Fill), style.MaxHeight(h*0.15), style.NoShrink(true)).Children(func() {
@@ -514,12 +541,14 @@ func (b *browser) drawNativePlayer(p *playerWindow, n *nativePlayer, c *ui.Conte
 					}
 					return "再生"
 				}).Tooltip("Space: 再生・一時停止"), n.togglePlayback)
-				drawNativeSeekSlider(p, n, s, duration)
-				displayAt := current
-				if preview, ok := n.scrub.Preview(); ok {
-					displayAt = time.Duration(preview * float64(time.Second))
-				}
-				ui.Text(formatPlaybackTime(displayAt) + " / " + formatPlaybackDuration(duration))
+				ui.DynamicOn(s.Duration, func(duration time.Duration) { drawNativeSeekSlider(p, n, s, duration) })
+				ui.Text(func() string {
+					at := s.Position()
+					if preview, ok := n.scrub.Preview(); ok {
+						at = time.Duration(preview * float64(time.Second))
+					}
+					return formatPlaybackTime(at) + " / " + formatPlaybackDuration(s.Duration())
+				})
 				volume := ui.NewSignal(s.Volume() * 100)
 				ui.StepSlider(volume, 0, 100, 1).Style(style.Width(94)).Label("音量").OnChange(func() {
 					b.nativeVolume = volume.Peek()
@@ -694,6 +723,7 @@ func drawNativeVideo(n *nativePlayer) {
 			}
 			vw, vh := s.Size()
 			ms := s.Position().Milliseconds()
+			n.commentViewport = ui.Rect{W: r.W, H: r.H}
 			bounds := danmakuBounds(r, videoBounds(r, vw, vh))
 			n.danmaku.paint(painter, bounds, n.comments, ms)
 			if s.Playing() && !s.Buffering() {
@@ -748,9 +778,8 @@ func (b *browser) drawNativeVideoInfo(n *nativePlayer, height float32, previousV
 				}
 				s := n.stream
 				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-				if status := nativeWaitStatus(s.Ready(), s.Preparing(), s.Buffering()); status != "" {
-					ui.Text(status).Role(ui.RoleStatus)
-				}
+				status := ui.NewMemo(func() string { return nativeWaitStatus(s.Ready(), s.Preparing(), s.Buffering()) })
+				ui.Show(func() bool { return status.Get() != "" }, func() { ui.Text(status).Role(ui.RoleStatus) })
 			})
 			if n.tagNotice != "" {
 				b.drawVideoTags(n.tags, n.tagNotice)

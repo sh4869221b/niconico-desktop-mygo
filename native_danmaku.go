@@ -189,6 +189,12 @@ type drawnComment struct {
 	style    commentStyle
 }
 
+type danmakuPaintKey struct {
+	body   string
+	size   float32
+	center bool
+}
+
 type commentMeasureKey struct {
 	body  string
 	size  float32
@@ -204,11 +210,12 @@ type danmakuOverlay struct {
 	width, height float32
 	// The last video time and next comment allow incremental playback. On a seek,
 	// prime the lanes from earlier comments instead of depending on wall-clock time.
-	last     int64
-	next     int
-	lanes    commentLanes
-	active   []drawnComment
-	measures map[commentMeasureKey]commentMeasure
+	last         int64
+	next         int
+	lanes        commentLanes
+	active       []drawnComment
+	measures     map[commentMeasureKey]commentMeasure
+	paintLayouts map[danmakuPaintKey]*ui.ShapedText
 	// A DPI transition can precede the resize notification. Preserve the
 	// current lanes until geometry changes, then discard the old dimensions.
 	metricsScaleChanged bool
@@ -246,6 +253,7 @@ func (d *danmakuOverlay) paint(p *ui.Painter, r ui.Rect, comments []danmakuCue, 
 	}
 	if resized || d.metricsScaleChanged || d.cuesChanged || ms < d.last || ms-d.last >= scrollLifetime {
 		d.prewarm.reset()
+		clear(d.paintLayouts)
 		d.metricsScaleChanged = false
 		d.cuesChanged = false
 		d.width, d.height = r.W, r.H
@@ -263,7 +271,13 @@ func (d *danmakuOverlay) paint(p *ui.Painter, r ui.Rect, comments []danmakuCue, 
 		})
 	}
 	d.last = ms
-	d.active = slices.DeleteFunc(d.active, func(c drawnComment) bool { return c.end <= ms })
+	d.active = slices.DeleteFunc(d.active, func(c drawnComment) bool {
+		if c.end > ms {
+			return false
+		}
+		delete(d.paintLayouts, danmakuPaintKey{c.body, c.fontSize, c.style.position != scrollComment && strings.Contains(c.body, "\n")})
+		return true
+	})
 	for d.next < len(comments) && comments[d.next].start <= ms {
 		c := comments[d.next]
 		d.next++
@@ -285,7 +299,6 @@ func (d *danmakuOverlay) paint(p *ui.Painter, r ui.Rect, comments []danmakuCue, 
 	stroke := 2 * max(1, r.H/280)
 	p.Clip(r, 0, func() {
 		for _, item := range d.active {
-			layout := ui.ShapeRichTextWith([]ui.Span{{Text: item.body}}, commentFont(item.fontSize), ui.TextShape{Language: "ja"})
 			x := (r.W - item.width) / 2
 			if item.style.position == scrollComment {
 				x = item.x(ms, r.W)
@@ -293,16 +306,28 @@ func (d *danmakuOverlay) paint(p *ui.Painter, r ui.Rect, comments []danmakuCue, 
 			if x >= r.W || x+item.width <= 0 {
 				continue
 			}
+			key := danmakuPaintKey{item.body, item.fontSize, item.style.position != scrollComment && strings.Contains(item.body, "\n")}
+			layout := d.paintLayouts[key]
+			if layout == nil {
+				spans := []ui.Span{{Text: item.body}}
+				shape := ui.TextShape{Language: "ja"}
+				layout = ui.ShapeRichTextWith(spans, commentFont(item.fontSize), shape)
+				if key.center {
+					shape.Width, shape.Align = layout.Width+0.5, mygostyle.Center
+					layout = ui.ShapeRichTextWith(spans, commentFont(item.fontSize), shape)
+				}
+				if d.paintLayouts == nil {
+					d.paintLayouts = make(map[danmakuPaintKey]*ui.ShapedText)
+				}
+				d.paintLayouts[key] = layout
+			}
 			rgb := item.style.rgb
 			color := mygostyle.RGB(uint8(rgb>>16), uint8(rgb>>8), uint8(rgb))
 			border := mygostyle.RGB(0, 0, 0)
 			if rgb == 0 {
 				border = mygostyle.RGB(255, 255, 255)
 			}
-			if item.style.position != scrollComment && strings.Contains(item.body, "\n") {
-				layout = ui.ShapeRichTextWith([]ui.Span{{Text: item.body}}, commentFont(item.fontSize), ui.TextShape{Language: "ja", Width: layout.Width + 0.5, Align: mygostyle.Center})
-			}
-			p.TextSpans(layout, []ui.Span{{Text: item.body, Style: ui.TextStroke(stroke, border)}}, r.X+x, r.Y+item.y, color)
+			p.OutlinedText(layout, r.X+x, r.Y+item.y, color, border, stroke)
 		}
 	})
 }

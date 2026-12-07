@@ -26,6 +26,7 @@ func TestPreviousViewInCatalog(t *testing.T) {
 				t.Fatal(view.Texts())
 			}
 			b.data.History = []entry{unknown}
+			b.invalidateLibraryLists()
 			view.Frame()
 			if view.HasText("前回視聴日時") {
 				t.Fatal("missing or deleted history was displayed:", view.Texts())

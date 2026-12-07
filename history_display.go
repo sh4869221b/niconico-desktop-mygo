@@ -24,6 +24,13 @@ func drawPreviousView(at time.Time) {
 	}
 }
 
+func (b *browser) drawCatalogPreviousView(key string) {
+	if b.libraryListRevision == nil {
+		b.libraryListRevision = ui.NewSignal(uint64(0))
+	}
+	ui.DynamicOn(func() time.Time { b.libraryListRevision.Get(); return b.lastViewedAt(key) }, drawPreviousView)
+}
+
 // Snapshot before recording this visit. A zero value is also a snapshot, so
 // resolving a title later cannot make a first visit look like a repeat visit.
 func (b *browser) rememberPlayerPreviousView(p *playerWindow, key string) {
@@ -41,7 +48,8 @@ func (b *browser) forgetRemovedPlayerPreviousView() {
 	if p != nil && !p.previousViewAt.IsZero() && b.lastViewedAt(p.previousViewKey).IsZero() {
 		p.previousViewAt = time.Time{}
 		if p.win != nil {
-			p.win.Invalidate()
+			p.invalidateWebPlayer()
+			p.refreshNativeView()
 		}
 	}
 }

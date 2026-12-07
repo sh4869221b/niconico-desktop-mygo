@@ -27,6 +27,11 @@ func (n *nativePlayer) currentPlaybackRate() float64 {
 }
 
 func (n *nativePlayer) setPlaybackRate(rate float64) {
+	defer func() {
+		if n.rateNotice != nil {
+			n.rateNotice.Set(n.playbackRateNotice)
+		}
+	}()
 	if err := n.stream.TrySetRate(rate); err != nil {
 		n.playbackRateNotice = fmt.Sprintf("再生速度を %g× に変更できませんでした。%g× を維持します。", rate, n.stream.Rate())
 		n.playbackRate = n.stream.Rate()

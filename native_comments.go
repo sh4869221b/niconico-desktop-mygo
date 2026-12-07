@@ -74,11 +74,9 @@ func (n *nativePlayer) applyCommentNG(blocked map[commentAuthor]bool) {
 
 func (b *browser) submitCommentNGEdit(n *nativePlayer, edit commentNGEdit) {
 	n.pendingNG = edit
-	if b.commentNGSaves != nil {
-		// Preserve the order of actions across windows without waiting for
-		// the originating window to draw again.
-		b.applyPendingCommentNG(n)
-	}
+	// Apply the edit from the event. The saver queues writes in the
+	// running app; the synchronous path also publishes the saved result.
+	b.applyPendingCommentNG(n)
 }
 
 func (b *browser) applyPendingCommentNG(n *nativePlayer) {
@@ -153,6 +151,9 @@ func (b *browser) finishCommentNGSave(n *nativePlayer, edit commentNGEdit, lates
 }
 
 func (b *browser) invalidateCommentNGViews() {
+	if b.ngRevision != nil {
+		b.ngRevision.Set(b.ngRevision.Peek() + 1)
+	}
 	if b.win != nil {
 		b.win.Invalidate()
 	}
@@ -363,12 +364,15 @@ func (b *browser) drawCommentNG(n *nativePlayer) {
 		ui.Text("NG設定の保存先を利用できません。").Style(s.TextColor(s.Palette.TextMuted))
 		return
 	}
-	entries := b.commentNG.entries
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if len(entries) == 0 {
-		ui.Text("NGユーザーは登録されていません。").Style(s.TextColor(s.Palette.TextMuted))
-		return
+	if b.ngRevision == nil {
+		b.ngRevision = ui.NewSignal(uint64(0))
 	}
+	entries := func() []commentAuthor { b.ngRevision.Get(); return b.commentNG.entries }
+
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+	ui.Show(func() bool { return len(entries()) == 0 }, func() {
+		ui.Text("NGユーザーは登録されていません。").Style(s.TextColor(s.Palette.TextMuted))
+	})
 	ui.List(entries, func(author commentAuthor) commentAuthor { return author }, func(author commentAuthor, _ ui.ListRow) {
 		label := "ユーザーID " + author.ID
 		if author.Video != "" {

@@ -98,6 +98,7 @@ func sliderWithScrub(c *Context, value *Signal[float64], lo, hi, step, keyStep, 
 				x = w - x
 			}
 			scrub.value = valueAt(x, w, lo, hi)
+			scrub.publish()
 			el.Repaint()
 			if ev.Kind == PointerRelease {
 				scrub.held, scrub.pending = false, true

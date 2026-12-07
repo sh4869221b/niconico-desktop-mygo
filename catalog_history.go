@@ -20,6 +20,8 @@ type catalogVisit struct {
 	focusLink                 string
 	restoreFocus, revealFocus bool
 	revealUpdatedTitle        bool
+	focusedTitle              ui.Element
+	focusedLink               string
 	keyedItems                []card
 	rowKeys                   []catalogRowKey
 }

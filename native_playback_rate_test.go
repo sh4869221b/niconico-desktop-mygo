@@ -53,6 +53,7 @@ func TestNativePlayerPlaybackRateControl(t *testing.T) {
 	defer replacement.Close()
 	p.native = &nativePlayer{stream: replacement, recorded: true}
 	state.apply(p.native)
+	p.updateNativeView()
 	if p.native.pauseRequested {
 		replacement.Pause()
 	}

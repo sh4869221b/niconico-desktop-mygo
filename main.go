@@ -25,6 +25,7 @@ var version = "dev"
 
 // TODO(mygo 1.0): ui.Element is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
 type browser struct {
+	ngRevision          *ui.Signal[uint64]
 	footerRevision      *ui.Signal[uint64]
 	closeHelpVisible    *ui.Signal[bool]
 	sidebarLayout       *ui.Signal[sidebarLayoutState]

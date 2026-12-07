@@ -6,20 +6,42 @@ type SliderScrub struct {
 	value   float64
 	held    bool
 	pending bool
+	preview *Signal[scrubPreview]
 }
 
 // Cancel discards a preview or an unapplied release, for instance when the
 // application changes the position by another route.
-func (s *SliderScrub) Cancel() { *s = SliderScrub{} }
+type scrubPreview struct {
+	value float64
+	valid bool
+}
+
+func (s *SliderScrub) Cancel() {
+	s.value, s.held, s.pending = 0, false, false
+	s.publish()
+}
+
+func (s *SliderScrub) publish() {
+	if s.preview != nil {
+		s.preview.Set(scrubPreview{s.value, s.held || s.pending})
+	}
+}
 
 // Preview returns the position shown during a press or awaiting commit.
-func (s *SliderScrub) Preview() (float64, bool) { return s.value, s.held || s.pending }
+func (s *SliderScrub) Preview() (float64, bool) {
+	if s.preview == nil {
+		s.preview = NewSignal(scrubPreview{s.value, s.held || s.pending})
+	}
+	value := s.preview.Get()
+	return value.value, value.valid
+}
 
 // Commit returns the released position once. Call it after processing other
 // controls that can supersede the gesture.
 func (s *SliderScrub) Commit() (float64, bool) {
 	v, pending := s.value, s.pending
 	s.pending = false
+	s.publish()
 	return v, pending
 }
 

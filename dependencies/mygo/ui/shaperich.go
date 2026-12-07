@@ -33,6 +33,9 @@ type TextCaretPosition = text.CaretPosition
 type RuneRange = text.Range
 
 // TextShape is how ShapeRichTextWith lays text out.
+// ShapedText is the immutable geometry shared by measurement and painting.
+type ShapedText = text.Layout
+
 type TextShape struct {
 	// Language is the BCP 47 language used for font fallback and shaping.
 	Language string

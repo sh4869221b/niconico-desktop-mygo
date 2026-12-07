@@ -434,3 +434,9 @@ func (p *Painter) dots(x0, x1, bottom, thick float32, c style.Color) {
 		p.add(scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: x, Y: bottom - size, W: size, H: size}, Color: sceneColor(c), Wide: wide})
 	}
 }
+
+// OutlinedText draws a cached glyph stroke and the fill of already shaped text.
+func (p *Painter) OutlinedText(l *ShapedText, x, y float32, fill, outline style.Color, width float32) {
+	linkTextStrokes()
+	p.styledText(l, x, y, &textStyle{color: fill, stroke: textStroke{width: width, color: outline}})
+}
