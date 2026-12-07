@@ -56,29 +56,23 @@ func (b *browser) requestLoginWindow() {
 		current.win.Focus()
 		return
 	}
-	if b.loginState == loginAuthenticated && !b.loginCheckUncertain && !b.loginRequired {
-		b.reportStatus("すでにニコニコにログインしています。")
-		return
-	}
 	if b.loginWindowPending {
 		return
 	}
-	if b.loginBusy || b.loginState == loginUnknown || b.loginCheckUncertain {
-		b.loginWindowPending = true
-		b.checkLoginAfter(func(state loginState, current bool) {
-			b.loginWindowPending = false
-			if !current {
-				return
-			}
-			if state == loginAuthenticated {
-				b.reportStatus("すでにニコニコにログインしています。")
-			} else {
-				b.openLoginWindow()
-			}
-		})
-		return
-	}
-	b.openLoginWindow()
+	// The explicit click is the point to recheck the shared session.
+	// A status left over from startup may already have expired.
+	b.loginWindowPending = true
+	b.checkLoginAfter(func(state loginState, current bool) {
+		b.loginWindowPending = false
+		if !current {
+			return
+		}
+		if state == loginAuthenticated {
+			b.reportStatus("すでにニコニコにログインしています。")
+			return
+		}
+		b.openLoginWindow()
+	})
 }
 
 func (b *browser) openLoginWindow() {
