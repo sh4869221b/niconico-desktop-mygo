@@ -83,7 +83,7 @@ func TestPlayerToggleShortcutsIgnoreRepeat(t *testing.T) {
 		{ui.KeySpace, func() bool { return !s.Playing() }},
 		{ui.KeyM, s.Muted},
 	} {
-		v.KeyDown(control.key)
+		v.KeyPress(0, control.key)
 		if !control.active() {
 			t.Fatalf("key %v did not toggle", control.key)
 		}
@@ -97,7 +97,7 @@ func TestPlayerToggleShortcutsIgnoreRepeat(t *testing.T) {
 				t.Fatalf("keyboard mute preferences: %+v (%v)", prefs, err)
 			}
 		}
-		v.KeyUp(control.key)
+		v.KeyRelease(0, control.key)
 		v.Key(0, control.key)
 		if control.active() {
 			t.Fatalf("second press of key %v did not toggle", control.key)
@@ -106,7 +106,7 @@ func TestPlayerToggleShortcutsIgnoreRepeat(t *testing.T) {
 	if err := v.Click("一時停止"); err != nil {
 		t.Fatal(err)
 	}
-	v.KeyDown(ui.KeySpace)
+	v.KeyPress(0, ui.KeySpace)
 	if !s.Playing() {
 		t.Fatal("Space did not activate the focused play button")
 	}
@@ -114,5 +114,5 @@ func TestPlayerToggleShortcutsIgnoreRepeat(t *testing.T) {
 	if !s.Playing() {
 		t.Fatal("repeat of Space toggled the focused play button again")
 	}
-	v.KeyUp(ui.KeySpace)
+	v.KeyRelease(0, ui.KeySpace)
 }

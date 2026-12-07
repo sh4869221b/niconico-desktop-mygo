@@ -49,16 +49,16 @@ func TestNativeAudioControlsCoalesceAndKeepLatestDuringClose(t *testing.T) {
 			t.Fatalf("10 keys started unexpected writes: %+v", started)
 		}
 
-		slider, ok := view.Access("音量")
+		slider, ok := view.AccessNamed("音量")
 		if !ok || slider.Offscreen {
 			t.Fatal("volume slider missing")
 		}
 		x, y := slider.Bounds.X, slider.Bounds.Y+slider.Bounds.H/2
-		view.Press(x+slider.Bounds.W*.7, y)
+		view.Press(ui.Point{X: x + slider.Bounds.W*.7, Y: y}, 0)
 		for i := 6; i > 1; i-- {
-			view.Move(x+slider.Bounds.W*float32(i)/10, y)
+			view.MoveTo(ui.Point{X: x + slider.Bounds.W*float32(i)/10, Y: y})
 		}
-		view.Release(x+slider.Bounds.W*.2, y)
+		view.Release(ui.Point{X: x + slider.Bounds.W*.2, Y: y})
 		if err := view.Click("ミュート"); err != nil {
 			t.Fatal(err)
 		}

@@ -23,7 +23,7 @@ func TestNativeDisplayPreferencesAndOSMotion(t *testing.T) {
 	defer s.Close()
 	n := &nativePlayer{stream: s, recorded: true, displayPending: true}
 	v := ui.NewTester(func() { b.drawPlayer(&playerWindow{native: n}) }, 960, 560)
-	if a, ok := v.Access("弾幕を表示"); !ok || !a.Checked {
+	if a, ok := v.AccessNamed("弾幕を表示"); !ok || !a.Checked {
 		t.Fatal("danmaku toggle lacks on state")
 	}
 	for _, label := range []string{"弾幕を表示", "コメント一覧", "概要欄を表示"} {

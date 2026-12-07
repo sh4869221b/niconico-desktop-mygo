@@ -818,6 +818,9 @@ func (b *browser) officialPage() *mygo.Page {
 }
 
 func (b *browser) toolbar() {
+	if b.surface == nil {
+		b.updateBrowseSurface()
+	}
 	ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.Padding(8, 10), s.Background(s.Palette.Surface)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 			back := func() {

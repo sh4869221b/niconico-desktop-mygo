@@ -32,7 +32,7 @@ func TestKeyboardCanNGSelectedCommentAndFocusNext(t *testing.T) {
 		t.Fatal("list not keyboard reachable")
 	}
 	v.Key(0, ui.KeyHome)
-	first, found := v.Access("first")
+	first, found := v.AccessNamed("first")
 	if !found || first.Offscreen {
 		t.Fatal("first comment is outside the viewport")
 	}
@@ -69,7 +69,7 @@ func TestNGFocusFindsNextRowWhenEarlierRowsShareAuthor(t *testing.T) {
 	a := commentAuthor{ID: "123"}
 	n := &nativePlayer{allComments: []timedComment{{author: a}, {author: a}, {author: commentAuthor{ID: "456"}}, {author: commentAuthor{ID: "789"}}}, selectedComment: 1}
 	n.applyCommentNG(nil)
-	n.commentList.Selected = &n.selectedComment
+	n.commentSelection = ui.NewSignal(n.commentRows[n.selectedComment])
 	n.pendingNG = commentNGEdit{a, true}
 	b := &browser{commentNG: commentNG{path: filepath.Join(t.TempDir(), "ng.json")}}
 	b.applyPendingCommentNG(n)
@@ -120,7 +120,7 @@ func TestNGKeepsNextCommentVisibleAfterRemovingViewport(t *testing.T) {
 	if !v.Focused("コメント一覧の行") || n.selectedComment != 1 {
 		t.Fatalf("did not keep keyboard focus on the next survivor: selected=%d", n.selectedComment)
 	}
-	if item, found := v.Access("next surviving comment"); !found || item.Offscreen {
+	if item, found := v.AccessNamed("next surviving comment"); !found || item.Offscreen {
 		t.Fatal("next surviving comment is offscreen")
 	}
 	v.Key(0, ui.KeyContextMenu)

@@ -38,7 +38,7 @@ func TestSearchWaitsForIMECommitAndNextEnter(t *testing.T) {
 				view.Type("初音ミク")
 			}
 			view.Frame()
-			input, ok := view.Access(imeSearchInputLabel)
+			input, ok := view.AccessNamed(imeSearchInputLabel)
 			if !ok || input.Value != "初音ミク" || len(b.navigation) != 1 || b.epoch != 0 {
 				t.Fatalf("commit navigated or lost text: %q, %d routes", input.Value, len(b.navigation))
 			}
@@ -48,7 +48,7 @@ func TestSearchWaitsForIMECommitAndNextEnter(t *testing.T) {
 				t.Fatalf("second Enter did not navigate once to the keyword search: %+v", b.navigation)
 			}
 			view.Frame()
-			view.KeyUp(ui.KeyEnter)
+			view.KeyRelease(0, ui.KeyEnter)
 			if b.epoch != 1 {
 				t.Fatal("redraw/key release submitted twice")
 			}
@@ -72,7 +72,7 @@ func TestCancelledIMECompositionDoesNotSearch(t *testing.T) {
 	view.Key(0, ui.KeyEscape)
 	view.Compose("", 0)
 	view.Frame()
-	input, ok := view.Access(imeSearchInputLabel)
+	input, ok := view.AccessNamed(imeSearchInputLabel)
 	if !ok || input.Value != "" || len(b.navigation) != 0 || b.epoch != 0 {
 		t.Fatal("cancelled composition changed text or navigated")
 	}

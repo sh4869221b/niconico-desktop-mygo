@@ -134,12 +134,12 @@ func TestMeasurement60ControlsAreAboveTheFixtureList(t *testing.T) {
 			if !v.Focused("入力応答プローブ") {
 				t.Fatal("Tab did not reach the control above the list")
 			}
-			first, ok := v.Access(pins[0].Title)
+			first, ok := v.AccessNamed(pins[0].Title)
 			if !ok || first.Offscreen {
 				t.Fatal("fixture is outside its viewport")
 			}
-			v.Scroll(first.Bounds.X+10, first.Bounds.Y+5, 0, 500)
-			after, _ := v.Access(pins[0].Title)
+			v.Scroll(ui.Point{X: first.Bounds.X + 10, Y: first.Bounds.Y + 5}, 0, 500)
+			after, _ := v.AccessNamed(pins[0].Title)
 			if !after.Offscreen {
 				t.Fatal("fixture viewport did not scroll")
 			}
@@ -159,7 +159,7 @@ func TestMeasurement60ShowsAnErrorAndAllowsRetry(t *testing.T) {
 	v := ui.NewTester(func() {
 		drawMeasurement60(nil, 0, &probe, func() {}, func() {}, func(ui.InputEvent) {}, func() { drawStorageStatus60(s) })
 	}, 1000, 750)
-	status, ok := v.Access(s.message)
+	status, ok := v.AccessNamed(s.message)
 	if !ok || status.Role != ui.RoleStatus || status.Offscreen || s.pending != 1 || !v.HasText("保存できませんでした") {
 		t.Fatalf("save failure is not visible and accessible: %+v", status)
 	}
@@ -218,12 +218,12 @@ func TestMeasurement60AcceptsInputWhileAQueuedWriteIsBusy(t *testing.T) {
 	if !v.Focused("入力応答プローブ") || tabs != 2 {
 		t.Fatal("Tab failed while the write held the transaction")
 	}
-	first, ok := v.Access(pins[0].Title)
+	first, ok := v.AccessNamed(pins[0].Title)
 	if !ok || first.Offscreen {
 		t.Fatal("the first fixture row is outside the viewport")
 	}
-	v.Scroll(first.Bounds.X+10, first.Bounds.Y+5, 0, 500)
-	after, _ := v.Access(pins[0].Title)
+	v.Scroll(ui.Point{X: first.Bounds.X + 10, Y: first.Bounds.Y + 5}, 0, 500)
+	after, _ := v.AccessNamed(pins[0].Title)
 	if !after.Offscreen || scrolls != 1 || s.pending != 1 {
 		t.Fatal("the list did not scroll while the write remained queued")
 	}

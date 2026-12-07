@@ -10,6 +10,7 @@ import (
 type libraryList struct {
 	key    libraryResultKey
 	scroll *ui.ScrollState
+	list   *ui.ListElement[entry, string]
 }
 
 func (b *browser) invalidateLibraryLists() {
@@ -51,9 +52,10 @@ func (b *browser) drawLibraryList(kind string) {
 			return "動画や検索結果を開き、上の「☆ 登録」でここに保存できます。"
 		}).Style(s.TextColor(s.Palette.TextMuted))
 	})
-	ui.List(visible, func(item entry) string { return item.URL }, func(item entry, _ ui.ListRow) {
+	view.list = ui.List(visible, func(item entry) string { return item.URL }, func(item entry, _ ui.ListRow) {
 		b.drawLibraryEntry(item, history, expanded)
-	}).TrackScroll(view.scroll).Style(s.Grow(1), s.MinHeight(0), s.Gap(4))
+	}).Style(s.Grow(1), s.MinHeight(0), s.Gap(4))
+	view.list.TrackScroll(view.scroll)
 }
 
 func (b *browser) drawLibraryEntry(item entry, history, expanded bool) {

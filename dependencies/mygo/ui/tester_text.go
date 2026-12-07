@@ -204,3 +204,9 @@ func (t *Tester) CodeUp(mods Modifiers, code KeyCode) bool {
 	t.e.event(platform.SurfaceEvent{Kind: platform.ModifiersChanged, Mods: platform.Modifiers(mods)})
 	return t.send(platform.SurfaceEvent{Kind: platform.RawKeyReleased, Code: platform.KeyCode(code), Mods: platform.Modifiers(mods)})
 }
+
+// KeyRepeat sends another press for a key the user is already holding.
+func (t *Tester) KeyRepeat(mods Modifiers, key Key) {
+	t.e.event(platform.SurfaceEvent{Kind: platform.KeyPressed, Key: platform.Key(key), PhysicalKey: platform.Key(key), Mods: platform.Modifiers(mods), Repeat: true})
+	t.Frame()
+}

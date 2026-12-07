@@ -25,7 +25,7 @@ func TestCommentFollowOffKeepsViewportDuringClockAndRedraw(t *testing.T) {
 	if err := view.Click("追従を停止"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := view.Access("現在のコメント"); ok {
+	if _, ok := view.AccessNamed("現在のコメント"); ok {
 		t.Fatal("follow off kept the playback-linked highlight")
 	}
 	for _, next := range []time.Duration{at, 31 * time.Second, 90 * time.Second, 5 * time.Second} {
@@ -35,14 +35,14 @@ func TestCommentFollowOffKeepsViewportDuringClockAndRedraw(t *testing.T) {
 		if got != first || end != last {
 			t.Fatalf("off moved viewport at %s: %d..%d -> %d..%d", at, first, last, got, end)
 		}
-		if _, ok := view.Access("現在のコメント"); ok {
+		if _, ok := view.AccessNamed("現在のコメント"); ok {
 			t.Fatal("clock restored the playback-linked highlight while off")
 		}
 		if !n.follow.manual {
 			t.Fatal("clock reenabled follow")
 		}
 	}
-	view.Scroll(250, 180, 0, 120)
+	view.Scroll(ui.Point{X: 250, Y: 180}, 0, 120)
 	first, last = n.commentList.Visible()
 	at = 120 * time.Second
 	view.Frame()
@@ -57,7 +57,7 @@ func TestCommentFollowOffKeepsViewportDuringClockAndRedraw(t *testing.T) {
 	if err := view.Click("再生位置に追従"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := view.Access("現在のコメント"); !ok {
+	if _, ok := view.AccessNamed("現在のコメント"); !ok {
 		t.Fatal("explicit resume did not restore playback highlight")
 	}
 	if prefs, err := loadNativeDisplay(b.nativeDisplayPath()); err != nil || prefs.StopCommentFollow {

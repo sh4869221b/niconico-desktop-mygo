@@ -91,11 +91,11 @@ func BenchmarkNativeBrowse(b *testing.B) {
 			b.Run("Frame", func(b *testing.B) {
 				rec := ui.NewRecorder(app.draw, ui.RecorderOptions{Width: 1260, Height: 850})
 				defer rec.Close()
-				rec.Frame(0)
+				rec.Frame(0, nil)
 				var at time.Duration
 				for b.Loop() {
 					at += time.Second / 60
-					rec.Frame(at)
+					rec.Frame(at, nil)
 				}
 			})
 			if tc.n > 0 {
@@ -107,7 +107,7 @@ func BenchmarkNativeBrowse(b *testing.B) {
 						if step%24 >= 12 {
 							dy = -dy
 						}
-						view.Scroll(700, 550, 0, dy)
+						view.Scroll(ui.Point{X: 700, Y: 550}, 0, dy)
 						step++
 					}
 				})
@@ -143,7 +143,7 @@ func BenchmarkNativeBrowseBackForwardColdLoad(b *testing.B) {
 			}
 			app.result = p
 			at += time.Second / 60
-			rec.Frame(at)
+			rec.Frame(at, nil)
 		}
 	}
 	b.ReportMetric(float64(requests)/float64(b.N), "fixture-requests/op")

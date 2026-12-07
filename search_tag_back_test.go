@@ -152,7 +152,7 @@ func TestCachedTagLookupRestartsAfterBack(t *testing.T) {
 					!slices.EqualFunc(ranking, b.result.items, func(a, d card) bool { return a.link == d.link }) {
 					t.Fatalf("lookup changed scroll, focus, history, or order: first=%d to %d, focus=%v", firstBefore, firstAfter, v.Focused("作品 20"))
 				}
-				if _, ok := v.Access("タグ検索 再開のタグ"); !ok || v.HasText("古い応答") {
+				if _, ok := v.AccessNamed("タグ検索 再開のタグ"); !ok || v.HasText("古い応答") {
 					t.Fatal(v.Texts())
 				}
 				for range 3 {

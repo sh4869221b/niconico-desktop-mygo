@@ -32,7 +32,7 @@ func TestCommentListFollowsSeekAndSuspendsForReading(t *testing.T) {
 	if first, _ := n.commentList.Visible(); first != 30 || stream.Playing() {
 		t.Fatalf("paused forward seek led to row %d", first)
 	}
-	view.Scroll(820, 260, 0, -120)
+	view.Scroll(ui.Point{X: 820, Y: 260}, 0, -120)
 	if !n.follow.manual {
 		t.Fatal("manual scrolling kept auto-follow enabled")
 	}

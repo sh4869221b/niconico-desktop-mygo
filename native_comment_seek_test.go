@@ -42,7 +42,7 @@ func TestCommentProgressGroupAndSeek(t *testing.T) {
 	if err := v.Click("追従を停止"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := v.Access("現在のコメント"); ok {
+	if _, ok := v.AccessNamed("現在のコメント"); ok {
 		t.Fatal("follow off retained the playback marker")
 	}
 	if err := v.Click("0:02へ移動"); err != nil {

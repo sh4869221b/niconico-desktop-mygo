@@ -29,7 +29,7 @@ func TestResultStatusAnnouncesEachTransitionOnce(t *testing.T) {
 	b.busy = true
 	b.epoch++
 	check("読み込み中…")
-	if a, ok := v.Access("結果領域"); !ok || !a.Busy {
+	if a, ok := v.AccessNamed("結果領域"); !ok || !a.Busy {
 		t.Fatal("result region is not busy")
 	}
 	b.busy = false
@@ -42,7 +42,7 @@ func TestResultStatusAnnouncesEachTransitionOnce(t *testing.T) {
 	b.resultErr = nil
 	b.result.items = []card{{title: "first"}, {title: "second"}}
 	check("このページに2件の結果を読み込みました。")
-	if a, ok := v.Access("結果領域"); !ok || a.Busy {
+	if a, ok := v.AccessNamed("結果領域"); !ok || a.Busy {
 		t.Fatal("result region remained busy")
 	}
 	b.reportStatus("保存しました。")

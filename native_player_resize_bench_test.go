@@ -40,10 +40,10 @@ func BenchmarkNativePlayerHorizontalResize(b *testing.B) {
 			}
 			s.Seek(6 * time.Second)
 			v.Frame()
-			v.SetSize(1015, 640)
+			v.Resize(1015, 640)
 			v.Frame()
 			wide, h := n.danmaku.width, n.danmaku.height
-			v.SetSize(930, 640)
+			v.Resize(930, 640)
 			v.Frame()
 			narrow := n.danmaku.width
 			visible := 0
@@ -64,7 +64,7 @@ func BenchmarkNativePlayerHorizontalResize(b *testing.B) {
 					w, expectedWidth = 930, narrow
 				}
 				start := time.Now()
-				v.SetSize(w, 640)
+				v.Resize(float32(w), 640)
 				v.Frame()
 				times = append(times, time.Since(start))
 				if n.danmaku.width != expectedWidth || n.danmaku.height != h || len(n.danmaku.active) != visible {

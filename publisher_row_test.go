@@ -33,7 +33,7 @@ func TestSearchResultPublisherLinksIdentifyTheirOwnRows(t *testing.T) {
 		t.Run(tc.id, func(t *testing.T) {
 			b := &browser{navigation: []screenRoute{r}, result: result, closed: true}
 			view := ui.NewTester(b.draw, 960, 650)
-			control, ok := view.Access(tc.label)
+			control, ok := view.AccessNamed(tc.label)
 			if !view.HasText(tc.name) || !ok || !control.Focusable {
 				t.Fatalf("publisher has no visible name and accessible control: %+v", control)
 			}

@@ -859,6 +859,13 @@ func (press *thumbnailPress) pointer(ev ui.PointerEvent) {
 	}
 }
 
+func (press *thumbnailPress) scroll(ev ui.ScrollEvent) bool {
+	if ev.DX != 0 || ev.DY != 0 {
+		press.canceled = true
+	}
+	return false
+}
+
 func (b *browser) drawThumbnail(item card) {
 	scope := ui.Current()
 	width := float32(112)
@@ -879,7 +886,7 @@ func (b *browser) drawThumbnail(item card) {
 	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
 	var press thumbnailPress
 	// TODO(mygo 1.0): HandleInput is gone: use OnPointer, OnPointerMove, OnKey, OnScroll and OnTouch
-	button.OnPointer(press.pointer).OnKey(func(ui.KeyEvent) bool { press.canceled = false; return false }).OnScroll(func(ui.ScrollEvent) bool { press.canceled = true; return false }).Children(func() {
+	button.OnPointer(press.pointer).OnKey(func(ui.KeyEvent) bool { press.canceled = false; return false }).OnScroll(press.scroll).Children(func() {
 		var img *ui.Bitmap
 		if b.thumbnails != nil {
 			img = b.thumbnails.image(item.thumbnail)

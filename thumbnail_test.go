@@ -198,14 +198,14 @@ func TestThumbnailCancelledViewportJobsDoNotHideVisibleRows(t *testing.T) {
 			}
 		}
 		pump()
-		first, ok := view.Access(items[0].title)
+		first, ok := view.AccessNamed(items[0].title)
 		target := items[0].thumbnail
 		if !ok || len(s.active) != thumbnailWorkers || s.active[target] == nil {
 			t.Fatal("starting viewport did not fill the thumbnail worker slots")
 		}
 		x, y := first.Bounds.X+10, first.Bounds.Y+10
 		for range 3 {
-			view.Scroll(x, y, 0, 760)
+			view.Scroll(ui.Point{X: x, Y: y}, 0, 760)
 		}
 		pump()
 		if len(s.wanted) == 0 || s.wanted[0] == target || s.active[target] == nil {
@@ -218,7 +218,7 @@ func TestThumbnailCancelledViewportJobsDoNotHideVisibleRows(t *testing.T) {
 			t.Fatal("obsolete requests polluted the cache or prevented the visible image from loading")
 		}
 		for range 3 {
-			view.Scroll(x, y, 0, -760)
+			view.Scroll(ui.Point{X: x, Y: y}, 0, -760)
 		}
 		pump()
 		mu.Lock()

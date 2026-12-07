@@ -32,15 +32,15 @@ func TestNativePlayerPlaybackAndVolumeControls(t *testing.T) {
 	player := &playerWindow{native: &nativePlayer{stream: stream, recorded: true}}
 	b := &browser{nativeVolume: defaultNativeVolume}
 	view := ui.NewTester(func() { b.drawPlayer(player) }, 960, 560)
-	view.ClickAt(300, 220)
+	view.ClickAt(ui.Point{X: 300, Y: 220})
 	if stream.Playing() {
 		t.Fatal("clicking the picture did not pause")
 	}
-	view.RightClickAt(300, 220)
+	view.RightClickAt(ui.Point{X: 300, Y: 220})
 	if stream.Playing() {
 		t.Fatal("right-clicking the picture changed playback")
 	}
-	view.ClickAt(16, 220)
+	view.ClickAt(ui.Point{X: 16, Y: 220})
 	if stream.Playing() {
 		t.Fatal("clicking the letterbox changed playback")
 	}
@@ -60,11 +60,11 @@ func TestNativePlayerPlaybackAndVolumeControls(t *testing.T) {
 	if stream.Volume() != 0.79 || b.nativeVolume != 79 || stream.Playing() {
 		t.Fatalf("volume control changed volume to %.2f and play state to %t", stream.Volume(), stream.Playing())
 	}
-	view.ClickAt(300, 220)
+	view.ClickAt(ui.Point{X: 300, Y: 220})
 	if !stream.Playing() {
 		t.Fatal("clicking the picture did not resume")
 	}
-	view.SetSize(560, 420)
+	view.Resize(560, 420)
 	if err := view.Click("一時停止"); err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestPlayerOverviewAndPublisherLeaveVideoPlaying(t *testing.T) {
 		t.Fatal("closing the overview affected the comments")
 	}
 	click("概要欄を表示")
-	view.SetSize(560, 420)
+	view.Resize(560, 420)
 	checkPicture := func(scale string) {
 		t.Helper()
 		img := view.Image()
@@ -359,7 +359,7 @@ func TestPlayerDanmakuControls(t *testing.T) {
 	if !n.showComments || !hasRed() {
 		t.Fatal("overlay did not return")
 	}
-	view.SetSize(580, 460)
+	view.Resize(580, 460)
 	view.Frame()
 	r := n.commentViewport
 	if want := danmakuBounds(r, videoBounds(r, 40, 30)); n.danmaku.width != want.W || n.danmaku.height != want.H || !hasRed() {

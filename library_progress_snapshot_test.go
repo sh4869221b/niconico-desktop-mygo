@@ -37,11 +37,12 @@ func TestPausedProgressReusesOnlyTheExactFileAndVisit(t *testing.T) {
 	b.navigation = []screenRoute{routeFor(home)}
 	b.history, b.showLibrary, b.closeHelpAcknowledged = true, true, true
 	view := ui.NewTester(b.draw, 850, 740)
-	if !b.watchedLibrary.cached || !view.HasText(libraryEntryLabel(b.data.History[0], true)) {
+	if b.watchedLibrary.list == nil || !view.HasText(libraryEntryLabel(b.data.History[0], true)) {
 		t.Fatal("the sidebar did not expose the stored history")
 	}
+	revision := b.libraryListRevision.Peek()
 	result, _ := samplePausedProgress(t, b, p, visit.Add(75*time.Second), false)
-	if result.err != nil || !result.unchangedSnapshot || !b.watchedLibrary.cached {
+	if result.err != nil || !result.unchangedSnapshot || b.libraryListRevision.Peek() != revision {
 		t.Fatal("an identical save invalidated the rendered sidebar list")
 	}
 	before, err := os.Stat(path)
@@ -62,7 +63,7 @@ func TestPausedProgressReusesOnlyTheExactFileAndVisit(t *testing.T) {
 		t.Fatalf("second writer changed the test's file size or mtime: %v", err)
 	}
 	result, _ = samplePausedProgress(t, b, p, visit.Add(90*time.Second), false)
-	if result.err != nil || result.unchangedSnapshot || result.changed || b.data.History[0].Title != "Bravo" || b.watchedLibrary.cached {
+	if result.err != nil || result.unchangedSnapshot || result.changed || b.data.History[0].Title != "Bravo" || b.libraryListRevision.Peek() == revision {
 		t.Fatal("a same-size, same-mtime edit was not published")
 	}
 	view.Frame()

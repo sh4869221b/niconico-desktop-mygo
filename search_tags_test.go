@@ -100,10 +100,10 @@ func TestSearchTagAvailabilityThroughBrowseUI(t *testing.T) {
 				if !view.HasText(unknown) || !view.HasText(empty) || !view.HasText(posted) {
 					t.Fatal(view.Texts())
 				}
-				if _, ok := view.Access("タグ検索 音楽"); !ok {
+				if _, ok := view.AccessNamed("タグ検索 音楽"); !ok {
 					t.Fatal("tags supplied by the search response were not shown")
 				}
-				if _, ok := view.Access("タグ検索 " + detailTag); ok || detailCalls != 0 {
+				if _, ok := view.AccessNamed("タグ検索 " + detailTag); ok || detailCalls != 0 {
 					t.Fatal("search read or showed detail metadata")
 				}
 				wantCalls := 1
@@ -125,7 +125,7 @@ func TestSearchTagAvailabilityThroughBrowseUI(t *testing.T) {
 					t.Fatal(err)
 				}
 				view.Frame()
-				if _, ok := view.Access("タグ検索 " + detailTag); !ok || detailCalls != 1 {
+				if _, ok := view.AccessNamed("タグ検索 " + detailTag); !ok || detailCalls != 1 {
 					t.Fatalf("detail tag not visible, requests %d: %v", detailCalls, view.Texts())
 				}
 			})
