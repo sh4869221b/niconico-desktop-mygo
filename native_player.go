@@ -478,9 +478,7 @@ func (b *browser) drawPlayer(p *playerWindow) {
 				if playerToggleButton(ui.Button(label).Tooltip("Space: 再生・一時停止")) {
 					n.togglePlayback()
 				}
-				if target, changed := drawNativeSeekSlider(current, duration, s.Preparing(), &n.scrub); changed {
-					n.seek(target, "slider-adjustment")
-				}
+				drawNativeSeekSlider(p, n, s, duration)
 				displayAt := current
 				if preview, ok := n.scrub.Preview(); ok {
 					displayAt = time.Duration(preview * float64(time.Second))
@@ -534,37 +532,35 @@ func (b *browser) drawPlayer(p *playerWindow) {
 			p.win.SetFullScreen(false)
 		}
 	}
-	// Process keyboard, comment and playback actions before a pointer release
-	// can commit, so an action in the same frame can supersede the preview.
-	// TODO(mygo 1.0): c.WindowActive() returns a ui.Reader[bool] in 1.0: read it with Get in a binding to follow it
-	if !c.WindowActive() || p.native != n || n.stream == nil || n.stream.Preparing() {
-		n.scrub.Cancel()
-	} else if seconds, released := n.scrub.Commit(); released {
-		if duration := n.stream.Duration(); duration > 0 {
-			n.seek(min(time.Duration(seconds*float64(time.Second)), duration), "slider-release")
-		}
-	}
 }
 
-// TODO(mygo 1.0): ui.SliderScrub is not in 1.0: see docs/ui/migration.md
-func drawNativeSeekSlider(current, duration time.Duration, preparing bool, scrub *ui.SliderScrub) (time.Duration, bool) {
-	c := ui.Current()
-	// TODO(mygo 1.0): c.WindowActive() returns a ui.Reader[bool] in 1.0: read it with Get in a binding to follow it
-	if preparing || duration <= 0 || !c.WindowActive() {
-		scrub.Cancel()
-	}
+func drawNativeSeekSlider(p *playerWindow, n *nativePlayer, stream *ui.VideoPlayer, duration time.Duration) {
 	if duration <= 0 {
-		return 0, false
+		n.scrub.Cancel()
+		return
 	}
-	seconds := current.Seconds()
-	// TODO(mygo 1.0): ui.ScrubSlider takes a signal in 1.0, not a pointer: keep seconds in a *ui.Signal and pass it
-	// TODO(mygo 1.0): .KeyboardStep is not in 1.0: see docs/ui/migration.md
-	// TODO(mygo 1.0): ui.ScrubSlider is not in 1.0: see docs/ui/migration.md
-	slider := ui.ScrubSlider(&seconds, 0, duration.Seconds(), scrub).Style(style.Grow(1), style.MinWidth(50)).Label("再生位置").Value(formatPlaybackTime(current)).Tooltip("矢印: 5秒移動 / Page Up・Down: 30秒移動 / Home・End: 先頭・末尾").Disabled(preparing).KeyboardStep(5, 30)
+	context := ui.Current()
+	seconds := ui.NewSignal(stream.Position().Seconds())
+	ui.Effect(func() {
+		seconds.Set(stream.Position().Seconds())
+		if !context.WindowActive().Get() || stream.Preparing() {
+			n.scrub.Cancel()
+		}
+	})
+	seek := func(at float64, source string) {
+		if p.native == n && n.stream == stream && context.WindowActive().Get() && !stream.Preparing() {
+			n.seek(min(time.Duration(at*float64(time.Second)), stream.Duration()), source)
+		}
+	}
+	slider := ui.ScrubSlider(seconds, 0, duration.Seconds(), &n.scrub, 5, 30, func() {
+		if at, released := n.scrub.Commit(); released {
+			seek(at, "slider-release")
+		}
+	}).Style(style.Grow(1), style.MinWidth(50)).Label("再生位置").
+		Tooltip("矢印: 5秒移動 / Page Up・Down: 30秒移動 / Home・End: 先頭・末尾").
+		Disabled(func() bool { return stream.Preparing() }).
+		OnChange(func() { seek(seconds.Peek(), "slider-adjustment") })
 	traceSeekSlider58(slider)
-	// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
-	changed := slider.Changed()
-	return time.Duration(seconds * float64(time.Second)), changed
 }
 
 func playerToggleShortcut(key ui.Key) bool {

@@ -373,14 +373,16 @@ func (b *browser) drawNative() {
 	// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
 	scope := c.Key(r.kind).Key(r.key)
 	// TODO(mygo 1.0): Bind is gone: keep the element with .Ref(&el)
-	ui.Column(scope).Bind(&b.contentRegion).Style(s.Grow(1), s.MinWidth(0), s.Padding(14, 16), s.Gap(10)).Busy(b.busy).Label("結果領域").Children(func() {
+	ui.Column(scope).Ref(&b.contentRegion).Style(s.Grow(1), s.MinWidth(0), s.Padding(14, 16), s.Gap(10)).Busy(b.busy).Label("結果領域").Children(func() {
 		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if r.kind == screenHome {
-			ui.Text(scope, "ニコニコ動画").Style(s.FontSize(29), s.FontWeight(s.Bold)).Focusable().Bind(&b.contentFocus)
+			ui.Text(scope, "ニコニコ動画").Style(s.FontSize(29), s.FontWeight(s.Bold)).Focusable().Ref(&b.contentFocus)
 			ui.Text(scope, "ログインせずに動画を検索できます。上の入力欄にキーワードやタグを入力してください。")
 			// TODO(mygo 1.0): this handler changes b.searchInput.field, b.focusSearch, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 			ui.PrimaryButton(scope, "例：初音ミクを検索欄に入れる").OnClick(func() {
-				b.searchInput.field, b.focusSearch = "初音ミク", true
+				b.searchInput.field = "初音ミク"
+				b.syncSearchControls()
+				b.searchFocus.Focus()
 			})
 			ui.Text(scope, "結果の画像は再生、タイトルは詳細を開きます。気に入ったページは「☆ 登録」で保存できます。")
 			ui.Row(scope).Style(s.Gap(8), s.Wrap(true)).Children(func() {
@@ -484,7 +486,7 @@ func (b *browser) drawCatalogHeader(r screenRoute, p catalogPage, epoch uint64) 
 		ui.Text(label).Style(s.TextColor(s.Palette.TextMuted))
 	}
 	// TODO(mygo 1.0): Bind is gone: keep the element with .Ref(&el)
-	heading := ui.Text(title).Style(s.FontSize(24), s.FontWeight(s.Bold)).Focusable().Bind(&b.contentFocus)
+	heading := ui.Text(title).Style(s.FontSize(24), s.FontWeight(s.Bold)).Focusable().Ref(&b.contentFocus)
 	// TODO(mygo 1.0): c.Size() returns a ui.Reader[ui.Size] (.Get().Width, .Get().Height) in 1.0: read it with Get in a binding to follow it
 	if width, _ := scope.Size(); r.kind == screenSearch && width < 900 {
 		// The full query is also available in the editable search field.

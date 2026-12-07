@@ -33,6 +33,10 @@ func StepSlider(value *Signal[float64], lo, hi, step float64) Element {
 
 // slider makes a Slider, or with a step a StepSlider.
 func slider(c *Context, value *Signal[float64], lo, hi, step float64) Element {
+	return sliderWithScrub(c, value, lo, hi, step, 0, 0, nil, nil)
+}
+
+func sliderWithScrub(c *Context, value *Signal[float64], lo, hi, step, keyStep, pageStep float64, scrub *SliderScrub, onRelease func()) Element {
 	e := c.e
 	ticks := tickCount(lo, hi, step)
 	height := style.Height(20)
@@ -44,15 +48,22 @@ func slider(c *Context, value *Signal[float64], lo, hi, step float64) Element {
 	// Held, the knob grows into a lens of glass that the track shows
 	// through, as AppKit's does.
 	held := newTween(0)
-	keyStep := step
 	if keyStep <= 0 {
-		keyStep = (hi - lo) / 20
+		keyStep = step
+		if step <= 0 {
+			keyStep = (hi - lo) / 20
+		}
 	}
 	e.x(id).widget = sliderStep(keyStep)
 	// Page Up and Page Down move by a fifth of the range, in steps.
-	pageStep := (hi - lo) / 5
-	if step > 0 {
-		pageStep = max(step, math.Round(pageStep/step)*step)
+	if pageStep <= 0 {
+		pageStep = (hi - lo) / 5
+		if step > 0 {
+			pageStep = max(step, math.Round(pageStep/step)*step)
+		}
+	}
+	if scrub != nil {
+		OnCleanup(scrub.Cancel)
 	}
 	set := func(v float64) { setByUser(e, id, value, snap(max(lo, min(v, hi)), lo, hi, step)) }
 	el.OnPointer(func(ev PointerEvent) {
@@ -68,6 +79,34 @@ func slider(c *Context, value *Signal[float64], lo, hi, step float64) Element {
 			held.set(0)
 			el.Repaint()
 		}
+		if scrub != nil {
+			switch ev.Kind {
+			case PointerPress:
+				scrub.held, scrub.pending = true, false
+			case PointerCancel:
+				scrub.Cancel()
+				return
+			case PointerMove, PointerRelease:
+				if !scrub.held {
+					return
+				}
+			default:
+				return
+			}
+			x, w := ev.X, e.n(id).w
+			if e.rtlAt(id) {
+				x = w - x
+			}
+			scrub.value = valueAt(x, w, lo, hi)
+			el.Repaint()
+			if ev.Kind == PointerRelease {
+				scrub.held, scrub.pending = false, true
+				if onRelease != nil {
+					onRelease()
+				}
+			}
+			return
+		}
 		if ev.Kind == PointerPress || ev.Kind == PointerMove {
 			x, w := ev.X, e.n(id).w
 			if e.rtlAt(id) {
@@ -81,7 +120,15 @@ func slider(c *Context, value *Signal[float64], lo, hi, step float64) Element {
 		if k.Mods != 0 {
 			return false
 		}
-		switch e.lineKey(id, k.Key) {
+		key := e.lineKey(id, k.Key)
+		switch key {
+		case KeyLeft, KeyDown, KeyRight, KeyUp, KeyPageDown, KeyPageUp, KeyHome, KeyEnd:
+			if scrub != nil {
+				scrub.Cancel()
+				el.Repaint()
+			}
+		}
+		switch key {
 		case KeyLeft, KeyDown:
 			set(value.Peek() - keyStep)
 		case KeyRight, KeyUp:
@@ -100,7 +147,13 @@ func slider(c *Context, value *Signal[float64], lo, hi, step float64) Element {
 		return true
 	})
 	el.Draw(func(p *Painter, r Rect) {
-		f := fraction(value.Peek(), lo, hi)
+		number := value.Peek()
+		if scrub != nil {
+			if preview, ok := scrub.Preview(); ok {
+				number = preview
+			}
+		}
+		f := fraction(number, lo, hi)
 		h := held.at(p, 150*time.Millisecond)
 		// As thick as a progress bar; above the ticks.
 		const th = 6

@@ -23,7 +23,7 @@ const appName = "Niconico Desktop MyGo"
 // Set by the release workflow. It does not change the WebView2 profile name.
 var version = "dev"
 
-// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
+// TODO(mygo 1.0): ui.Element is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
 type browser struct {
 	surface      *ui.Signal[browseSurface]
 	settingsOpen *ui.Signal[bool]
@@ -67,7 +67,8 @@ type browser struct {
 	layoutPath                   string
 	layoutLoadErr                error
 	layoutRevision               uint64
-	focusSearch                  bool
+	searchText                   *ui.Signal[string]
+	searchMode                   *ui.Signal[searchRouteMode]
 	closeHelpPath                string
 	closeHelpAcknowledged        bool
 	session                      *mygo.Session
@@ -120,8 +121,8 @@ type browser struct {
 	nativeQualityNotice          string
 	nativeQualitySaves           *nativeQualitySaver
 
-	searchFocus, libraryFocus, contentFocus ui.Handle
-	libraryRegion, contentRegion            ui.Handle
+	searchFocus, libraryFocus, contentFocus ui.Element
+	libraryRegion, contentRegion            ui.Element
 
 	searchSortPath, searchSortNotice string
 	searchDefault                    searchSortPreference
@@ -715,7 +716,8 @@ func (b *browser) draw() {
 		b.settingsOpen = ui.NewSignal(b.showPlaybackSettings)
 	}
 	c.SetTheme(b.themeCache.theme(c.Theme()))
-	b.focusRegionShortcut()
+	ui.Shortcut(0, ui.KeyF6, func() { b.focusRegionShortcut(false) })
+	ui.Shortcut(ui.Shift, ui.KeyF6, func() { b.focusRegionShortcut(true) })
 
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
 		b.toolbar()
@@ -806,86 +808,88 @@ func (b *browser) reportStatus(message string) {
 	}
 }
 
-func (b *browser) toolbar() {
-	c := ui.Current()
-	var p *mygo.Page
+func (b *browser) officialPage() *mygo.Page {
 	if b.official && b.web != nil {
-		p = b.web.Page()
+		return b.web.Page()
 	}
+	return nil
+}
 
+func (b *browser) toolbar() {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.Padding(8, 10), s.Background(s.Palette.Surface)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-			back := b.loginHelp || b.official || b.index > 0
-			forward := p != nil && p.CanGoForward() || !b.official && b.index+1 < len(b.navigation)
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			// TODO(mygo 1.0): c.Shortcut is gone: use ui.Shortcut(mods, key, func() { … })
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if ui.Button("‹").Label("戻る").Disabled(!back).Clicked() || back && c.Shortcut(ui.Alt, ui.KeyLeft) {
+			back := func() {
+				page := b.officialPage()
+				if !b.loginHelp && !b.official && b.index <= 0 {
+					return
+				}
 				b.libraryExpanded = false
 				b.loginHelp = false
 				b.updateBrowseSurface()
-				if p != nil && p.CanGoBack() {
-					p.GoBack()
-				} else if b.official {
+				switch {
+				case page != nil && page.CanGoBack():
+					page.GoBack()
+				case b.official:
 					b.leaveOfficial()
-				} else {
+				default:
 					b.moveNative(-1)
 				}
 			}
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if ui.Button("›").Label("進む").Disabled(!forward).Clicked() || forward && c.Shortcut(ui.Alt, ui.KeyRight) {
+			forward := func() {
+				page := b.officialPage()
+				if page != nil && !page.CanGoForward() || page == nil && (b.official || b.index+1 >= len(b.navigation)) {
+					return
+				}
 				b.libraryExpanded = false
 				b.loginHelp = false
 				b.updateBrowseSurface()
-				if p != nil {
-					p.GoForward()
+				if page != nil {
+					page.GoForward()
 				} else {
 					b.moveNative(1)
 				}
 			}
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if ui.Button("更新").Clicked() || c.Shortcut(0, ui.KeyF5) {
-				if p != nil {
+			reload := func() {
+				if page := b.officialPage(); page != nil {
 					b.beginOfficialLoading()
-					p.Reload()
+					page.Reload()
 				} else if b.official {
 					go mygo.RunOnMain(b.attachOfficial)
 				} else {
 					b.refreshNative()
 				}
 			}
+			ui.Button("‹").Label("戻る").OnClick(back)
+			ui.Button("›").Label("進む").OnClick(forward)
+			ui.Button("更新").OnClick(reload)
+			ui.Shortcut(ui.Alt, ui.KeyLeft, back)
+			ui.Shortcut(ui.Alt, ui.KeyRight, forward)
+			ui.Shortcut(0, ui.KeyF5, reload)
 			ui.Button("ホーム").OnClick(func() {
 				b.navigate(home)
 			})
-			// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep b.searchInput.field in a *ui.Signal and pass it
-			// TODO(mygo 1.0): Bind is gone: keep the element with .Ref(&el)
-			input := ui.TextInput(&b.searchInput.field).Placeholder("キーワード・タグ・動画ID・URL").Bind(&b.searchFocus).Label("キーワード、タグ、動画IDまたはURL").Style(s.Grow(1), s.MinWidth(0))
-			if b.focusSearch || c.Shortcut(ui.Ctrl, ui.KeyL) {
-				b.focusSearch = false
-				// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
-				input.Focus()
-			}
-			keyword := ui.PrimaryButton("検索").Tooltip("キーワード検索").Checked(b.searchInput.active && !b.searchInput.byTag)
-			tag := ui.Button("タグ検索").Checked(b.searchInput.active && b.searchInput.byTag)
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			// TODO(mygo 1.0): Submitted() is gone: run the code in .OnSubmit(func() { … })
-			switch {
-			case keyword.Clicked():
-				b.search(false)
-			case tag.Clicked():
-				b.search(true)
-			case input.Submitted():
-				b.search(b.searchInput.byTag)
-			}
+			b.syncSearchControls()
+			ui.TextInput(b.searchText).
+				OnChange(func() { b.searchInput.field = b.searchText.Peek() }).
+				OnSubmit(func() { b.search(b.searchInput.byTag) }).
+				Placeholder("キーワード・タグ・動画ID・URL").
+				Label("キーワード、タグ、動画IDまたはURL").
+				Style(s.Grow(1), s.MinWidth(0)).Ref(&b.searchFocus)
+			ui.Shortcut(ui.Ctrl, ui.KeyL, func() { b.searchFocus.Focus() })
+			ui.PrimaryButton("検索").Tooltip("キーワード検索").Checked(func() bool {
+				mode := b.searchMode.Get()
+				return mode.active && !mode.byTag
+			}).OnClick(func() { b.search(false) })
+			ui.Button("タグ検索").Checked(func() bool {
+				mode := b.searchMode.Get()
+				return mode.active && mode.byTag
+			}).OnClick(func() { b.search(true) })
+
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(func() {
-			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if b.official && ui.Button("独自UIに戻る").Clicked() {
-				b.leaveOfficial()
-			}
+			ui.Show(func() bool { return b.surface.Get().official }, func() {
+				ui.Button("独自UIに戻る").OnClick(b.leaveOfficial)
+			})
 			// TODO(mygo 1.0): this handler changes b.libraryExpanded, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 			ui.Button("登録・履歴").Checked(b.showLibrary).OnClick(func() {
 				b.toggleLibrary()
@@ -961,7 +965,7 @@ func (b *browser) sidebar() {
 		sidebarWidth = 174
 	}
 	// TODO(mygo 1.0): Bind is gone: keep the element with .Ref(&el)
-	pane := ui.Column().Bind(&b.libraryRegion).Style(s.Background(s.Palette.Surface), s.Padding(10), s.Gap(8))
+	pane := ui.Column().Ref(&b.libraryRegion).Style(s.Background(s.Palette.Surface), s.Padding(10), s.Gap(8))
 	if b.libraryExpanded {
 		// TODO(mygo 1.0): .MinWidth is an attribute now: put s.MinWidth(…) in the element's Style, given a signal or a function of the state
 		// TODO(mygo 1.0): .Grow is an attribute now: put s.Grow(…) in the element's Style, given a signal or a function of the state
@@ -971,7 +975,7 @@ func (b *browser) sidebar() {
 		pane.Width(sidebarWidth)
 	}
 	pane.Children(func() {
-		ui.Text("登録・履歴").Style(s.FontWeight(s.Bold)).Focusable().Label("登録・履歴領域").Bind(&b.libraryFocus)
+		ui.Text("登録・履歴").Style(s.FontWeight(s.Bold)).Focusable().Label("登録・履歴領域").Ref(&b.libraryFocus)
 		ui.Row().Style(s.Gap(5)).Children(func() {
 			// TODO(mygo 1.0): this handler changes b.history, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 			ui.Button("登録済み").Disabled(!b.history).OnClick(func() {
@@ -1007,8 +1011,8 @@ func (b *browser) sidebar() {
 
 func (b *browser) drawLoginHelp(retry bool) {
 	// TODO(mygo 1.0): Bind is gone: keep the element with .Ref(&el)
-	ui.Column().Bind(&b.contentRegion).Style(s.Grow(1), s.MinWidth(0), s.Padding(20), s.Gap(12)).Children(func() {
-		ui.Text("公式ログインを開く前に").Style(s.FontSize(24), s.FontWeight(s.Bold)).Focusable().Bind(&b.contentFocus)
+	ui.Column().Ref(&b.contentRegion).Style(s.Grow(1), s.MinWidth(0), s.Padding(20), s.Gap(12)).Children(func() {
+		ui.Text("公式ログインを開く前に").Style(s.FontSize(24), s.FontWeight(s.Bold)).Focusable().Ref(&b.contentFocus)
 		ui.Text("Windowsでは Microsoft Edge WebView2 Runtime が必要です。ニコニコの公式ログインを同じアプリ内で開きます。")
 		ui.Text("ニコニコのアカウントでログインしてください。外部事業者の認証先とアプリ外の別窓への移動には対応していません。")
 		label := "公式ログインを開く"

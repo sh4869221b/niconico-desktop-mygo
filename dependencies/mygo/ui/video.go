@@ -660,6 +660,12 @@ func (p *VideoPlayer) Pause() {
 	p.changed()
 }
 
+// Paused reports the explicit pause state, including while seeking.
+func (p *VideoPlayer) Paused() bool {
+	p.status.Get()
+	return !p.closed && p.paused
+}
+
 // Playing reports whether the video plays: neither paused nor ended.
 func (p *VideoPlayer) Playing() bool {
 	if p.closed || p.paused {
@@ -737,6 +743,20 @@ func (p *VideoPlayer) position() time.Duration {
 		head += time.Duration(float64(max(p.e.clock().Sub(p.at), 0)) * p.rate)
 	}
 	return p.curAt + min(max(head-(p.end-p.curDur), 0), p.curDur)
+}
+
+// ConfirmedPosition reports the position suitable for a resume point.
+func (p *VideoPlayer) ConfirmedPosition() (time.Duration, bool) {
+	if p.closed || !p.Ready() || p.Err() != nil {
+		return 0, false
+	}
+	if engine, ok := p.eng.(interface{ ConfirmedPosition() (time.Duration, bool) }); ok {
+		return engine.ConfirmedPosition()
+	}
+	if p.eng != nil && !p.sought && time.Now().Before(p.seekLast) {
+		return 0, false
+	}
+	return p.Position(), true
 }
 
 // Seek shows the video at d, from its start, and goes on playing from

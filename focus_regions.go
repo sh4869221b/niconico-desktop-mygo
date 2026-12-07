@@ -1,14 +1,6 @@
 package main
 
-import "github.com/egoist/mygo/ui"
-
-func (b *browser) focusRegionShortcut() {
-	c := ui.Current()
-	// TODO(mygo 1.0): c.Shortcut is gone: use ui.Shortcut(mods, key, func() { … })
-	back := c.Shortcut(ui.Shift, ui.KeyF6)
-	if !back && !c.Shortcut(0, ui.KeyF6) {
-		return
-	}
+func (b *browser) focusRegionShortcut(back bool) {
 	if b.official && !b.loginHelp {
 		b.searchFocus.Focus()
 		return
