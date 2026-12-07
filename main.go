@@ -851,6 +851,9 @@ func (b *browser) officialPage() *mygo.Page {
 }
 
 func (b *browser) toolbar() {
+	if b.sidebarLayout == nil {
+		b.updateSidebar()
+	}
 	if b.surface == nil {
 		b.updateBrowseSurface()
 	}
