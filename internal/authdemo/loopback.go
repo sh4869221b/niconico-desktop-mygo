@@ -72,6 +72,8 @@ func Start(timeout time.Duration) (*Attempt, error) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+providerPath, func(w http.ResponseWriter, r *http.Request) {
+		// Preserve the same-origin form POST Origin without exposing the URL across origins.
+		w.Header().Set("Referrer-Policy", "same-origin")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_ = providerPage.Execute(w, nil)
 	})

@@ -2,6 +2,38 @@ param([string]$Exe)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 
+# Owned modal windows need not appear as direct children in the UIA tree.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class AuthDemoWindows {
+    private delegate bool EnumWindow(IntPtr hwnd, IntPtr unused);
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindow callback, IntPtr unused);
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int maxCount);
+
+    public static IntPtr Find(uint processId, string title) {
+        IntPtr result = IntPtr.Zero;
+        EnumWindows((hwnd, unused) => {
+            uint owner;
+            GetWindowThreadProcessId(hwnd, out owner);
+            if (owner != processId) return true;
+            var text = new StringBuilder(256);
+            GetWindowText(hwnd, text, text.Capacity);
+            if (text.ToString() != title) return true;
+            result = hwnd;
+            return false;
+        }, IntPtr.Zero);
+        return result;
+    }
+}
+'@
+
 function Wait-ForElement([scriptblock]$Find, [string]$Description) {
     $until = [Diagnostics.Stopwatch]::StartNew()
     do {
@@ -33,10 +65,10 @@ try {
     } 'the demo window'
     Invoke-Button $mainWindow '模擬ログインウィンドウを開く'
     $dialog = Wait-ForElement {
-        $root = [Windows.Automation.AutomationElement]::RootElement
-        $name = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'MyGo 模擬認証')
-        $pidCondition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty, $app.Id)
-        $root.FindFirst([Windows.Automation.TreeScope]::Children, [Windows.Automation.AndCondition]::new($name, $pidCondition))
+        $handle = [AuthDemoWindows]::Find($app.Id, 'MyGo 模擬認証')
+        if ($handle -ne [IntPtr]::Zero) {
+            [Windows.Automation.AutomationElement]::FromHandle($handle)
+        }
     } 'the native modal'
     $password = Wait-ForElement { Find-ByName $dialog 'パスワード' } 'the password field'
     if (!$password.Current.IsPassword) { throw 'The test password field is not masked.' }

@@ -83,8 +83,13 @@ func TestLoopbackProviderDecisionsAndDuplicateCallbacks(t *testing.T) {
 			if page.Scheme != "http" || ip != "127.0.0.1" {
 				t.Fatalf("provider bound outside loopback: %s", page.Host)
 			}
-			if status, err := readStatus(attempt.URL); err != nil || status != http.StatusOK {
-				t.Fatalf("provider page: %d %v", status, err)
+			pageResponse, err := browser.Get(attempt.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pageResponse.Body.Close()
+			if pageResponse.StatusCode != http.StatusOK || pageResponse.Header.Get("Referrer-Policy") != "same-origin" {
+				t.Fatalf("provider form cannot return same-origin POST: %s", pageResponse.Status)
 			}
 			callback := providerDecision(t, attempt, decision)
 			bad, _ := url.Parse(callback)
