@@ -243,8 +243,11 @@ func (b *browser) drawCollectionFilter(r screenRoute, p catalogPage, state *coll
 			ui.Button("絞り込みを解除").OnClick(func() {
 				next := r.withPage(0)
 				next.collectionQuery = ""
-				state.open, state.focusButton = false, true
-				b.openNative(next, true)
+				state.open = false
+				ui.Batch(func() {
+					b.openNative(next, true)
+					b.nativeVisit().filter.focusButton = true
+				})
 			})
 		} else {
 			ui.Button("閉じる").Label("絞り込み欄を閉じる").OnClick(func() {

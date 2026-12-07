@@ -301,17 +301,18 @@ func (p *playerWindow) updateNativeView() {
 
 func (b *browser) drawPlayer(p *playerWindow) {
 	c := ui.Current()
-	c.SetTheme(p.themeCache.theme(c.Theme()))
 	if p.nativeView == nil {
 		p.nativeView = ui.NewSignal(nativeViewState{})
 	}
 	p.updateNativeView()
-	ui.DynamicOn(p.nativeView.Get, func(state nativeViewState) {
-		if state.attempt == nil {
-			p.draw(func(mode playbackMode) { b.recoverPlayer(p, mode) })
-			return
-		}
-		b.drawNativePlayer(p, state.attempt, c)
+	ui.Themed(func() *ui.Theme { return p.themeCache.theme(c.Theme()) }).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		ui.DynamicOn(p.nativeView.Get, func(state nativeViewState) {
+			if state.attempt == nil {
+				p.draw(func(mode playbackMode) { b.recoverPlayer(p, mode) })
+				return
+			}
+			b.drawNativePlayer(p, state.attempt, c)
+		})
 	})
 }
 

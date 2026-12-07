@@ -278,12 +278,13 @@ func TestCatalogRendersThumbnailInLightAndDark(t *testing.T) {
 			showLibrary: true,
 			closed:      true,
 		}
-		app.thumbnails.store(target, ui.NewBitmap(preview))
 		view := ui.NewTester(func() {
 			c := ui.Current()
 			c.SetTheme(theme)
 			app.draw()
 		}, 640, 520)
+		app.thumbnails.store(target, ui.NewBitmap(preview))
+		view.Frame()
 		rendered := view.Image()
 		found := false
 		for y := range rendered.Bounds().Dy() {
@@ -294,6 +295,7 @@ func TestCatalogRendersThumbnailInLightAndDark(t *testing.T) {
 		if !found {
 			t.Fatal("thumbnail pixels are missing")
 		}
+		view.Scroll(ui.Point{X: 490, Y: 430}, 0, 240)
 		if err := view.Click("画像のない動画"); err != nil {
 			t.Fatal(err)
 		}

@@ -47,9 +47,7 @@ func (b *browser) forgetRemovedPlayerPreviousView() {
 	p := b.player
 	if p != nil && !p.previousViewAt.IsZero() && b.lastViewedAt(p.previousViewKey).IsZero() {
 		p.previousViewAt = time.Time{}
-		if p.win != nil {
-			p.invalidateWebPlayer()
-			p.refreshNativeView()
-		}
+		p.invalidateWebPlayer()
+		p.refreshNativeView()
 	}
 }

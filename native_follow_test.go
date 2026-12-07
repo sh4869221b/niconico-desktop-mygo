@@ -72,6 +72,7 @@ func TestDenseStartCommentsAreStagedUntilVideoCanDisplay(t *testing.T) {
 	defer n.stream.Close()
 	n.loadingStream = false
 	n.stream.Pause()
+	p.updateNativeView()
 	view.Frame()
 	if len(n.commentRows) != len(rows) || n.stagedComments != nil || n.follow.lastRow != 0 {
 		t.Fatal("dense, same-time comments did not appear at the initial position")

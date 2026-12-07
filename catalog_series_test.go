@@ -120,7 +120,7 @@ func TestSeriesLoadPagesAndPlayThroughCatalog(t *testing.T) {
 	if err != nil || len(first.items) != pageSize-1 || !first.more {
 		t.Fatalf("first directory page: %d items, next %t, %v", len(first.items), first.more, err)
 	}
-	b.result = first
+	b.presentNativeResult(first, nil)
 	view.Frame()
 	secondRoute := click("次へ")
 	second, err := c.load(t.Context(), secondRoute)
@@ -131,7 +131,7 @@ func TestSeriesLoadPagesAndPlayThroughCatalog(t *testing.T) {
 	if firstRoute := click("最初のページ"); firstRoute != directory {
 		t.Fatalf("first-page button changed the directory: %+v", firstRoute)
 	}
-	b.result = first
+	b.presentNativeResult(first, nil)
 	view.Frame()
 	detail := click("シリーズのタイトル")
 	if detail.kind != screenSeries || detail.key != "456" {
@@ -141,7 +141,7 @@ func TestSeriesLoadPagesAndPlayThroughCatalog(t *testing.T) {
 	if err != nil || len(page.items) != 2 || page.items[1].link != "" || !page.more || page.publisher.name != "投稿者名" {
 		t.Fatalf("series video page: %+v, %v", page, err)
 	}
-	b.result = page
+	b.presentNativeResult(page, nil)
 	view.Frame()
 	click("シリーズの動画 を再生")
 	if b.playbackRequest != 1 || b.navigation[b.index] != detail {

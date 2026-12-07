@@ -23,7 +23,7 @@ func TestSearchInputFollowsTagsAndHistory(t *testing.T) {
 	}
 	check("初音ミク", false)
 	b.navigate(home + "watch/sm9")
-	b.result = catalogPage{title: "動画詳細", tags: []string{tag}}
+	b.presentNativeResult(catalogPage{title: "動画詳細", tags: []string{tag}}, nil)
 	view.Frame()
 	if err := view.Click("タグ検索 " + tag); err != nil {
 		t.Fatal(err)

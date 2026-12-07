@@ -74,8 +74,11 @@ func (b *browser) receiveLibrarySave(s *librarySaveSession, result librarySaveRe
 		// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 		b.win.Invalidate()
 	}
-	if p := b.player; result.err == nil && !b.closed && p != nil && p.win != nil && p.native != nil && !p.native.recorded {
-		p.win.Invalidate()
+	if p := b.player; result.err == nil && !b.closed && p != nil && p.native != nil && !p.native.recorded {
+		n := p.native
+		if stream := n.stream; stream != nil && stream.Ready() && !stream.Preparing() {
+			n.recorded = b.recordVideo(p, p.target, p.title)
+		}
 	}
 }
 

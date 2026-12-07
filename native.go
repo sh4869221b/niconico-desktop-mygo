@@ -165,7 +165,11 @@ func (b *browser) cancelLoad() {
 
 func (b *browser) refreshNative() {
 	b.cancelLoad()
-	if b.index < 0 || b.closed || b.official {
+	if b.closed {
+		b.catalogChanged()
+		return
+	}
+	if b.index < 0 || b.official {
 		return
 	}
 	r, epoch := b.navigation[b.index], b.epoch
@@ -222,10 +226,10 @@ func (b *browser) refreshNative() {
 					p = b.searchTagCache.apply(p, time.Now())
 				}
 			}
-			b.presentNativeResult(p, err)
 			if r.kind == screenVideo {
-				b.result.details = b.result.details.withFallback(fallback)
+				p.details = p.details.withFallback(fallback)
 			}
+			b.presentNativeResult(p, err)
 			if err == nil {
 				b.updatePinTitle(r.target, b.currentTitle())
 			}
@@ -598,7 +602,7 @@ func (b *browser) drawCatalogHeader(r screenRoute, p catalogPage, epoch uint64) 
 			if filter.focusButton {
 				filter.focusButton = false
 				// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
-				button.Focus()
+				button.AutoFocus()
 			}
 			// TODO(mygo 1.0): this handler changes filter.open, filter.focusInput, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 			button.OnClick(func() {
@@ -802,9 +806,12 @@ func (b *browser) drawCatalogItem(kind screenKind, item card, visit *catalogVisi
 				ui.Text(strings.TrimSpace(item.summary)).Style(s.TextColor(s.Palette.TextMuted), s.FontSize(12), s.MaxLines(2))
 			}
 			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if b.thumbnails != nil && !item.masked && b.thumbnails.failed(item.thumbnail) {
-				ui.Button("画像を再試行").OnClick(func() {
-					b.thumbnails.retry(item.thumbnail)
+			if previews := b.thumbnails; previews != nil && !item.masked && item.thumbnail != "" {
+				ui.Show(func() bool {
+					previews.revision.Get()
+					return previews.failed(item.thumbnail)
+				}, func() {
+					ui.Button("画像を再試行").OnClick(func() { previews.retry(item.thumbnail) })
 				})
 			}
 			b.drawCatalogPreviousView(item.link)
@@ -906,19 +913,29 @@ func (b *browser) drawThumbnail(item card) {
 	var press thumbnailPress
 	// TODO(mygo 1.0): HandleInput is gone: use OnPointer, OnPointerMove, OnKey, OnScroll and OnTouch
 	button.OnPointer(press.pointer).OnKey(func(ui.KeyEvent) bool { press.canceled = false; return false }).OnScroll(press.scroll).Children(func() {
-		var img *ui.Bitmap
-		if b.thumbnails != nil {
-			img = b.thumbnails.image(item.thumbnail)
+		type preview struct {
+			bitmap       *ui.Bitmap
+			symbol, note string
 		}
-		if img != nil {
-			ui.Image(img).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(4)).IgnoreInput(true).AccessHidden(true)
-		} else {
+		ui.DynamicOn(func() preview {
+			if b.thumbnails != nil {
+				b.thumbnails.revision.Get()
+				if bitmap := b.thumbnails.image(item.thumbnail); bitmap != nil {
+					return preview{bitmap: bitmap}
+				}
+			}
 			symbol, note := thumbnailFallback(item, b.thumbnails)
+			return preview{symbol: symbol, note: note}
+		}, func(value preview) {
+			if value.bitmap != nil {
+				ui.Image(value.bitmap).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(4)).IgnoreInput(true).AccessHidden(true)
+				return
+			}
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).IgnoreInput(true).AccessHidden(true).Children(func() {
-				ui.Text(symbol).Style(s.FontSize(18))
-				ui.Text(note).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
+				ui.Text(value.symbol).Style(s.FontSize(18))
+				ui.Text(value.note).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
 			})
-		}
+		})
 	})
 	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 	button.OnClick(func() {

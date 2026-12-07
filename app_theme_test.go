@@ -64,7 +64,7 @@ func TestBrowserAndPlayerThemesFollowTheirOwnPreferences(t *testing.T) {
 	player := ui.NewTester(func() {
 		c := ui.Current()
 		b.drawPlayer(p)
-		reducedMotion = c.Preferences().ReduceMotion
+		ui.Watch(func() bool { return c.Preferences().ReduceMotion }, func(value, _ bool) { reducedMotion = value })
 	}, 1000, 700)
 	main.SetPreferences(ui.Preferences{Accent: s.Hex("#0078d4")})
 	player.SetDark(true)

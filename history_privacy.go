@@ -28,9 +28,21 @@ func loadHistoryRecording(path string) (bool, error) {
 	}
 	return !*value.RecordHistory, nil
 }
+
+type historyRecordingControl struct {
+	checked, disabled, unreadable bool
+}
+
+func (b *browser) publishHistoryRecording() {
+	if b.historyRecordingSignal != nil {
+		b.historyRecordingSignal.Set(historyRecordingControl{!b.historyDisabled, b.historySettingsErr != nil || b.historySettingPending, b.historySettingsErr != nil})
+	}
+}
+
 func (b *browser) refreshHistoryRecording() {
 	if b.historySettingsPath != "" {
 		b.historyDisabled, b.historySettingsErr = loadHistoryRecording(b.historySettingsPath)
+		b.publishHistoryRecording()
 	}
 }
 
@@ -50,6 +62,7 @@ func canRecordAt(path string) bool {
 }
 
 func (b *browser) setHistoryRecording(record bool) {
+	defer b.publishHistoryRecording()
 	data, _ := json.Marshal(struct {
 		RecordHistory bool `json:"recordHistory"`
 	}{record})
@@ -65,6 +78,7 @@ func (b *browser) setHistoryRecording(record bool) {
 	done := func(_, _ bool) {
 		b.historySettingPending = false
 		b.historyDisabled = !record
+		b.publishHistoryRecording()
 		b.historyNotice = "記録設定を保存しました。保存済みの履歴は消去していません。"
 	}
 	if b.librarySaves != nil {
@@ -169,53 +183,77 @@ func (b *browser) drawHistorySettings() {
 		cancel = c.After(next.Sub(now), poll)
 		ui.OnCleanup(func() { cancel() })
 	}
-	ui.Text("視聴履歴").Style(s.FontWeight(s.Bold))
-	record := !b.historyDisabled
-	// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep record in a *ui.Signal and pass it
-	// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	recordSignal := ui.NewSignal(record)
-	ui.Checkbox(recordSignal, "今後の履歴を記録").Disabled(b.historySettingsErr != nil || b.historySettingPending).OnChange(func() {
-		b.setHistoryRecording(recordSignal.Peek())
-	})
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if b.historySettingsErr != nil {
-		ui.Text("履歴設定を読み込めません。今後の記録を停止し、元ファイルを保護しています。")
+	if b.footerRevision == nil {
+		b.footerRevision = ui.NewSignal(uint64(0))
 	}
+	ui.Text("視聴履歴").Style(s.FontWeight(s.Bold))
+	if b.historyRecordingSignal == nil {
+		b.historyRecordingSignal = ui.NewSignal(historyRecordingControl{})
+	}
+	b.publishHistoryRecording()
+	recordSignal := ui.NewSignal(!b.historyDisabled)
+	ui.Watch(b.historyRecordingSignal.Get, func(state, _ historyRecordingControl) {
+		recordSignal.Set(state.checked)
+	})
+	ui.Checkbox(recordSignal, "今後の履歴を記録").Disabled(func() bool {
+		return b.historyRecordingSignal.Get().disabled
+	}).OnChange(func() {
+		b.setHistoryRecording(recordSignal.Peek())
+		recordSignal.Set(!b.historyDisabled)
+	})
+	ui.Show(func() bool { return b.historyRecordingSignal.Get().unreadable }, func() {
+		ui.Text("履歴設定を読み込めません。今後の記録を停止し、元ファイルを保護しています。")
+	})
 	period := b.historyPeriod
 	if period == "" {
 		period = "過去24時間"
 	}
-	// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep period in a *ui.Signal and pass it
-	// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	periodSignal := ui.NewSignal(period)
+	selectionRevision := ui.NewSignal(uint64(0))
+	selectionChanged := func() { selectionRevision.Set(selectionRevision.Peek() + 1) }
 	ui.Select(periodSignal, []string{"過去24時間", "過去7日間", "過去30日間", "すべて"}).Label("履歴を消去する期間").Style(s.Width(180)).OnChange(func() {
 		b.historyPeriod = periodSignal.Peek()
 		b.historyErasePending = nil
+		selectionChanged()
 	})
-	selected := historyInPeriod(b.data.History, period, time.Now())
-	ui.Row().Style(s.Wrap(true), s.Gap(8)).Children(func() {
-		ui.Textf("消去対象: %d 件", len(selected))
-		// TODO(mygo 1.0): this handler changes b.historyErasePending, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-		ui.Button("選んだ期間の履歴を消去").Disabled(len(selected) == 0 || b.storeWarning != "").OnClick(func() {
-			b.historyErasePending = slices.Clone(selected)
+	if b.libraryListRevision == nil {
+		b.libraryListRevision = ui.NewSignal(uint64(0))
+	}
+	ui.Dynamic(func() {
+		currentPeriod := periodSignal.Get()
+		b.libraryListRevision.Get()
+		b.footerRevision.Get()
+		selected := historyInPeriod(b.data.History, currentPeriod, time.Now())
+		ui.Row().Style(s.Wrap(true), s.Gap(8)).Children(func() {
+			ui.Textf("消去対象: %d 件", len(selected))
+			ui.Button("選んだ期間の履歴を消去").Disabled(len(selected) == 0 || b.storeWarning != "").OnClick(func() {
+				b.historyErasePending = historyInPeriod(b.data.History, periodSignal.Peek(), time.Now())
+				selectionChanged()
+			})
 		})
 	})
 	ui.Text("記録の停止と保存済み履歴の消去は別操作です。日時不明の既存履歴は「すべて」でのみ消去します。")
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if len(b.historyErasePending) > 0 {
-		ui.Row().Style(s.Wrap(true), s.Gap(8)).Children(func() {
-			ui.Button(fmt.Sprintf("消去を確定（%d件）", len(b.historyErasePending))).OnClick(func() {
-				b.eraseSelectedHistory()
+	ui.Dynamic(func() {
+		selectionRevision.Get()
+		if len(b.historyErasePending) > 0 {
+			ui.Row().Style(s.Wrap(true), s.Gap(8)).Children(func() {
+				ui.Button(fmt.Sprintf("消去を確定（%d件）", len(b.historyErasePending))).OnClick(func() {
+					b.eraseSelectedHistory()
+					selectionChanged()
+				})
+				ui.Button("消去をキャンセル").OnClick(func() {
+					b.historyErasePending = nil
+					selectionChanged()
+				})
 			})
-			ui.Button("消去をキャンセル").OnClick(func() {
-				b.historyErasePending = nil
-			})
-		})
-	}
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if b.historyNotice != "" {
-		ui.Text(b.historyNotice).Role(ui.RoleStatus)
-	}
+		}
+	})
+	ui.Dynamic(func() {
+		b.footerRevision.Get()
+		selectionRevision.Get()
+		b.historyRecordingSignal.Get()
+		if b.historyNotice != "" {
+			ui.Text(b.historyNotice).Role(ui.RoleStatus)
+		}
+	})
 }

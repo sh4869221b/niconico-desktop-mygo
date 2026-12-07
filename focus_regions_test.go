@@ -85,6 +85,7 @@ func TestLoginHelpParticipatesInContentFocusCycle(t *testing.T) {
 		t.Fatal("could not return from the expanded library to the login instructions", err)
 	}
 	b.official, b.officialTarget = true, login // WebView2 startup failed and the native help is still visible.
+	b.updateBrowseSurface()
 	v.Frame()
 	v.Key(ui.Ctrl, ui.KeyL)
 	v.Key(ui.Shift, ui.KeyF6)

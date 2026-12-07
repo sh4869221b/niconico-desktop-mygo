@@ -63,6 +63,7 @@ type browser struct {
 	historySettingsPath, historyPeriod, historyNotice string
 	historySettingsErr                                error
 	historyDisabled                                   bool
+	historyRecordingSignal                            *ui.Signal[historyRecordingControl]
 	historySettingsChecked                            time.Time
 	historySettingPending                             bool
 	historyErasePending                               []entry
@@ -117,6 +118,7 @@ type browser struct {
 	commentNGSaves               *commentNGSaver
 	nativeVolume                 float64
 	statusAnnouncements          []string
+	loginToolbarRevision         *ui.Signal[uint64]
 	announcedResult              string
 	announcedResultEpoch         uint64
 	nativeDisplay                nativeDisplayPreferences
@@ -223,12 +225,7 @@ func (b *browser) start(initial string) {
 	b.catalog = newCatalog(func(target string) (*http.Cookie, error) {
 		return readSessionCookie(b.session.Cookies.List, target, time.Now())
 	})
-	b.thumbnails = newThumbnails(func() {
-		if !b.closed {
-			// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
-			b.win.Invalidate()
-		}
-	})
+	b.thumbnails = newThumbnails(nil)
 	b.win.OnClosed(func() {
 		b.closed = true
 		removeQuitListener()
@@ -395,6 +392,7 @@ func (b *browser) attachOfficial() {
 		raw := p.URL()
 		if !b.playOfficialLink(view, raw, true) && b.loaded && raw != b.source {
 			b.source = raw
+			b.footerChanged()
 			b.showSearchRoute(routeFor(raw))
 			b.win.Invalidate()
 		}
@@ -627,6 +625,7 @@ func (b *browser) updateOfficialPinTitle() {
 func (b *browser) finishOfficialPage(raw string) {
 	b.source, b.loaded = raw, nicourl.ParseNavigation(raw) != nil
 	b.officialLoading = false
+	b.footerChanged()
 	b.updateOfficialPinTitle()
 }
 
@@ -741,11 +740,10 @@ func (b *browser) draw() {
 	if b.settingsOpen == nil {
 		b.settingsOpen = ui.NewSignal(b.showPlaybackSettings)
 	}
-	c.SetTheme(b.themeCache.theme(c.Theme()))
 	ui.Shortcut(0, ui.KeyF6, func() { b.focusRegionShortcut(false) })
 	ui.Shortcut(ui.Shift, ui.KeyF6, func() { b.focusRegionShortcut(true) })
 
-	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
+	ui.Themed(func() *ui.Theme { return b.themeCache.theme(c.Theme()) }).Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
 		b.toolbar()
 		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if b.saveCloseNotice != "" {
@@ -789,10 +787,12 @@ func (b *browser) draw() {
 				}
 			})
 		})
-		if b.footerRevision == nil {
-			b.footerRevision = ui.NewSignal(uint64(0))
-		}
 		ui.DynamicOn(b.footerRevision.Get, func(uint64) {
+			for _, message := range b.statusAnnouncements {
+				c.Announce(message)
+			}
+			clear(b.statusAnnouncements)
+			b.statusAnnouncements = b.statusAnnouncements[:0]
 			savingLibrary := b.librarySaves != nil && b.librarySaves.pending != 0
 			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if savingLibrary || b.undoRemoval != nil || b.ngReadWarning != "" || b.status != "" || b.storeWarning != "" || b.official && b.commentLanguageWarning {
@@ -819,11 +819,6 @@ func (b *browser) draw() {
 		})
 
 	})
-	for _, message := range b.statusAnnouncements {
-		c.Announce(message)
-	}
-	clear(b.statusAnnouncements)
-	b.statusAnnouncements = b.statusAnnouncements[:0]
 }
 
 func (b *browser) footerChanged() {
@@ -834,10 +829,10 @@ func (b *browser) footerChanged() {
 
 func (b *browser) reportStatus(message string) {
 	b.status = message
-	b.footerChanged()
 	if message != "" {
 		b.statusAnnouncements = append(b.statusAnnouncements, message)
 	}
+	b.footerChanged()
 	if b.win != nil {
 		// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 		b.win.Invalidate()
@@ -852,6 +847,9 @@ func (b *browser) officialPage() *mygo.Page {
 }
 
 func (b *browser) toolbar() {
+	if b.footerRevision == nil {
+		b.footerRevision = ui.NewSignal(uint64(0))
+	}
 	if b.sidebarLayout == nil {
 		b.updateSidebar()
 	}
@@ -940,25 +938,46 @@ func (b *browser) toolbar() {
 				}
 				b.updateSidebar()
 			})
-			ui.Button("結果へ移動").Disabled(b.official && !b.loginHelp).Tooltip("本文へ移動（F6 で領域間を移動、Shift+F6 で逆順）").OnClick(func() {
+			ui.Button("結果へ移動").Disabled(func() bool { surface := b.surface.Get(); return surface.official && !surface.loginHelp }).Tooltip("本文へ移動（F6 で領域間を移動、Shift+F6 で逆順）").OnClick(func() {
 				b.focusResults()
 			})
 			ui.Button("マイリスト").OnClick(func() {
 				b.navigate(mylists)
 			})
-			pin, canPin := makeEntry(b.current(), "")
-			pinLabel := "☆ 登録"
-			if canPin && slices.ContainsFunc(b.data.Pins, func(item entry) bool { return item.URL == pin.URL }) {
-				pinLabel = "★ 登録済み"
+			if b.catalogRevision == nil {
+				b.catalogRevision = ui.NewSignal(uint64(0))
 			}
-			ui.Button(pinLabel).Tooltip("表示中のページを登録").Disabled(!canPin).OnClick(func() {
-				b.pinCurrent()
-			})
-			ui.Button("go-nico-list用URLをコピー").Tooltip("go-nico-list用のURLをコピー").Disabled(goNicoListURL(b.current()) == "").OnClick(func() {
-				b.copyCurrent()
-			})
-			target, label := ordinaryShareURL(b.current())
-			ui.Button(label).Disabled(target == "").OnClick(func() {
+			if b.libraryListRevision == nil {
+				b.libraryListRevision = ui.NewSignal(uint64(0))
+			}
+			current := func() string {
+				b.surface.Get()
+				b.catalogRevision.Get()
+				b.footerRevision.Get()
+				return b.current()
+			}
+			ui.Button(func() string {
+				b.libraryListRevision.Get()
+				pin, ok := makeEntry(current(), "")
+				if ok && slices.ContainsFunc(b.data.Pins, func(item entry) bool { return item.URL == pin.URL }) {
+					return "★ 登録済み"
+				}
+				return "☆ 登録"
+			}).Tooltip("表示中のページを登録").Disabled(func() bool {
+				_, canPin := makeEntry(current(), "")
+				return !canPin
+			}).OnClick(b.pinCurrent)
+			ui.Button("go-nico-list用URLをコピー").Tooltip("go-nico-list用のURLをコピー").Disabled(func() bool {
+				return goNicoListURL(current()) == ""
+			}).OnClick(b.copyCurrent)
+			ui.Button(func() string {
+				_, label := ordinaryShareURL(current())
+				return label
+			}).Disabled(func() bool {
+				target, _ := ordinaryShareURL(current())
+				return target == ""
+			}).OnClick(func() {
+				target, _ := ordinaryShareURL(b.current())
 				copyURL(target, b.reportStatus)
 			})
 			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
@@ -975,26 +994,36 @@ func (b *browser) toolbar() {
 			})
 			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if b.loginState == loginAuthenticated {
+			if b.loginToolbarRevision == nil {
+				b.loginToolbarRevision = ui.NewSignal(uint64(0))
+			}
+			ui.Show(func() bool {
+				b.loginToolbarRevision.Get()
+				return b.loginState == loginAuthenticated
+			}, func() {
 				ui.Button("アカウント").OnClick(func() { b.navigate(accountSettings) })
-			}
-			loginLabel := "ログイン"
-			if b.loginRequired {
-				loginLabel = "ニコニコにログイン"
-			}
-			ui.Button(loginLabel).OnClick(func() {
-				b.navigate(login)
 			})
-			status := b.loginState
-			if b.loginBusy {
-				status = loginChecking
-			} else if b.loginCheckUncertain && !b.loginRequired {
-				status = loginUnknown
-			}
-			ui.Text(status.label()).Role(ui.RoleStatus).Style(s.TextColor(s.Palette.TextMuted))
-			ui.Button("再確認").Label("ログイン状態を再確認").Disabled(b.loginBusy).OnClick(func() {
-				b.checkLogin()
-			})
+			ui.Button(func() string {
+				b.loginToolbarRevision.Get()
+				if b.loginRequired {
+					return "ニコニコにログイン"
+				}
+				return "ログイン"
+			}).OnClick(func() { b.navigate(login) })
+			ui.Text(func() string {
+				b.loginToolbarRevision.Get()
+				if b.loginBusy {
+					return loginChecking.label()
+				}
+				if b.loginCheckUncertain && !b.loginRequired {
+					return loginUnknown.label()
+				}
+				return b.loginState.label()
+			}).Role(ui.RoleStatus).Style(s.TextColor(s.Palette.TextMuted))
+			ui.Button("再確認").Label("ログイン状態を再確認").Disabled(func() bool {
+				b.loginToolbarRevision.Get()
+				return b.loginBusy
+			}).OnClick(b.checkLogin)
 		})
 	})
 }

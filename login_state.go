@@ -72,10 +72,17 @@ func (e *loginEvidence) accepts(ticket uint64) bool {
 	return ticket > e.applied && ticket >= e.barrier
 }
 
+func (b *browser) loginToolbarChanged() {
+	if signal := b.loginToolbarRevision; signal != nil {
+		signal.Set(signal.Peek() + 1)
+	}
+}
+
 func (b *browser) setLoginFromEvidence(ticket uint64, state loginState) bool {
 	if !b.loginEvidence.accepts(ticket) {
 		return false
 	}
+	defer b.loginToolbarChanged()
 	b.loginCheckUncertain = state == loginUnknown
 	if b.loginCheckUncertain {
 		return false
@@ -99,6 +106,7 @@ func (b *browser) requireLogin(ticket uint64) bool {
 		return false
 	}
 	b.loginRequired = true
+	b.loginToolbarChanged()
 	if b.win != nil {
 		b.win.Invalidate()
 	}
@@ -151,6 +159,7 @@ func (b *browser) ownListLoginResult(ticket uint64, err error) (result error, re
 			// Discard these rows even when both requests succeeded.
 			if b.loginState == loginGuest {
 				b.loginRequired = true
+				b.loginToolbarChanged()
 				return errSignIn, false
 			}
 			return nil, true
@@ -174,6 +183,7 @@ func (b *browser) checkLogin() {
 	epoch := b.epoch
 	catalog := b.catalog
 	b.loginBusy = true
+	b.loginToolbarChanged()
 	if b.win != nil {
 		b.win.Invalidate()
 	}
@@ -186,6 +196,7 @@ func (b *browser) checkLogin() {
 			}
 			b.loginCancel = nil
 			b.loginBusy = false
+			defer b.loginToolbarChanged()
 			applied := b.setLoginFromEvidence(ticket, state)
 			if applied && state == loginAuthenticated && b.epoch == epoch && b.ownListOpen() && b.resultErr != nil {
 				b.refreshNative()

@@ -90,7 +90,7 @@ func TestNativeCommentsStartOnlyWhenDisplayed(t *testing.T) {
 					t.Fatalf("before first draw: %d comment requests, want %d", got, test.requestsBeforeDraw)
 				}
 				view := ui.NewTesterWith(func() { b.drawPlayer(p) }, 960, 560,
-					ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: test.reduce}})
+					ui.TesterOptions{ReduceMotion: test.reduce})
 				pump()
 				view.Frame()
 				if got := requests(); got != test.requestsAfterDraw {

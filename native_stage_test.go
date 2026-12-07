@@ -48,6 +48,7 @@ func TestNativeFailureOffersRetryAndRetainsState(t *testing.T) {
 	}
 	n.loadingStream = true
 	n.cancel = context.CancelFunc(func() {})
+	p.updateNativeView()
 	v.Frame()
 	if _, ok := v.Find("独自プレーヤーで再試行"); ok {
 		t.Fatal("retry offered while already loading")

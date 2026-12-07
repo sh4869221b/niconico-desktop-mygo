@@ -88,7 +88,7 @@ func TestSearchTagAvailabilityThroughBrowseUI(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				b.result = p
+				b.presentNativeResult(p, nil)
 				view.Frame()
 				wantMode, wantNotice := "公開検索", "公開検索の結果です。"
 				if endpoint == "スナップショット" {
@@ -120,10 +120,11 @@ func TestSearchTagAvailabilityThroughBrowseUI(t *testing.T) {
 				if r.kind != screenVideo || r.key != "sm9" {
 					t.Fatalf("detail action opened %+v", r)
 				}
-				b.result, err = c.load(t.Context(), r)
+				p, err = c.load(t.Context(), r)
 				if err != nil {
 					t.Fatal(err)
 				}
+				b.presentNativeResult(p, nil)
 				view.Frame()
 				if _, ok := view.AccessNamed("タグ検索 " + detailTag); !ok || detailCalls != 1 {
 					t.Fatalf("detail tag not visible, requests %d: %v", detailCalls, view.Texts())
