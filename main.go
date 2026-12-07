@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -136,20 +135,6 @@ type browser struct {
 	searchSortPath, searchSortNotice string
 	searchDefault                    searchSortPreference
 	pendingSearchOrders              map[string]*searchSortPreference
-}
-
-func main() {
-	mygo.App.SetName(appName)
-	b := &browser{index: -1, showLibrary: true}
-	initial := home
-	if len(os.Args) > 1 && nicourl.ParseNavigation(os.Args[1]) != nil {
-		initial = os.Args[1]
-	}
-	mygo.App.WhenReady(func() { b.start(initial) })
-	if err := mygo.App.Run(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
 }
 
 func (b *browser) start(initial string) {

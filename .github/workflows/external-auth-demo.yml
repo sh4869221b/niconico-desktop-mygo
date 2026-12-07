@@ -1,0 +1,47 @@
+name: External browser and native authentication demo
+
+on:
+  push:
+    branches: [codex/external-browser-auth-test]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-demo:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      GOARCH: amd64
+      CGO_ENABLED: "0"
+      DEMO_TAGS: mygo_external_auth_demo mygo_nowebview
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+      - name: Test the native and browser flows
+        run: go test -mod=readonly "-tags=$env:DEMO_TAGS" ./... github.com/egoist/mygo/ui
+      - name: Build and package without WebView2
+        run: |
+          $deps = go list -mod=readonly "-tags=$env:DEMO_TAGS" -deps .
+          if ($LASTEXITCODE -ne 0 -or ($deps -match '/internal/webview2($|/)')) {
+            throw 'Could not verify that WebView2 was excluded.'
+          }
+          New-Item -ItemType Directory demo, demo-bundle | Out-Null
+          $exe = 'demo/NiconicoDesktopMyGo-auth-demo.exe'
+          go build -mod=readonly -trimpath "-tags=$env:DEMO_TAGS" "-ldflags=-H=windowsgui -s -w" -o $exe .
+          if ($LASTEXITCODE -ne 0) { throw 'Demo build failed.' }
+          Copy-Item docs/auth-demo.md,third_party -Destination demo -Recurse
+          $zip = 'demo-bundle/NiconicoDesktopMyGo-auth-demo-win-x64.zip'
+          Compress-Archive -Path demo/* -DestinationPath $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $(Split-Path $zip -Leaf)" | Tee-Object -FilePath demo-bundle/SHA256SUMS.txt
+          Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP/auth-demo-unpacked"
+          ./tools/releasecheck/smoke.ps1 "$env:RUNNER_TEMP/auth-demo-unpacked/NiconicoDesktopMyGo-auth-demo.exe" 'Niconico Desktop MyGo - Authentication Demo'
+          ./tools/releasecheck/auth-demo-smoke.ps1 "$env:RUNNER_TEMP/auth-demo-unpacked/NiconicoDesktopMyGo-auth-demo.exe"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: NiconicoDesktopMyGo-auth-demo-win-x64
+          path: demo-bundle/
+          if-no-files-found: error
