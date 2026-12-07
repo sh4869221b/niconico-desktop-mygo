@@ -346,3 +346,6 @@ func bindFloat[V FloatValue](v V, set func(float64)) {
 		set(anyFloat(x))
 	}
 }
+
+// Batch publishes related signal changes before their observers run.
+func Batch(fn func()) { reactive.Batch(fn) }

@@ -566,7 +566,8 @@ func (p *VideoPlayer) tickDecoder(now time.Time) {
 	p.show(p.cur)
 	if p.moving && p.head < p.end {
 		p.due = now.Add(p.untilNext())
-		p.schedule(p.untilNext())
+		// A long still frame must still publish the playback clock.
+		p.schedule(min(p.untilNext(), 250*time.Millisecond))
 	}
 }
 

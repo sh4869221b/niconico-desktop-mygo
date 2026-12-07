@@ -16,6 +16,11 @@ import (
 // TODO(mygo 1.0): ui.SliderScrub is not in 1.0: see docs/ui/migration.md
 // TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 type nativePlayer struct {
+	ngNoticeSignal   *ui.Signal[string]
+	metadataRevision *ui.Signal[uint64]
+	qualityControl   ui.Element
+	focusQuality     bool
+
 	cancel                context.CancelFunc
 	stream                *ui.VideoPlayer
 	relay                 *hlsRelay
@@ -330,7 +335,7 @@ func (b *browser) drawNativePlayer(p *playerWindow, n *nativePlayer, c *ui.Conte
 			ui.Text(p.progressSaveNotice).Role(ui.RoleStatus)
 		}
 		// TODO(mygo 1.0): .MaxHeight(h * 0.15) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.MaxHeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.ScrollView().Key("player-toolbar").Style(style.Width(style.Fill), style.MaxHeight(h*0.15), style.NoShrink(true)).Children(func() {
+		ui.ScrollView().Key("player-toolbar").Style(style.Width(style.Fill), style.MaxHeight(h*0.20), style.NoShrink(true)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Padding(8, 12), style.Gap(8), style.Wrap(true), style.Align(style.Center)).Children(func() {
 				ui.Text("独自プレーヤー（試験版）").Style(style.FontWeight(style.Bold))
 				b.drawNativeQuality(p, n, b.switchNativeQuality)
@@ -509,7 +514,9 @@ func (b *browser) drawNativePlayer(p *playerWindow, n *nativePlayer, c *ui.Conte
 		}
 		body.Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0), style.Gap(8), style.Padding(0, 8), style.Align(style.Stretch)).Children(func() {
 			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0)).Children(func() {
-				b.drawNativeVideoInfo(n, h, p.previousViewAt)
+				ui.DynamicOn(n.metadataState().Get, func(uint64) {
+					b.drawNativeVideoInfo(n, h, p.previousViewAt)
+				})
 				drawNativeVideo(n)
 			})
 			if n.hideCommentPanel {
@@ -756,6 +763,7 @@ func (b *browser) drawNativeVideoInfo(n *nativePlayer, height float32, previousV
 				// TODO(mygo 1.0): this handler changes n.showOverview, b.nativeDisplay.ShowOverview, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 				ui.Button(label).Key("overview-toggle").Checked(n.showOverview).OnClick(func() {
 					n.showOverview = !n.showOverview
+					n.metadataChanged()
 					b.nativeDisplay.ShowOverview = n.showOverview
 					b.saveNativeDisplay()
 				})

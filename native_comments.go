@@ -92,10 +92,10 @@ func (b *browser) applyPendingCommentNG(n *nativePlayer) {
 	change := queuedCommentNGEdit{edit: edit, origin: n, title: title, at: time.Now()}
 	if q := b.commentNGSaves; q != nil {
 		if len(q.pending) >= maxPendingCommentNGEdits {
-			n.ngNotice = "NG設定の保存を待っています。完了してから再試行してください。"
+			n.setNGNotice("NG設定の保存を待っています。完了してから再試行してください。")
 			return
 		}
-		n.ngNotice = "NG設定を保存しています…"
+		n.setNGNotice("NG設定を保存しています…")
 		q.pending = append(q.pending, change)
 		b.startNextCommentNGSave()
 		return
@@ -105,12 +105,16 @@ func (b *browser) applyPendingCommentNG(n *nativePlayer) {
 }
 
 func (b *browser) finishCommentNGSave(n *nativePlayer, edit commentNGEdit, latest commentNG, err error) {
+	ui.Batch(func() { b.publishCommentNGSave(n, edit, latest, err) })
+}
+
+func (b *browser) publishCommentNGSave(n *nativePlayer, edit commentNGEdit, latest commentNG, err error) {
 	if err != nil {
 		const message = "NG設定を保存できませんでした。"
 		if n == nil {
 			b.reportStatus(message)
 		} else {
-			n.ngNotice = message
+			n.setNGNotice(message)
 		}
 		b.invalidateCommentNGViews()
 		return
@@ -140,13 +144,15 @@ func (b *browser) finishCommentNGSave(n *nativePlayer, edit commentNGEdit, lates
 			}
 			n.commentSelection.Set(key)
 		}
-		if next >= 0 && n.commentList != nil {
+		n.focusCommentList = next >= 0
+		if n.focusCommentList && n.commentList != nil && n.commentList.Valid() {
 			n.commentList.Reveal(next, 0, 24)
+			n.commentList.Focus()
+			n.focusCommentList = false
 		}
-		n.focusCommentList = len(n.commentRows) != 0
-		n.ngNotice = "NGに登録しました。" + commentNGScope(edit.author)
+		n.setNGNotice("NGに登録しました。" + commentNGScope(edit.author))
 	} else {
-		n.ngNotice = "NGを解除しました。"
+		n.setNGNotice("NGを解除しました。")
 	}
 }
 
@@ -212,25 +218,30 @@ func (b *browser) drawCommentPanel(n *nativePlayer, position func() time.Duratio
 		})
 	})
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if n.ngNotice != "" {
-		ui.Text(n.ngNotice).Style(s.TextColor(s.Palette.TextMuted)).Role(ui.RoleStatus)
+	if n.ngNoticeSignal == nil {
+		n.ngNoticeSignal = ui.NewSignal(n.ngNotice)
 	}
+	ui.Show(func() bool { return n.ngNoticeSignal.Get() != "" }, func() {
+		ui.Text(n.ngNoticeSignal).Style(s.TextColor(s.Palette.TextMuted)).Role(ui.RoleStatus)
+	})
 	if n.manageNG {
 		b.drawCommentNG(n)
 		return
 	}
 	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if n.commentsFailed {
-		ui.Button("コメントを再取得").Disabled(n.commentsLoading).OnClick(func() {
+	metadata := n.metadataState()
+	ui.Show(func() bool { metadata.Get(); return n.commentsFailed }, func() {
+		ui.Button("コメントを再取得").Disabled(func() bool { metadata.Get(); return n.commentsLoading }).OnClick(func() {
 			b.fetchNativeComments(b.player, n)
 		})
-	}
+	})
 	if n.commentItems == nil {
 		n.commentItems = ui.NewSignalFunc(slices.Clone(n.commentRows), slices.Equal)
 		n.commentSelection = ui.NewSignal(-1)
 	}
 	ui.Text(func() string {
+		metadata.Get()
 		rows := n.commentItems.Get()
 		if n.commentNotice == "" && len(rows) == 0 {
 			return "表示できるコメントはありません。"
@@ -339,6 +350,13 @@ func (b *browser) drawCommentPanel(n *nativePlayer, position func() time.Duratio
 	if n.focusCommentList {
 		list.Focus()
 		n.focusCommentList = false
+	}
+}
+
+func (n *nativePlayer) setNGNotice(message string) {
+	n.ngNotice = message
+	if n.ngNoticeSignal != nil {
+		n.ngNoticeSignal.Set(message)
 	}
 }
 

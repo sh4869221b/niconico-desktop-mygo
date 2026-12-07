@@ -5,7 +5,29 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 )
+
+func (n *nativePlayer) metadataState() *ui.Signal[uint64] {
+	if n.metadataRevision == nil {
+		n.metadataRevision = ui.NewSignal(uint64(0))
+	}
+	return n.metadataRevision
+}
+
+func (n *nativePlayer) metadataChanged() {
+	if n.metadataRevision != nil {
+		n.metadataRevision.Set(n.metadataRevision.Peek() + 1)
+	}
+}
+
+func (n *nativePlayer) acceptCommentData(data *nativeCommentData, blocked map[commentAuthor]bool) {
+	n.stagedComments = data
+	if n.stream != nil {
+		n.installComments(blocked)
+	}
+	n.metadataChanged()
+}
 
 func (b *browser) acceptsNativeMetadata(p *playerWindow, n *nativePlayer, tag bool, generation uint64) bool {
 	if b.closed || p == nil || b.player != p || p.native != n || n.metadataCtx == nil || n.metadataCtx.Err() != nil || routeFor(p.target).link != n.metadataRoute.link {
@@ -25,6 +47,7 @@ func (b *browser) fetchNativeTags(p *playerWindow, n *nativePlayer) {
 	generation := n.tagGeneration
 	n.tagLoading = true
 	n.tagNotice = "タグを読み込んでいます…"
+	n.metadataChanged()
 	go func() {
 		ctx, cancel := context.WithTimeout(n.metadataCtx, 25*time.Second)
 		defer cancel()
@@ -38,7 +61,7 @@ func (b *browser) fetchNativeTags(p *playerWindow, n *nativePlayer) {
 			if err != nil {
 				n.tagNotice = "タグを取得できませんでした。"
 			}
-			p.win.Invalidate()
+			n.metadataChanged()
 		})
 	}()
 }
@@ -68,6 +91,7 @@ func (b *browser) fetchNativeComments(p *playerWindow, n *nativePlayer) {
 	generation := n.commentGeneration
 	n.commentsLoading = true
 	n.commentNotice = "コメントを読み込んでいます…"
+	n.metadataChanged()
 	go func() {
 		ctx, cancel := context.WithTimeout(n.metadataCtx, 25*time.Second)
 		defer cancel()
@@ -85,13 +109,7 @@ func (b *browser) fetchNativeComments(p *playerWindow, n *nativePlayer) {
 				return
 			}
 			n.commentsLoading, n.commentsFailed = false, err != nil
-			n.stagedComments = details
-			if n.stream != nil {
-				n.installComments(b.commentNG.blocked)
-			}
-			if p.win != nil {
-				p.win.Invalidate()
-			}
+			n.acceptCommentData(details, b.commentNG.blocked)
 		})
 	}()
 }

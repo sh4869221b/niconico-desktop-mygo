@@ -29,7 +29,7 @@ func TestMetadataRetryControlsPreservePlaybackAndBrowsing(t *testing.T) {
 			t.Fatalf("missing %s", label)
 		}
 	}
-	n.stagedComments = &nativeCommentData{rows: []timedComment{{Body: "retried"}}}
+	n.acceptCommentData(&nativeCommentData{rows: []timedComment{{Body: "retried"}}}, b.commentNG.blocked)
 	v.Frame()
 	if s.Position() != 12*time.Second || s.Playing() || !n.follow.manual || len(n.commentRows) != 1 {
 		t.Fatal("installing retry results disturbed playback/manual browsing")
