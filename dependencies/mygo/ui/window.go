@@ -122,6 +122,7 @@ func (v *Content) AttachContent(conn *surface.Conn) {
 	}
 	conn.Changed = func() {
 		h.direction()
+		e.refreshPausedVideos()
 		e.wake()
 	}
 	conn.Handle = e.handle

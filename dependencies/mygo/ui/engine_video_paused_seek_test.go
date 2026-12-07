@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/internal/media"
+	"github.com/egoist/mygo/style"
 )
 
 type silentSeekPicture struct {
@@ -15,6 +16,8 @@ type silentSeekPicture struct {
 
 func (*silentSeekPicture) SetWake(func())              {}
 func (*silentSeekPicture) Pause()                      {}
+func (*silentSeekPicture) Duration() time.Duration     { return time.Hour }
+func (*silentSeekPicture) Position() time.Duration     { return 0 }
 func (*silentSeekPicture) Close() error                { return nil }
 func (*silentSeekPicture) Interval() time.Duration     { return time.Second / 30 }
 func (*silentSeekPicture) State() (media.State, error) { return media.Ready, nil }
@@ -37,9 +40,9 @@ func TestPausedVideoPollsLatePictureOnKeyboardOrNeutralRedraw(t *testing.T) {
 		stream := NewEngineVideoPlayer(e)
 		stream.Pause()
 		keySeen := false
-		window := NewTester(func(c *Context) {
-			keySeen = keySeen || c.Shortcut(0, KeyF9)
-			Video(c, stream).Fill()
+		window := NewTester(func() {
+			Shortcut(0, KeyF9, func() { keySeen = true })
+			Video(stream).Style(style.Width(style.Fill), style.Height(style.Fill))
 		}, 100, 100)
 		if !stream.Ready() || e.transfers != 1 {
 			t.Fatalf("initial picture not shown: %+v", e)
@@ -55,6 +58,7 @@ func TestPausedVideoPollsLatePictureOnKeyboardOrNeutralRedraw(t *testing.T) {
 		if f9 {
 			window.Key(0, KeyF9)
 		} else {
+			window.e.refreshPausedVideos() // The same path as Window.Invalidate.
 			window.Frame()
 		}
 		if e.transfers != 2 || e.seeks != 1 || e.plays != 0 || !stream.Paused() || keySeen != f9 {
@@ -94,7 +98,7 @@ func TestPausedVideoRequestsAcceptedSeekPictureWithoutInput(t *testing.T) {
 	stream := NewEngineVideoPlayer(e)
 	defer stream.Close()
 	stream.Pause()
-	window := NewTester(func(c *Context) { Video(c, stream).Fill() }, 100, 100)
+	window := NewTester(func() { Video(stream).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 100, 100)
 	stream.Seek(566 * time.Second)
 	window.Frame() // Seek's initial redraw did not have a new picture.
 	e.ready = true // Backend becomes ready silently and has no land event.

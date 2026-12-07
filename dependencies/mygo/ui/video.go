@@ -469,15 +469,38 @@ func (p *VideoPlayer) tick() {
 	p.publish()
 }
 
+// refreshPausedVideos checks only an unresolved paused seek on an explicit
+// redraw or keyboard action. An idle window need not poll a silent engine.
+func (e *engine) refreshPausedVideos() {
+	videos, _ := e.videos.(*[]*VideoPlayer)
+	if videos == nil {
+		return
+	}
+	for _, player := range *videos {
+		if player.e == e && !player.closed && player.eng != nil && player.paused &&
+			!player.sought && player.err == nil && e.clock().Before(player.seekLast) {
+			player.schedule(0)
+		}
+	}
+}
+
+func (p *VideoPlayer) engineNow() time.Time {
+	if p.e != nil {
+		return p.e.clock()
+	}
+	return time.Now()
+}
+
 // tickEngine shows the picture the system's engine has due.
 func (p *VideoPlayer) tickEngine() {
 	v := p.eng
+	now := p.engineNow()
 	state, err := v.State()
 	if state == media.Ended && p.loop {
 		state = media.Ready
 	}
 	p.state, p.err = state, err
-	if pic, changed, ok := v.Frame(time.Now()); ok {
+	if pic, changed, ok := v.Frame(now); ok {
 		p.ready = true
 		if changed {
 			p.bmp.showPicture(pic)
@@ -496,7 +519,6 @@ func (p *VideoPlayer) tickEngine() {
 	}
 	// Its interval only once loaded: an engine may learn the video's rate
 	// as it loads.
-	now := time.Now()
 	seeking := now.Before(p.seekUntil) || !p.sought && p.err == nil && now.Before(p.seekLast)
 	switch {
 	case p.Playing() && !p.held && p.state != media.Loading:
@@ -505,7 +527,15 @@ func (p *VideoPlayer) tickEngine() {
 		} else if seeking {
 			p.schedule(16 * time.Millisecond)
 		}
-	case seeking || p.preparing != nil && p.err == nil && p.startImage == nil:
+	case p.preparing != nil && p.err == nil && p.startImage == nil:
+		p.schedule(16 * time.Millisecond)
+	case p.paused && !p.sought && p.err == nil:
+		if seeker, ok := v.(media.PausedSeeker); ok {
+			if delay := seeker.PausedSeekFrameDelay(now); delay > 0 {
+				p.schedule(delay)
+			}
+		}
+	case seeking && !p.paused:
 		p.schedule(16 * time.Millisecond)
 	}
 }
@@ -796,7 +826,7 @@ func (p *VideoPlayer) ConfirmedPosition() (time.Duration, bool) {
 	if engine, ok := p.eng.(interface{ ConfirmedPosition() (time.Duration, bool) }); ok {
 		return engine.ConfirmedPosition()
 	}
-	if p.eng != nil && !p.sought && time.Now().Before(p.seekLast) {
+	if p.eng != nil && !p.sought && p.engineNow().Before(p.seekLast) {
 		return 0, false
 	}
 	return p.Position(), true
@@ -815,7 +845,7 @@ func (p *VideoPlayer) Seek(d time.Duration) {
 		} else {
 			p.eng.Seek(max(d, 0))
 		}
-		now := time.Now()
+		now := p.engineNow()
 		p.seekUntil, p.seekLast, p.sought = now.Add(time.Second), now.Add(10*time.Second), false
 		if p.state == media.Ended {
 			p.state = media.Ready

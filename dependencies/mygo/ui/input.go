@@ -378,6 +378,7 @@ func (e *engine) event(ev platform.SurfaceEvent) bool {
 		e.byFinger = ev.Touch
 	case platform.KeyPressed:
 		e.byFinger = false
+		defer e.refreshPausedVideos()
 		fallthrough
 	case platform.TextInput, platform.SurfaceCommand:
 		if e.touch != nil {
