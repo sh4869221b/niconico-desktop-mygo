@@ -17,6 +17,7 @@ const webTitleDOMInterval = 2 * time.Second
 const maxTitleLookups = 3
 
 type playerWindow struct {
+	nativeView             *ui.Signal[nativeViewState]
 	themeCache             appThemeCache
 	win                    *mygo.Window
 	view                   *mygo.WebView

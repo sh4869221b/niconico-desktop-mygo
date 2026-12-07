@@ -86,6 +86,9 @@ func (b *browser) fetchNativeComments(p *playerWindow, n *nativePlayer) {
 			}
 			n.commentsLoading, n.commentsFailed = false, err != nil
 			n.stagedComments = details
+			if n.stream != nil {
+				n.installComments(b.commentNG.blocked)
+			}
 			if p.win != nil {
 				p.win.Invalidate()
 			}

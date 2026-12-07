@@ -25,8 +25,10 @@ var version = "dev"
 
 // TODO(mygo 1.0): ui.Element is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
 type browser struct {
-	surface      *ui.Signal[browseSurface]
-	settingsOpen *ui.Signal[bool]
+	libraryListRevision *ui.Signal[uint64]
+	catalogRevision     *ui.Signal[uint64]
+	surface             *ui.Signal[browseSurface]
+	settingsOpen        *ui.Signal[bool]
 
 	themeCache                    appThemeCache
 	win                           *mygo.Window

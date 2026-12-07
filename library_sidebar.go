@@ -1,66 +1,59 @@
 package main
 
 import (
+	"fmt"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"slices"
 )
 
-// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
-// TODO(mygo 1.0): a ui.ScrollState is made with ui.NewScrollState() and bound with .TrackScroll(state); read its X(), Y(), MaxX() and MaxY(), and scroll with state.ScrollTo(x, y) (math.MaxFloat32 is the end)
 type libraryList struct {
 	key    libraryResultKey
-	list   ui.ListState
-	scroll ui.ScrollState
-	items  []entry
-	cached bool
+	scroll *ui.ScrollState
 }
 
 func (b *browser) invalidateLibraryLists() {
-	b.pinnedLibrary.cached = false
-	b.watchedLibrary.cached = false
+	if b.libraryListRevision != nil {
+		b.libraryListRevision.Set(b.libraryListRevision.Peek() + 1)
+	}
 }
 
 func (b *browser) drawLibraryList(kind string) {
 	history, expanded := b.history, b.libraryExpanded
-	items, view := b.data.Pins, &b.pinnedLibrary
+	view := &b.pinnedLibrary
 	if history {
-		items, view = b.data.History, &b.watchedLibrary
+		view = &b.watchedLibrary
 	}
 	key := libraryResultKey{history, normalizeLibraryQuery(b.libraryQuery), kind}
-	if view.key != key {
-		*view = libraryList{key: key}
+	if view.scroll == nil || view.key != key {
+		*view = libraryList{key: key, scroll: ui.NewScrollState()}
 	}
-	if !view.cached {
-		// Keep a snapshot while row callbacks run. A callback can edit the
-		// library in the same frame through the synchronous save path.
-		updated := filterLibrary(items, key.query, kind)
-		if len(updated) == 0 ||
-			(view.scroll.Y == 0 && len(view.items) != 0 && updated[0].URL != view.items[0].URL) {
-			view.list.ScrollTo(0, s.Start)
+	if b.libraryListRevision == nil {
+		b.libraryListRevision = ui.NewSignal(uint64(0))
+	}
+	items := func() []entry {
+		b.libraryListRevision.Get()
+		if history {
+			return b.data.History
 		}
-		view.items = updated
-		view.cached = true
+		return b.data.Pins
 	}
-	visible := view.items
-	ui.Textf("%d / %d 件", len(visible), len(items)).Style(s.TextColor(s.Palette.TextMuted))
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if len(visible) == 0 {
-		notice := "条件に一致する項目はありません。"
-		if len(items) == 0 {
-			notice = "視聴履歴はありません。"
-			if !history {
-				notice = "動画や検索結果を開き、上の「☆ 登録」でここに保存できます。"
+	visible := ui.NewMemoFunc(func() []entry { return filterLibrary(items(), key.query, kind) }, slices.Equal)
+	ui.Text(func() string { return fmt.Sprintf("%d / %d 件", len(visible.Get()), len(items())) }).Style(s.TextColor(s.Palette.TextMuted))
+	ui.Show(func() bool { return len(visible.Get()) == 0 }, func() {
+		ui.Text(func() string {
+			if len(items()) != 0 {
+				return "条件に一致する項目はありません。"
 			}
-		}
-		ui.Text(notice).Style(s.TextColor(s.Palette.TextMuted))
-		return
-	}
-	view.list.Key = func(i int) any { return visible[i].URL }
-	// TODO(mygo 1.0): ui.List takes the items and a key in 1.0, not a *ListState: ui.List(items, func(it T) K { … }, func(it T, r ui.ListRow) { … }); what ListState held are the list's methods (.Select, .SelectMany, .FollowEnd, .RowHeight…)
-	ui.List(&view.list, len(visible), func(i int) {
-		b.drawLibraryEntry(visible[i], history, expanded)
-	}).Key(key).
-		TrackScroll(&view.scroll).Style(s.Grow(1), s.MinHeight(0), s.Gap(4))
+			if history {
+				return "視聴履歴はありません。"
+			}
+			return "動画や検索結果を開き、上の「☆ 登録」でここに保存できます。"
+		}).Style(s.TextColor(s.Palette.TextMuted))
+	})
+	ui.List(visible, func(item entry) string { return item.URL }, func(item entry, _ ui.ListRow) {
+		b.drawLibraryEntry(item, history, expanded)
+	}).TrackScroll(view.scroll).Style(s.Grow(1), s.MinHeight(0), s.Gap(4))
 }
 
 func (b *browser) drawLibraryEntry(item entry, history, expanded bool) {
@@ -72,7 +65,7 @@ func (b *browser) drawLibraryEntry(item entry, history, expanded bool) {
 				line := ui.Text(label)
 				if !expanded {
 					// TODO(mygo 1.0): .MaxLines is an attribute now: put s.MaxLines(…) in the element's Style, given a signal or a function of the state
-					line.MaxLines(2)
+					line.Style(s.MaxLines(2))
 				}
 			})
 			button.OnClick(func() {

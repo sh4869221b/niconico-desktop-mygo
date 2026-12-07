@@ -19,7 +19,6 @@ type nativePlayer struct {
 	cancel                context.CancelFunc
 	stream                *ui.VideoPlayer
 	relay                 *hlsRelay
-	startDeadline         time.Duration
 	loadingStream         bool
 	pauseRequested        bool
 	stagedComments        *nativeCommentData
@@ -40,7 +39,10 @@ type nativePlayer struct {
 	allCues               []danmakuCue
 	filteredCues          []danmakuCue
 	commentRows           []int
-	commentList           ui.ListState
+	commentList           *ui.ListElement[int, int]
+	commentItems          *ui.Signal[[]int]
+	commentSelection      *ui.Signal[int]
+	commentManual         *ui.Signal[bool]
 	manageNG              bool
 	ngNotice              string
 	pendingNG             commentNGEdit
@@ -90,6 +92,7 @@ func (p *playerWindow) stopNative() {
 		}
 
 		p.native = nil
+		p.updateNativeView()
 	}
 }
 
@@ -112,6 +115,7 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 		restore.apply(n)
 	}
 	p.native, p.target = n, route.target
+	p.updateNativeView()
 	p.win.SetTitle(appName + " ・ 独自プレーヤー")
 	// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 	p.win.Invalidate()
@@ -168,6 +172,7 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 				p.title = source.title
 				p.win.SetTitle(source.title + " ・ " + appName)
 			}
+			p.updateNativeView()
 			p.win.Invalidate()
 		})
 		if err != nil || ctx.Err() != nil {
@@ -232,28 +237,6 @@ func nativeDecoderFailure(message string, err error) string {
 	return message
 }
 
-// A startup deadline only requests a view rebuild. The current player checks
-// it on that frame, after any visibility change, so an old deadline cannot
-// close a replacement stream.
-func (n *nativePlayer) startExpired() bool {
-	c := ui.Current()
-	// TODO(mygo 1.0): c.WindowVisibleTime is not in 1.0's *ui.Context
-	elapsed, hidden := c.WindowVisibleTime()
-	if n.startDeadline == 0 {
-		n.startDeadline = elapsed + nativeStartTimeout
-	}
-	if hidden {
-		return false
-	}
-	remaining := n.startDeadline - elapsed
-	if remaining <= 0 {
-		return true
-	}
-	// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-	c.After(remaining)
-	return false
-}
-
 func (n *nativePlayer) installComments(blocked map[commentAuthor]bool) {
 	if data := n.stagedComments; data != nil && n.stream.Ready() && !n.stream.Preparing() {
 		n.stagedComments = nil
@@ -282,14 +265,40 @@ func readPlaybackCookie(list func(mygo.CookieFilter) ([]mygo.Cookie, error), now
 	return nil, errSignIn
 }
 
+type nativeViewState struct {
+	attempt *nativePlayer
+	stream  *ui.VideoPlayer
+	loading bool
+}
+
+func (p *playerWindow) updateNativeView() {
+	if p.nativeView == nil {
+		return
+	}
+	state := nativeViewState{attempt: p.native}
+	if p.native != nil {
+		state.stream, state.loading = p.native.stream, p.native.loadingStream
+	}
+	p.nativeView.Set(state)
+}
+
 func (b *browser) drawPlayer(p *playerWindow) {
 	c := ui.Current()
 	c.SetTheme(p.themeCache.theme(c.Theme()))
-	n := p.native
-	if n == nil {
-		p.draw(func(mode playbackMode) { b.recoverPlayer(p, mode) })
-		return
+	if p.nativeView == nil {
+		p.nativeView = ui.NewSignal(nativeViewState{})
 	}
+	p.updateNativeView()
+	ui.DynamicOn(p.nativeView.Get, func(state nativeViewState) {
+		if state.attempt == nil {
+			p.draw(func(mode playbackMode) { b.recoverPlayer(p, mode) })
+			return
+		}
+		b.drawNativePlayer(p, state.attempt, c)
+	})
+}
+
+func (b *browser) drawNativePlayer(p *playerWindow, n *nativePlayer, c *ui.Context) {
 	if n.displayPending {
 		b.applyNativeDisplay(n, c.Preferences().ReduceMotion)
 		n.displayPending = false
@@ -389,13 +398,17 @@ func (b *browser) drawPlayer(p *playerWindow) {
 					message = "Windows の動画再生機能で再生が止まりました。"
 				}
 				n.failStream(nativeDecoderFailure(message, decodeErr))
-			case (s.Preparing() || !s.Ready()) && n.startExpired():
+			}
+			watchVisibleDeadline(c, nativeStartTimeout, func() bool {
+				return p.native == n && n.stream == s && (s.Preparing() || !s.Ready())
+			}, func() {
 				if s.Ready() {
 					n.failStream("最初の映像を取得しましたが、表示が完了しませんでした。")
 				} else {
 					n.failStream("制限時間内に最初の映像を取得できませんでした。")
 				}
-			}
+				p.updateNativeView()
+			})
 			s = n.stream
 		}
 		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
@@ -414,6 +427,11 @@ func (b *browser) drawPlayer(p *playerWindow) {
 			})
 			return
 		}
+		ui.Watch(func() bool { return s.Ready() && !s.Preparing() }, func(ready, _ bool) {
+			if ready && p.native == n && n.stream == s {
+				n.installComments(b.commentNG.blocked)
+			}
+		})
 		duration := s.Duration()
 		if s.Ready() && !s.Preparing() {
 			n.installComments(b.commentNG.blocked)
@@ -512,7 +530,7 @@ func (b *browser) drawPlayer(p *playerWindow) {
 	// Drawing the video first synchronizes the engine's latest state. The
 	// final frame can then record completion even if no next frame is scheduled.
 	b.recordPlaybackProgress(p, c.Now(), false)
-	if !c.FocusTakesText() && !n.commentList.FocusWithin() {
+	if !c.FocusTakesText() && (n.commentList == nil || !n.commentList.FocusWithin()) {
 		if playerToggleShortcut(ui.KeySpace) {
 			if n.stream != nil {
 				n.togglePlayback()

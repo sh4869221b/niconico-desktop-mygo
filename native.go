@@ -121,6 +121,7 @@ func (b *browser) moveNative(delta int) {
 		if visit.hasPage && (visit.page.publicDetailAt.IsZero() || time.Since(visit.page.publicDetailAt) < publicDetailHistoryTTL) {
 			b.cancelLoad()
 			b.result, b.resultErr, b.busy, b.status = visit.page, nil, false, visit.page.searchMode
+			defer b.catalogChanged()
 			if route := b.navigation[next]; route.kind == screenVideo {
 				b.result.details = b.result.details.withFallback(b.knownVideoDetails[route.link])
 			}
@@ -181,6 +182,7 @@ func (b *browser) refreshNative() {
 		ticket = b.loginEvidence.issue()
 	}
 	b.result, b.resultErr, b.busy, b.status = catalogPage{}, nil, r.kind != screenHome, ""
+	b.catalogChanged()
 	if !b.busy {
 		if b.win != nil {
 			// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
@@ -260,6 +262,7 @@ func (b *browser) applySearchTagUpdate(epoch uint64, page catalogPage) bool {
 	visit := b.nativeVisit()
 	visit.page = page
 	visit.revealUpdatedTitle = true
+	b.catalogChanged()
 	return true
 }
 
@@ -356,6 +359,19 @@ func (b *browser) leaveOfficial() {
 }
 
 func (b *browser) drawNative() {
+	if b.catalogRevision == nil {
+		b.catalogRevision = ui.NewSignal(uint64(0))
+	}
+	ui.DynamicOn(b.catalogRevision.Get, func(uint64) { b.drawCatalogPage() })
+}
+
+func (b *browser) catalogChanged() {
+	if b.catalogRevision != nil {
+		b.catalogRevision.Set(b.catalogRevision.Peek() + 1)
+	}
+}
+
+func (b *browser) drawCatalogPage() {
 	c := ui.Current()
 	if b.index < 0 {
 		return
@@ -416,43 +432,52 @@ func (b *browser) drawNative() {
 				introRows = 1
 			}
 			visit := b.nativeVisit()
-			listScope := scope.Key(visit)
-			pane := ui.Column(listScope).Style(s.Grow(1), s.MinHeight(0), s.MinWidth(0))
-			state := &visit.list
+			keys := visit.keysFor(p.items, introRows)
+			rows := make([]catalogListRow, len(keys))
+			for i, key := range keys {
+				rows[i] = catalogListRow{key: key, index: i}
+			}
 			revealUpdatedTitle := visit.revealUpdatedTitle
 			visit.revealUpdatedTitle = false
-			// Links identify a row even if a refresh puts other rows above it.
-			// A duplicate link uses its occurrence, rather than sharing focus keys.
-			keys := visit.keysFor(p.items, introRows)
-			state.Key = func(i int) any { return keys[i] }
+			list := ui.List(rows, func(row catalogListRow) catalogRowKey { return row.key }, func(row catalogListRow, _ ui.ListRow) {
+				if row.index < introRows {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() { b.drawCatalogIntro(p) })
+					return
+				}
+				b.drawCatalogItem(r.kind, p.items[row.index-introRows], visit, revealUpdatedTitle)
+			}).Style(s.Grow(1), s.MinHeight(0), s.Gap(6))
+			visit.list = list
+			if visit.listScroll == nil {
+				visit.listScroll = ui.NewScrollState()
+			}
+			list.TrackScroll(visit.listScroll)
 			if visit.restoreFocus {
 				index := slices.IndexFunc(p.items, func(item card) bool { return item.link == visit.focusLink })
 				if index < 0 {
 					visit.restoreFocus = false
 				} else if visit.revealFocus {
-					state.ScrollIntoView(index + introRows)
+					list.Reveal(index+introRows, 0, 36)
 				}
 				visit.revealFocus = false
 			}
-			if b.thumbnails != nil {
-				first, last := state.Visible()
-				start := max(0, first-introRows)
-				end := min(len(p.items), last+1-introRows)
-				if start < end {
-					b.thumbnails.setVisible(p.items[start:end])
-				} else {
-					b.thumbnails.setVisible(nil)
+			ui.OnCleanup(func() {
+				if visit.list == list {
+					visit.list = nil
 				}
-			}
-			pane.Children(func() {
-				ui.List(listScope, state, len(p.items)+introRows, func(i int) {
-					if i < introRows {
-						ui.Column(listScope).Style(s.Width(s.Fill), s.Gap(8)).Children(func() { b.drawCatalogIntro(listScope, p) })
-						return
-					}
-					b.drawCatalogItem(listScope, r.kind, p.items[i-introRows], visit, revealUpdatedTitle)
-				}).Style(s.Grow(1), s.MinHeight(0), s.Gap(6))
 			})
+			if thumbnails := b.thumbnails; thumbnails != nil {
+				ui.Watch(func() [2]float32 {
+					return [2]float32{visit.listScroll.Y(), visit.listScroll.MaxY()}
+				}, func(_, _ [2]float32) {
+					start, end := list.Visible()
+					start, end = max(0, start-introRows), min(len(p.items), end-introRows)
+					if start < end {
+						thumbnails.setVisible(p.items[start:end])
+					} else {
+						thumbnails.setVisible(nil)
+					}
+				})
+			}
 			return
 		}
 		ui.ScrollView(scope).Style(s.Grow(1), s.MinHeight(0)).Children(func() {
