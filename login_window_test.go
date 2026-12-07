@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -130,5 +131,46 @@ func TestLoginWindowRetiresPreviousAccountLists(t *testing.T) {
 				t.Fatal("account change discarded public navigation history")
 			}
 		})
+	}
+}
+
+func TestLoginWindowRestartsInFlightPrivateListAfterSwitch(t *testing.T) {
+	oldStarted := make(chan struct{})
+	releaseOld := make(chan struct{})
+	defer close(releaseOld)
+	var calls atomic.Int32
+	b, callbacks := loginTestBrowser(t, func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == accountStatusPath {
+			return collectionResponse(map[string]any{"id": 2}), nil
+		}
+		if calls.Add(1) == 1 {
+			close(oldStarted)
+			<-releaseOld
+			return collectionResponse(map[string]any{"mylists": []map[string]any{{"id": 1, "name": "old request fixture"}}}), nil
+		}
+		return collectionResponse(map[string]any{"mylists": []map[string]any{{"id": 2, "name": "new request fixture"}}}), nil
+	})
+	w := &loginWindow{}
+	b.loginWindow = w
+	b.refreshNative()
+	select {
+	case <-oldStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("old private-list request never started")
+	}
+	epoch := b.epoch
+	b.checkLoginWindowSession(w, func(state loginState) {
+		if state != loginAuthenticated {
+			t.Fatal("new session was not confirmed")
+		}
+		b.closeLoginWindow(w)
+	})
+	waitLoginCallback(t, callbacks)
+	if b.epoch == epoch {
+		t.Fatal("the prior request was not replaced on account change")
+	}
+	waitLoginCallback(t, callbacks)
+	if b.resultErr != nil || len(b.result.items) != 1 || b.result.items[0].title != "new request fixture" {
+		t.Fatalf("the new session's list was not displayed: %v, %+v", b.resultErr, b.result.items)
 	}
 }
