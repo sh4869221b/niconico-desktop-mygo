@@ -43,11 +43,13 @@ func (b *browser) navigate(link string) {
 	if nicourl.ParseNavigation(link) == nil {
 		return
 	}
-	b.libraryExpanded = false
 	if link == login {
-		b.loginHelp = true
+		if b.win != nil {
+			go mygo.RunOnMain(b.requestLoginWindow)
+		}
 		return
 	}
+	b.libraryExpanded = false
 	b.loginHelp = false
 	r := routeFor(link)
 	if r.kind == screenVideo {

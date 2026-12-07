@@ -23,6 +23,8 @@ const appName = "Niconico Desktop MyGo"
 var version = "dev"
 
 type browser struct {
+	loginWindowPending            bool
+	loginWindow                   *loginWindow
 	themeCache                    appThemeCache
 	win                           *mygo.Window
 	web                           *mygo.WebView
@@ -217,6 +219,9 @@ func (b *browser) start(initial string) {
 	})
 	b.win.OnClosed(func() {
 		b.closed = true
+		if w := b.loginWindow; w != nil {
+			w.win.Close()
+		}
 		removeQuitListener()
 		if b.loginCancel != nil {
 			b.loginCancel()
@@ -938,7 +943,7 @@ func (b *browser) drawLoginHelp(c *ui.Context, retry bool) {
 		}
 		if ui.PrimaryButton(c, label).Clicked() {
 			b.loginHelp = false
-			b.openOfficial(login)
+			go mygo.RunOnMain(b.requestLoginWindow)
 		}
 		if ui.Button(c, "検索へ戻る").Clicked() {
 			b.loginHelp = false

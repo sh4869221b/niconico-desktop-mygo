@@ -160,7 +160,9 @@ func (b *browser) ownListLoginResult(ticket uint64, err error) (result error, re
 	return err, false
 }
 
-func (b *browser) checkLogin() {
+func (b *browser) checkLogin() { b.checkLoginAfter(nil) }
+
+func (b *browser) checkLoginAfter(complete func(loginState, bool)) {
 	if b.closed || b.session == nil {
 		return
 	}
@@ -182,6 +184,9 @@ func (b *browser) checkLogin() {
 		state := catalog.checkLogin(ctx)
 		b.onCatalogMain(func() {
 			if b.closed || b.loginCheck != ticket {
+				if complete != nil {
+					complete(loginUnknown, false)
+				}
 				return
 			}
 			b.loginCancel = nil
@@ -192,6 +197,12 @@ func (b *browser) checkLogin() {
 			}
 			if b.win != nil {
 				b.win.Invalidate()
+			}
+			if complete != nil {
+				if !applied {
+					state = loginUnknown
+				}
+				complete(state, true)
 			}
 		})
 	}()

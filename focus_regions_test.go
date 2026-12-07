@@ -61,9 +61,8 @@ func TestLoginHelpParticipatesInContentFocusCycle(t *testing.T) {
 	const heading = "公式ログインを開く前に"
 	b := &browser{navigation: []screenRoute{routeFor(home)}, closed: true, showLibrary: true, closeHelpAcknowledged: true}
 	v := ui.NewTester(b.draw, 640, 520)
-	if err := v.Click("ログイン"); err != nil {
-		t.Fatal(err)
-	}
+	b.loginHelp = true // Help shown after a failure in existing official browsing.
+	v.Frame()
 	v.Key(ui.Ctrl, ui.KeyL)
 	v.Key(0, ui.KeyF6)
 	v.Key(0, ui.KeyF6)
