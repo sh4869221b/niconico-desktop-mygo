@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/internal/wait"
 	win "github.com/egoist/mygo/internal/windows"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -46,13 +47,15 @@ func TestMain(m *testing.M) {
 func TestVideoFullScreenDoesNotPersistAcrossPlayerWindows(t *testing.T) {
 	session := mygo.NewSession("official-player-fixture")
 	openPlayer := func() *mygo.Window {
-		var view *mygo.WebView
+		view := ui.NewSignal((*mygo.WebView)(nil))
 		host := mygo.NewWindow(mygo.WindowOptions{
 			Title: "Player", StateKey: "player", Width: 620, Height: 460,
-			Content: ui.View(func(c *ui.Context) {
-				if view != nil {
-					ui.WebView(c, view).Fill()
-				}
+			Content: ui.View(func() {
+				ui.DynamicOn(view.Get, func(page *mygo.WebView) {
+					if page != nil {
+						ui.WebView(page).Style(style.Width(style.Fill), style.Height(style.Fill))
+					}
+				})
 			}),
 		})
 		t.Cleanup(host.Destroy)
@@ -62,7 +65,7 @@ func TestVideoFullScreenDoesNotPersistAcrossPlayerWindows(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		host.Update(func() { view = v })
+		host.Update(func() { view.Set(v) })
 		p := v.Page()
 		p.LoadHTML(`<!doctype html><video controls></video>`, "")
 		ctx, cancel := context.WithTimeout(context.Background(), wait.Guard)
