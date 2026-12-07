@@ -429,7 +429,7 @@ func (t *tipState) show(id nodeID, link int) {
 			style.Background(style.Palette.Inverse), style.TextColor(style.Palette.InverseText),
 			style.FontSize(e.themeOf(id).FontSize-1),
 			style.Shadow(style.BoxShadow{Y: 2, Blur: 8, Color: style.RGBA(0, 0, 0, 0.2)}), t.style,
-		).Role(RoleTooltip)
+		).Role(RoleTooltip).Label(t.text)
 		Text(t.text)
 	})
 }

@@ -45,6 +45,7 @@ type nativePlayer struct {
 	filteredCues          []danmakuCue
 	commentRows           []int
 	commentList           *ui.ListElement[int, int]
+	danmakuRevision       *ui.Signal[uint64]
 	commentItems          *ui.Signal[[]int]
 	commentSelection      *ui.Signal[int]
 	commentManual         *ui.Signal[bool]
@@ -324,8 +325,8 @@ func (b *browser) drawNativePlayer(p *playerWindow, n *nativePlayer, c *ui.Conte
 	}
 
 	// TODO(mygo 1.0): c.Size() returns a ui.Reader[ui.Size] (.Get().Width, .Get().Height) in 1.0: read it with Get in a binding to follow it
-	size := c.Size().Get()
-	w, h := size.Width, size.Height
+	size := c.Size()
+	height := func() float32 { return size.Get().Height }
 	b.applyPendingCommentNG(n)
 	if s := n.stream; n.restorePlaybackRate != 0 && s != nil && s.Ready() && !s.Preparing() && s.Err() == nil {
 		n.applyRestoredPlaybackRate()
@@ -337,7 +338,7 @@ func (b *browser) drawNativePlayer(p *playerWindow, n *nativePlayer, c *ui.Conte
 			ui.Text(p.progressSaveNotice).Role(ui.RoleStatus)
 		}
 		// TODO(mygo 1.0): .MaxHeight(h * 0.15) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.MaxHeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.ScrollView().Key("player-toolbar").Style(style.Width(style.Fill), style.MaxHeight(h*0.20), style.NoShrink(true)).Children(func() {
+		ui.ScrollView().Key("player-toolbar").Style(style.Width(style.Fill), style.MaxHeight(func() float32 { return height() * 0.20 }), style.NoShrink(true)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Padding(8, 12), style.Gap(8), style.Wrap(true), style.Align(style.Center)).Children(func() {
 				ui.Text("独自プレーヤー（試験版）").Style(style.FontWeight(style.Bold))
 				b.drawNativeQuality(p, n, b.switchNativeQuality)
@@ -507,18 +508,16 @@ func (b *browser) drawNativePlayer(p *playerWindow, n *nativePlayer, c *ui.Conte
 			n.sharePositionInvalid = !validPlayerShareTime(s.Position().Seconds())
 			b.recordPlaybackProgress(p, c.Now(), false)
 		})
-		compact := w < 780
-		var body ui.Element
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if compact {
-			body = ui.Column()
-		} else {
-			body = ui.Row()
-		}
+		body := ui.Column().Style(style.Direction(func() style.Axis {
+			if size.Get().Width < 780 {
+				return style.Vertical
+			}
+			return style.Horizontal
+		}))
 		body.Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0), style.Gap(8), style.Padding(0, 8), style.Align(style.Stretch)).Children(func() {
 			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0)).Children(func() {
 				ui.DynamicOn(n.metadataState().Get, func(uint64) {
-					b.drawNativeVideoInfo(n, h, p.previousViewAt)
+					b.drawNativeVideoInfo(n, height, p.previousViewAt)
 				})
 				drawNativeVideo(n)
 			})
@@ -526,24 +525,21 @@ func (b *browser) drawNativePlayer(p *playerWindow, n *nativePlayer, c *ui.Conte
 				return
 			}
 			panel := ui.Column().Style(style.Padding(6, 8), style.Gap(5), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(6), style.Background(style.Palette.Background))
-			if compact {
-				commentsHeight := h * 0.21
-				if h < 520 {
-					commentsHeight = h * 0.16
+			panel.Style(style.Dynamic(func() style.Attr {
+				window := size.Get()
+				if window.Width < 780 {
+					fraction := float32(0.21)
+					if window.Height < 520 {
+						fraction = 0.16
+					}
+					return style.Of(style.Height(min(144, window.Height*fraction)), style.NoShrink(true), style.Width(style.Fill))
 				}
-				// TODO(mygo 1.0): .FillWidth is an attribute now: put s.FillWidth(…) in the element's Style, given a signal or a function of the state
-				// TODO(mygo 1.0): .Shrink is an attribute now: put s.Shrink(…) in the element's Style, given a signal or a function of the state
-				// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
-				panel.Style(style.Height(min(144, commentsHeight)), style.NoShrink(true), style.Width(style.Fill))
-			} else {
-				// TODO(mygo 1.0): .FillHeight is an attribute now: put s.FillHeight(…) in the element's Style, given a signal or a function of the state
-				// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
-				panel.Style(style.Width(max(246, min(340, w*0.30))), style.Height(style.Fill))
-			}
+				return style.Of(style.Width(max(246, min(340, window.Width*0.30))), style.Height(style.Fill))
+			}))
 			panel.Children(func() { b.drawNativeComments(n, s.Position()) })
 		})
 		// TODO(mygo 1.0): .MaxHeight(h * 0.15) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.MaxHeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.ScrollView().Key("player-controls").Style(style.Width(style.Fill), style.MaxHeight(h*0.15), style.NoShrink(true)).Children(func() {
+		ui.ScrollView().Key("player-controls").Style(style.Width(style.Fill), style.MaxHeight(func() float32 { return height() * 0.15 }), style.NoShrink(true)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Padding(8, 12), style.Gap(8), style.Wrap(true), style.Align(style.Center)).Children(func() {
 				playerToggleButton(ui.Button(func() string {
 					if s.IsPlaying() {
@@ -716,6 +712,9 @@ func toggleNativePlayback(s *ui.VideoPlayer) {
 
 func drawNativeVideo(n *nativePlayer) {
 	s := n.stream
+	if n.danmakuRevision == nil {
+		n.danmakuRevision = ui.NewSignal(uint64(0))
+	}
 	ui.Box().Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0)).Children(func() {
 		view := ui.Video(s).Fit(ui.Contain).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(0, 0, 0)))
 		view.HitTest(func(x, y float32, r ui.Rect) bool {
@@ -744,19 +743,27 @@ func drawNativeVideo(n *nativePlayer) {
 			}
 		})
 		ui.Watch(s.Position, func(_, _ time.Duration) { view.Repaint() })
+		ui.Watch(n.danmakuRevision.Get, func(_, _ uint64) { view.Repaint() })
 	})
 }
 
-func (b *browser) drawNativeVideoInfo(n *nativePlayer, height float32, previousView time.Time) {
-	// Cap each band against the window height even when controls wrap at large
-	// text sizes. The video gets the remaining space.
-	infoHeight, overviewHeight := height*0.17, height*0.18
-	if height < 520 {
-		// At the smallest size the metadata and overview remain scrollable.
-		// Leave room for the video even when both are open and text wraps.
-		infoHeight, overviewHeight = height*0.13, height*0.13
+func (b *browser) drawNativeVideoInfo(n *nativePlayer, height func() float32, previousView time.Time) {
+	// Keep both bands scrollable and leave room for video on narrow windows.
+	infoHeight := func() float32 {
+		h := height()
+		if h < 520 {
+			return h * 0.13
+		}
+		return min(110, h*0.17)
 	}
-	ui.ScrollView().Key("video-info").Style(style.Width(style.Fill), style.MaxHeight(min(110, infoHeight)), style.NoShrink(true)).Children(func() {
+	overviewHeight := func() float32 {
+		h := height()
+		if h < 520 {
+			return h * 0.13
+		}
+		return min(160, h*0.18)
+	}
+	ui.ScrollView().Key("video-info").Style(style.Width(style.Fill), style.MaxHeight(infoHeight), style.NoShrink(true)).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Gap(4), style.Padding(3, 0)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
 				label := "概要欄を表示"
@@ -804,7 +811,7 @@ func (b *browser) drawNativeVideoInfo(n *nativePlayer, height float32, previousV
 	})
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if n.showOverview {
-		ui.ScrollView().Key("overview").Style(style.Width(style.Fill), style.MaxHeight(min(160, overviewHeight)), style.NoShrink(true)).Focusable().Label("概要欄").Children(func() {
+		ui.ScrollView().Key("overview").Style(style.Width(style.Fill), style.MaxHeight(overviewHeight), style.NoShrink(true)).Focusable().Label("概要欄").Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Padding(6, 8), style.Background(style.Palette.Background)).Children(func() {
 				drawPreviousView(previousView)
 				if len(n.description) == 0 {

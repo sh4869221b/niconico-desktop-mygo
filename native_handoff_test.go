@@ -4,6 +4,7 @@ import (
 	"errors"
 	"image"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -99,21 +100,28 @@ func (d *handoffFailingDecoder) Next() (ui.VideoFrame, error) {
 }
 
 func TestNativeHandoffAfterAnEngineStopsDoesNotInventAPause(t *testing.T) {
-	s, err := ui.NewVideoPlayer(new(handoffFailingDecoder))
-	if err != nil {
-		t.Fatal(err)
-	}
-	n := &nativePlayer{stream: s, videoID: "sm9", handoffKnown: true, retryAt: 25 * time.Second, cancel: func() {}}
-	v := ui.NewTester(func() { ui.Video(s).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 640, 480)
-	toggleNativePlayback(s)
-	toggleNativePlayback(s) // Resume input before the decoder fails.
-	v.Advance(time.Second)
-	if s.Err() == nil || s.Playing() {
-		t.Fatal("fixture did not fail during playback")
-	}
-	n.failStream("fixture")
-	p := &playerWindow{target: home + "watch/sm9", native: n}
-	if r := p.nativeWebRestore(routeFor(p.target), time.Now()); r == nil || r.position.seconds != 25 || r.position.paused {
-		t.Fatalf("engine failure overwrote the pre-failure intent: %+v", r)
-	}
+	tagBackSynctest(t, func(t *testing.T) {
+		s, err := ui.NewVideoPlayer(new(handoffFailingDecoder))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		n := &nativePlayer{stream: s, videoID: "sm9", handoffKnown: true, retryAt: 25 * time.Second, cancel: func() {}}
+		v := ui.NewTester(func() { ui.Video(s).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 640, 480)
+		toggleNativePlayback(s)
+		toggleNativePlayback(s) // Resume input before the decoder fails.
+		synctest.Wait()
+		v.Frame()
+		v.Advance(time.Second)
+		synctest.Wait()
+		v.Frame()
+		if s.Err() == nil || s.Playing() {
+			t.Fatal("fixture did not fail during playback")
+		}
+		n.failStream("fixture")
+		p := &playerWindow{target: home + "watch/sm9", native: n}
+		if r := p.nativeWebRestore(routeFor(p.target), time.Now()); r == nil || r.position.seconds != 25 || r.position.paused {
+			t.Fatalf("engine failure overwrote the pre-failure intent: %+v", r)
+		}
+	})
 }

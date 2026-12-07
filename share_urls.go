@@ -67,7 +67,7 @@ func timedPlayerShareURL(base string, seconds float64) string {
 
 func (p *playerWindow) drawSharing(live playbackPage) {
 	base, timed := playerShareURLs(p, live)
-	p.drawShareButtons(base, timed != "", func() string { return timed })
+	p.drawShareButtons(func() string { return base }, func() bool { return timed != "" }, func() string { return timed })
 }
 
 func (p *playerWindow) nativeShareURL() string {
@@ -82,9 +82,11 @@ func (p *playerWindow) nativeShareURL() string {
 }
 
 func (p *playerWindow) drawNativeSharing(n *nativePlayer) {
-	base, stream := p.nativeShareURL(), n.stream
-	p.drawShareButtons(base, n.canSharePosition(), func() string {
-		return timedPlayerShareURL(base, stream.Position().Seconds())
+	p.drawShareButtons(p.nativeShareURL, n.canSharePosition, func() string {
+		if p.native != n || !n.canSharePosition() {
+			return ""
+		}
+		return timedPlayerShareURL(p.nativeShareURL(), n.stream.Position().Seconds())
 	})
 }
 
@@ -92,13 +94,16 @@ func (n *nativePlayer) canSharePosition() bool {
 	return n.stream != nil && n.stream.Ready() && !n.stream.Preparing() && !n.sharePositionInvalid
 }
 
-func (p *playerWindow) drawShareButtons(base string, timedReady bool, timedURL func() string) {
+func (p *playerWindow) drawShareButtons(base func() string, timedReady func() bool, timedURL func() string) {
+	if p.shareNotice == nil {
+		p.shareNotice = ui.NewSignal("")
+	}
 	ui.Row().Style(style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
-		notice := func(s string) { p.shareNotice = s }
-		ui.Button("動画URLをコピー").Disabled(base == "").OnClick(func() {
-			copyURL(base, notice)
+		notice := p.shareNotice.Set
+		ui.Button("動画URLをコピー").Disabled(func() bool { return base() == "" }).OnClick(func() {
+			copyURL(base(), notice)
 		})
-		ui.Button("この時点のURLをコピー").Disabled(base == "" || !timedReady).OnClick(func() {
+		ui.Button("この時点のURLをコピー").Disabled(func() bool { return base() == "" || !timedReady() }).OnClick(func() {
 			if timed := timedURL(); timed != "" {
 				copyURL(timed, notice)
 			} else {
@@ -106,8 +111,8 @@ func (p *playerWindow) drawShareButtons(base string, timedReady bool, timedURL f
 			}
 		})
 		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if p.shareNotice != "" {
+		ui.Show(func() bool { return p.shareNotice.Get() != "" }, func() {
 			ui.Text(p.shareNotice).Role(ui.RoleStatus)
-		}
+		})
 	})
 }

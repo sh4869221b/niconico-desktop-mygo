@@ -42,7 +42,7 @@ type playerWindow struct {
 	previousViewVisit      uint64
 	previousViewKey        string
 	previousViewAt         time.Time
-	shareNotice            string
+	shareNotice            *ui.Signal[string]
 	nativeShareTarget      string
 	nativeShareBase        string
 	progressSaveNotice     string

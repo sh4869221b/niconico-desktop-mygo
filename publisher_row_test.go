@@ -37,7 +37,7 @@ func TestSearchResultPublisherLinksIdentifyTheirOwnRows(t *testing.T) {
 			if !view.HasText(tc.name) || !ok || !control.Focusable {
 				t.Fatalf("publisher has no visible name and accessible control: %+v", control)
 			}
-			for i := 0; i < 30 && !view.Focused(tc.label); i++ {
+			for i, stops := 0, len(view.AccessAll()); i < stops && !view.Focused(tc.label); i++ {
 				view.Key(0, ui.KeyTab)
 			}
 			if !view.Focused(tc.label) {

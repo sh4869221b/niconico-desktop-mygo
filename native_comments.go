@@ -66,6 +66,9 @@ func (n *nativePlayer) applyCommentNG(blocked map[commentAuthor]bool) {
 	}
 	n.danmaku.prewarm.reset()
 	n.danmaku.cuesChanged = true
+	if n.danmakuRevision != nil {
+		n.danmakuRevision.Set(n.danmakuRevision.Peek() + 1)
+	}
 	n.follow.positioned = false
 	if n.commentItems != nil {
 		n.commentItems.Set(slices.Clone(n.commentRows))
