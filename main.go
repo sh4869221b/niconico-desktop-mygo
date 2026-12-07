@@ -774,8 +774,8 @@ func (b *browser) draw() {
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Padding(5, 12), s.Gap(8), s.Background(s.Palette.Surface)).Children(func() {
 				b.drawLibrarySaveStatus()
 				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-				if b.undoRemoval != nil && ui.Button("元に戻す").Disabled(b.undoPending != nil).Clicked() {
-					b.undoLibraryRemoval()
+				if b.undoRemoval != nil {
+					ui.Button("元に戻す").Disabled(b.undoPending != nil).OnClick(b.undoLibraryRemoval)
 				}
 				if b.status != "" {
 					ui.Text(b.status).Style(s.TextColor(s.Palette.TextMuted))
@@ -934,8 +934,8 @@ func (b *browser) toolbar() {
 			})
 			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if b.loginState == loginAuthenticated && ui.Button("アカウント").Clicked() {
-				b.navigate(accountSettings)
+			if b.loginState == loginAuthenticated {
+				ui.Button("アカウント").OnClick(func() { b.navigate(accountSettings) })
 			}
 			loginLabel := "ログイン"
 			if b.loginRequired {
@@ -961,7 +961,7 @@ func (b *browser) toolbar() {
 func (b *browser) sidebar() {
 	c := ui.Current()
 	// TODO(mygo 1.0): c.Size() returns a ui.Reader[ui.Size] (.Get().Width, .Get().Height) in 1.0: read it with Get in a binding to follow it
-	width, _ := c.Size()
+	width := c.Size().Get().Width
 	sidebarWidth := float32(218)
 	if width < 900 {
 		sidebarWidth = 174
@@ -971,10 +971,10 @@ func (b *browser) sidebar() {
 	if b.libraryExpanded {
 		// TODO(mygo 1.0): .MinWidth is an attribute now: put s.MinWidth(…) in the element's Style, given a signal or a function of the state
 		// TODO(mygo 1.0): .Grow is an attribute now: put s.Grow(…) in the element's Style, given a signal or a function of the state
-		pane.Grow(1).MinWidth(0)
+		pane.Style(s.Grow(1), s.MinWidth(0))
 	} else {
 		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
-		pane.Width(sidebarWidth)
+		pane.Style(s.Width(sidebarWidth))
 	}
 	pane.Children(func() {
 		ui.Text("登録・履歴").Style(s.FontWeight(s.Bold)).Focusable().Label("登録・履歴領域").Ref(&b.libraryFocus)
@@ -996,7 +996,7 @@ func (b *browser) sidebar() {
 			b.libraryExpanded = !b.libraryExpanded
 		})
 		// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep b.libraryQuery in a *ui.Signal and pass it
-		ui.TextInput(&b.libraryQuery).Placeholder("タイトル・URLを検索").Label("ライブラリ内を検索").Style(s.Width(s.Fill), s.MinWidth(0))
+		ui.TextInput(ui.NewSignal(b.libraryQuery)).Placeholder("タイトル・URLを検索").Label("ライブラリ内を検索").Style(s.Width(s.Fill), s.MinWidth(0))
 		kind := b.libraryKind
 		if kind == "" {
 			kind = "すべての種類"
@@ -1004,9 +1004,10 @@ func (b *browser) sidebar() {
 		// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep kind in a *ui.Signal and pass it
 		// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
 		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if ui.Select(&kind, libraryKinds).Label("保存した項目の種類").Style(s.Width(s.Fill)).Changed() {
-			b.libraryKind = kind
-		}
+		kindSignal := ui.NewSignal(kind)
+		ui.Select(kindSignal, libraryKinds).Label("保存した項目の種類").Style(s.Width(s.Fill)).OnChange(func() {
+			b.libraryKind = kindSignal.Peek()
+		})
 		b.drawLibraryList(kind)
 	})
 }

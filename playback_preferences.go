@@ -86,13 +86,14 @@ func (b *browser) drawPlaybackSettings() {
 			// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep current in a *ui.Signal and pass it
 			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
 			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if ui.Select(&current, names).Label("再生プレーヤー").Style(s.Width(235)).Changed() {
+			currentSignal := ui.NewSignal(current)
+			ui.Select(currentSignal, names).Label("再生プレーヤー").Style(s.Width(235)).OnChange(func() {
 				mode := webPlayback
-				if current == names[1] {
+				if currentSignal.Peek() == names[1] {
 					mode = nativePlayback
 				}
 				b.changePlayback(mode)
-			}
+			})
 			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if b.playbackNotice != "" {
 				ui.Text(b.playbackNotice)

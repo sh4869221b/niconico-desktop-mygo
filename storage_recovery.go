@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -232,19 +231,18 @@ func (b *browser) drawStorageSettings() {
 	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for i, file := range b.storageFiles {
 		// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-		row := c.Key(fmt.Sprintf("storage-%d", i))
-		ui.Column(row).Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			ui.Text(row, file.name+": "+file.state)
-			ui.Text(row, "フォルダー: "+filepath.Dir(file.path))
-			ui.Text(row, "ファイル: "+file.path)
-			ui.Row(row).Style(s.Wrap(true), s.Gap(6)).Children(func() {
-				ui.Button(row, "保存先をコピー").Label(file.name + "の保存先をコピー").OnClick(func() {
-					row.WriteClipboard(file.path)
+		ui.Column().Key(i).Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			ui.Text(file.name + ": " + file.state)
+			ui.Text("フォルダー: " + filepath.Dir(file.path))
+			ui.Text("ファイル: " + file.path)
+			ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
+				ui.Button("保存先をコピー").Label(file.name + "の保存先をコピー").OnClick(func() {
+					c.WriteClipboard(file.path)
 				})
-				ui.Button(row, "バックアップを別名保存").Label(file.name + "のバックアップを別名保存").Disabled(b.storageBusy).OnClick(func() {
+				ui.Button("バックアップを別名保存").Label(file.name + "のバックアップを別名保存").Disabled(b.storageBusy).OnClick(func() {
 					b.chooseProfileCopy(file, false)
 				})
-				ui.Button(row, "復元用コピーを保存").Label(file.name + "の復元用コピーを保存").Disabled(b.storageBusy).OnClick(func() {
+				ui.Button("復元用コピーを保存").Label(file.name + "の復元用コピーを保存").Disabled(b.storageBusy).OnClick(func() {
 					b.chooseProfileCopy(file, true)
 				})
 			})

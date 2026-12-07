@@ -77,15 +77,16 @@ func (b *browser) drawNativeDisplaySettings() {
 		// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep current in a *ui.Signal and pass it
 		// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
 		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if ui.Select(&current, names).Label("弾幕の初期表示").Style(s.Width(290)).Changed() {
+		currentSignal := ui.NewSignal(current)
+		ui.Select(currentSignal, names).Label("弾幕の初期表示").Style(s.Width(290)).OnChange(func() {
 			b.nativeDisplay.Danmaku = "system"
-			if current == names[1] {
+			if currentSignal.Peek() == names[1] {
 				b.nativeDisplay.Danmaku = "show"
-			} else if current == names[2] {
+			} else if currentSignal.Peek() == names[2] {
 				b.nativeDisplay.Danmaku = "hide"
 			}
 			b.saveNativeDisplay()
-		}
+		})
 	})
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if b.nativeDisplayNotice != "" {

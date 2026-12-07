@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -46,11 +47,12 @@ func BenchmarkDanmakuFrame(b *testing.B) {
 				ms = 30000
 			}
 			r := ui.Rect{X: 10, Y: 20, W: 960, H: 540}
+			var layer ui.Element
 			rec := ui.NewRecorder(func() {
-				d.draw(r, cues, ms)
+				layer = danmakuTestLayer(func(p *ui.Painter) { d.paint(p, r, cues, ms) })
 			}, ui.RecorderOptions{Width: 980, Height: 580})
 			defer rec.Close()
-			rec.Frame(0)
+			rec.Frame(0, nil)
 			// Reset the media clock each block. The backwards seek primes the
 			// same lanes each time and is outside the timed moving workload.
 			b.ReportAllocs()
@@ -59,7 +61,7 @@ func BenchmarkDanmakuFrame(b *testing.B) {
 				if i%512 == 0 && i > 0 && (name == "Moving" || name == "Long" || name == "Unique") {
 					b.StopTimer()
 					ms = 5000
-					rec.Frame(time.Duration(i) * time.Second / 60)
+					rec.Frame(time.Duration(i)*time.Second/60, layer.Repaint)
 					b.StartTimer()
 				}
 				switch name {
@@ -72,7 +74,7 @@ func BenchmarkDanmakuFrame(b *testing.B) {
 				default:
 					ms = 5000 + int64(i%512)*1000/60
 				}
-				rec.Frame(time.Duration(i) * time.Second / 60)
+				rec.Frame(time.Duration(i)*time.Second/60, layer.Repaint)
 			}
 		})
 	}
@@ -93,7 +95,8 @@ func checkDanmakuSequence(t *testing.T, scale float32) {
 	var d danmakuOverlay
 	r := ui.Rect{X: 13, Y: 7, W: 320, H: 180}
 	var ms int64
-	view := ui.NewTester(func() { d.draw(r, cues, ms) }, 420, 250)
+	var layer ui.Element
+	view := ui.NewTester(func() { layer = danmakuTestLayer(func(p *ui.Painter) { d.paint(p, r, cues, ms) }) }, 420, 250)
 	view.SetScale(scale)
 	type frame struct {
 		ms   int64
@@ -107,6 +110,7 @@ func checkDanmakuSequence(t *testing.T, scale float32) {
 		{1277, 394, 230}, {1355, 394, 230}, {28000, 394, 230},
 	} {
 		ms, r.W, r.H = f.ms, f.w, f.h
+		layer.Repaint()
 		view.Frame()
 		want := 0
 		for _, c := range cues {
@@ -136,4 +140,8 @@ func BenchmarkDanmakuLanes(b *testing.B) {
 		pos := commentPosition(i % 3)
 		lanes.place(commentBox{start: start, end: start + 3000, width: float32(30 + i%999), height: float32(17 + i%44)}, pos, 960, 540)
 	}
+}
+
+func danmakuTestLayer(draw func(*ui.Painter)) ui.Element {
+	return ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, _ ui.Rect) { draw(p) })
 }

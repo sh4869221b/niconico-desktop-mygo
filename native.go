@@ -387,39 +387,38 @@ func (b *browser) drawCatalogPage() {
 	epoch := b.epoch
 	// Keep the controls in the same focus scope while changing sort or page.
 	// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-	scope := c.Key(r.kind).Key(r.key)
 	// TODO(mygo 1.0): Bind is gone: keep the element with .Ref(&el)
-	ui.Column(scope).Ref(&b.contentRegion).Style(s.Grow(1), s.MinWidth(0), s.Padding(14, 16), s.Gap(10)).Busy(b.busy).Label("結果領域").Children(func() {
+	ui.Column().Ref(&b.contentRegion).Style(s.Grow(1), s.MinWidth(0), s.Padding(14, 16), s.Gap(10)).Busy(b.busy).Label("結果領域").Children(func() {
 		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if r.kind == screenHome {
-			ui.Text(scope, "ニコニコ動画").Style(s.FontSize(29), s.FontWeight(s.Bold)).Focusable().Ref(&b.contentFocus)
-			ui.Text(scope, "ログインせずに動画を検索できます。上の入力欄にキーワードやタグを入力してください。")
+			ui.Text("ニコニコ動画").Style(s.FontSize(29), s.FontWeight(s.Bold)).Focusable().Ref(&b.contentFocus)
+			ui.Text("ログインせずに動画を検索できます。上の入力欄にキーワードやタグを入力してください。")
 			// TODO(mygo 1.0): this handler changes b.searchInput.field, b.focusSearch, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-			ui.PrimaryButton(scope, "例：初音ミクを検索欄に入れる").OnClick(func() {
+			ui.PrimaryButton("例：初音ミクを検索欄に入れる").OnClick(func() {
 				b.searchInput.field = "初音ミク"
 				b.syncSearchControls()
 				b.searchFocus.Focus()
 			})
-			ui.Text(scope, "結果の画像は再生、タイトルは詳細を開きます。気に入ったページは「☆ 登録」で保存できます。")
-			ui.Row(scope).Style(s.Gap(8), s.Wrap(true)).Children(func() {
-				ui.Button(scope, "自分のマイリスト").OnClick(func() {
+			ui.Text("結果の画像は再生、タイトルは詳細を開きます。気に入ったページは「☆ 登録」で保存できます。")
+			ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
+				ui.Button("自分のマイリスト").OnClick(func() {
 					b.navigate(mylists)
 				})
-				ui.Button(scope, "ニコニコ公式トップ").OnClick(func() {
+				ui.Button("ニコニコ公式トップ").OnClick(func() {
 					b.openOfficial(home)
 				})
 			})
 			return
 		}
-		header := ui.ScrollView(scope.Key("catalog-header")).Style(s.Width(s.Fill), s.MinHeight(0))
+		header := ui.ScrollView().Key("catalog-header").Style(s.Width(s.Fill), s.MinHeight(0))
 		if !b.busy && b.resultErr == nil {
 			// Keep the list or detail pane reachable even when headings and notices wrap.
 			// TODO(mygo 1.0): .MaxHeightPercent is an attribute now: put s.MaxHeightPercent(…) in the element's Style, given a signal or a function of the state
-			header.MaxHeightPercent(75)
+			header.Style(s.MaxHeight(s.Percent(75)))
 		}
 		header.Children(func() {
-			ui.Column(scope).Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-				b.drawCatalogHeader(scope, r, p, epoch)
+			ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+				b.drawCatalogHeader(r, p, epoch)
 			})
 		})
 		if b.epoch != epoch || b.busy || b.resultErr != nil {
@@ -480,16 +479,16 @@ func (b *browser) drawCatalogPage() {
 			}
 			return
 		}
-		ui.ScrollView(scope).Style(s.Grow(1), s.MinHeight(0)).Children(func() {
-			ui.Column(scope).Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-				b.drawCatalogIntro(scope, p)
+		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+				b.drawCatalogIntro(p)
 				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if p.emptyNotice != "" {
-					ui.Text(scope, p.emptyNotice).Style(s.TextColor(s.Palette.TextMuted))
+					ui.Text(p.emptyNotice).Style(s.TextColor(s.Palette.TextMuted))
 				} else if r.kind == screenSearch {
-					ui.Text(scope, "該当する動画はありません。").Style(s.TextColor(s.Palette.TextMuted))
+					ui.Text("該当する動画はありません。").Style(s.TextColor(s.Palette.TextMuted))
 				} else if r.kind != screenVideo {
-					ui.Text(scope, "表示する項目はありません。").Style(s.TextColor(s.Palette.TextMuted))
+					ui.Text("表示する項目はありません。").Style(s.TextColor(s.Palette.TextMuted))
 				}
 			})
 		})
@@ -513,11 +512,11 @@ func (b *browser) drawCatalogHeader(r screenRoute, p catalogPage, epoch uint64) 
 	// TODO(mygo 1.0): Bind is gone: keep the element with .Ref(&el)
 	heading := ui.Text(title).Style(s.FontSize(24), s.FontWeight(s.Bold)).Focusable().Ref(&b.contentFocus)
 	// TODO(mygo 1.0): c.Size() returns a ui.Reader[ui.Size] (.Get().Width, .Get().Height) in 1.0: read it with Get in a binding to follow it
-	if width, _ := scope.Size(); r.kind == screenSearch && width < 900 {
+	if width := scope.Size().Get().Width; r.kind == screenSearch && width < 900 {
 		// The full query is also available in the editable search field.
 		// TODO(mygo 1.0): .Ellipsis is an attribute now: put s.Ellipsis(…) in the element's Style, given a signal or a function of the state
 		// TODO(mygo 1.0): .MaxLines is an attribute now: put s.MaxLines(…) in the element's Style, given a signal or a function of the state
-		heading.MaxLines(2).Ellipsis("…").Tooltip(title)
+		heading.Style(s.MaxLines(2), s.Ellipsis("…")).Tooltip(title)
 	}
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if r.kind == screenVideo {
@@ -529,7 +528,7 @@ func (b *browser) drawCatalogHeader(r screenRoute, p catalogPage, epoch uint64) 
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if notice != "" {
 		// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
-		filter = ui.Local(actions, "collection filter", func() collectionFilterControls { return collectionFilterControls{} })
+		filter = &b.nativeVisit().filter
 	}
 	actions.Children(func() {
 		// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
@@ -553,8 +552,8 @@ func (b *browser) drawCatalogHeader(r screenRoute, p catalogPage, epoch uint64) 
 			})
 		case screenSeries:
 			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			if target := p.publisher.seriesURL(); target != "" && ui.Button("投稿者のシリーズ").Clicked() {
-				b.navigate(target)
+			if target := p.publisher.seriesURL(); target != "" {
+				ui.Button("投稿者のシリーズ").OnClick(func() { b.navigate(target) })
 			}
 		case screenUserLists:
 			ui.Button("投稿動画").OnClick(func() {
@@ -562,8 +561,8 @@ func (b *browser) drawCatalogHeader(r screenRoute, p catalogPage, epoch uint64) 
 			})
 		case screenOwnLists, screenOwnList:
 			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-			if r.kind == screenOwnList && ui.Button("自分のマイリスト").Clicked() {
-				b.navigate(mylists)
+			if r.kind == screenOwnList {
+				ui.Button("自分のマイリスト").OnClick(func() { b.navigate(mylists) })
 			}
 		}
 		officialLabel := "公式ページ"
@@ -572,8 +571,8 @@ func (b *browser) drawCatalogHeader(r screenRoute, p catalogPage, epoch uint64) 
 		}
 		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if r.kind != screenVideo && ui.Button(officialLabel).Clicked() {
-			b.openOfficial(r.target)
+		if r.kind != screenVideo {
+			ui.Button(officialLabel).OnClick(func() { b.openOfficial(r.target) })
 		}
 		if filter != nil && r.collectionQuery == "" && !filter.open {
 			button := ui.Button("一覧全体を絞り込む")
@@ -585,6 +584,7 @@ func (b *browser) drawCatalogHeader(r screenRoute, p catalogPage, epoch uint64) 
 			// TODO(mygo 1.0): this handler changes filter.open, filter.focusInput, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 			button.OnClick(func() {
 				filter.open, filter.focusInput = true, true
+				b.catalogChanged()
 			})
 		}
 	})
@@ -606,15 +606,18 @@ func (b *browser) drawCatalogHeader(r screenRoute, p catalogPage, epoch uint64) 
 			ui.Textf("%d ページ", r.page+1)
 			if r.kind == screenSearch {
 				pageControls := ui.Row().Key(r.page).Style(s.Gap(4))
-				value := ui.Local(pageControls, "page number", func() string { return strconv.Itoa(r.page + 1) })
+				value := ui.NewSignal(strconv.Itoa(r.page + 1))
 				pageControls.Children(func() {
-					input := ui.TextInput(value).Label("移動先ページ").Style(s.Width(72))
-					page, valid := p.searchPageNumber(*value)
-					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-					// TODO(mygo 1.0): Submitted() is gone: run the code in .OnSubmit(func() { … })
-					if ui.Button("指定ページへ").Disabled(b.busy || !valid).Clicked() || input.Submitted() && !b.busy && valid {
-						b.openNative(r.withPage(page), true)
+					goToPage := func() {
+						if page, valid := p.searchPageNumber(value.Peek()); valid && !b.busy {
+							b.openNative(r.withPage(page), true)
+						}
 					}
+					ui.TextInput(value).OnSubmit(goToPage).Label("移動先ページ").Style(s.Width(72))
+					ui.Button("指定ページへ").Disabled(func() bool {
+						_, valid := p.searchPageNumber(value.Get())
+						return b.busy || !valid
+					}).OnClick(goToPage)
 				})
 			}
 			ui.Button("次へ").Disabled(b.busy || !p.more || r.page == maxCatalogPage).OnClick(func() {
@@ -642,8 +645,8 @@ func (b *browser) drawCatalogHeader(r screenRoute, p catalogPage, epoch uint64) 
 		}
 		ui.Text(b.resultErr.Error())
 		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-		if !errors.Is(b.resultErr, errSignIn) && ui.Button("再試行").Clicked() {
-			b.refreshNative()
+		if !errors.Is(b.resultErr, errSignIn) {
+			ui.Button("再試行").OnClick(b.refreshNative)
 		}
 		return
 	}
@@ -679,25 +682,23 @@ func (b *browser) drawSearchSort(r screenRoute) {
 		order = "昇順"
 	}
 	ui.Text("並べ替え").Style(s.TextColor(s.Palette.TextMuted))
-	// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep choice in a *ui.Signal and pass it
-	// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
-	changed := ui.Select(&choice, searchSortLabels).Label("並べ替え").Style(s.Width(160)).Changed()
-	if current.snapshotKey != "" {
-		// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep order in a *ui.Signal and pass it
-		// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
-		changed = ui.Select(&order, []string{"降順", "昇順"}).Label("並び順").Style(s.Width(74)).Changed() || changed
-	}
-	if changed {
+	selected, direction := ui.NewSignal(choice), ui.NewSignal(order)
+	apply := func() {
 		for _, sort := range searchSorts {
-			if sort.label == choice {
+			if sort.label == selected.Peek() {
 				pin := b.nativeVisit().searchPin
-				b.rememberSearchSort(sort, order == "昇順")
-				b.rememberSavedSearchSort(pin, sort, order == "昇順")
-				b.openNative(r.withSearchSort(sort, order == "昇順"), true)
+				ascending := direction.Peek() == "昇順"
+				b.rememberSearchSort(sort, ascending)
+				b.rememberSavedSearchSort(pin, sort, ascending)
+				b.openNative(r.withSearchSort(sort, ascending), true)
 				b.nativeVisit().searchPin = pin
-				break
+				return
 			}
 		}
+	}
+	ui.Select(selected, searchSortLabels).Label("並べ替え").Style(s.Width(160)).OnChange(apply)
+	if current.snapshotKey != "" {
+		ui.Select(direction, []string{"降順", "昇順"}).Label("並び順").Style(s.Width(74)).OnChange(apply)
 	}
 	if current.urlKey == "f" || current.urlKey == "n" {
 		direction := "新しい順"
@@ -717,7 +718,6 @@ func (b *browser) drawSearchSort(r screenRoute) {
 }
 
 func (b *browser) drawCatalogIntro(p catalogPage) {
-	scope := ui.Current()
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if r := b.navigation[b.index]; r.kind == screenVideo {
 		drawPreviousView(b.lastViewedAt(r.link))
@@ -741,8 +741,7 @@ func (b *browser) drawCatalogIntro(p catalogPage) {
 			continue
 		}
 		// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-		row := scope.Key(fmt.Sprintf("link-%d", i))
-		ui.Button(row, link.title).OnClick(func() {
+		ui.Button(link.title).Key(fmt.Sprintf("link-%d", i)).OnClick(func() {
 			b.followDescription(link.link)
 		})
 	}
@@ -766,9 +765,9 @@ func (b *browser) drawCatalogItem(kind screenKind, item card, visit *catalogVisi
 			// Preserve a visible focus target across row remeasurement, but
 			// respect manual scrolling if the user already left it offscreen.
 			// TODO(mygo 1.0): .InView takes ui.InViewOptions{Amount, Margin} and returns a ui.Reader[bool] in 1.0: read it with Get in a binding
-			if revealUpdatedTitle && title.Focused() && title.InView() {
+			if revealUpdatedTitle && title.Focused() && title.InView(ui.InViewOptions{}).Get() {
 				// TODO(mygo 1.0): .ScrollIntoView takes ui.ScrollIntoViewOptions{Align: …} in 1.0 (zero: as little as shows it) and returns nothing
-				title.ScrollIntoView()
+				title.ScrollIntoView(ui.ScrollIntoViewOptions{})
 			}
 			if visit.restoreFocus && visit.focusLink == item.link {
 				visit.restoreFocus = false
@@ -815,8 +814,8 @@ func (b *browser) drawCatalogItem(kind screenKind, item card, visit *catalogVisi
 		})
 		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if item.owner != "" && kind != screenSearch && kind != screenUser && ui.Button("投稿者").Clicked() {
-			b.navigate(item.owner)
+		if item.owner != "" && kind != screenSearch && kind != screenUser {
+			ui.Button("投稿者").OnClick(func() { b.navigate(item.owner) })
 		}
 	})
 }
@@ -845,31 +844,26 @@ type thumbnailPress struct {
 	canceled bool
 }
 
-func (press *thumbnailPress) input(ev ui.InputEvent) bool {
-	// TODO(mygo 1.0): this ui.InputKind is gone: use OnPointer (ui.PointerEvent), OnPointerMove, OnKey (ui.KeyEvent), OnScroll, OnPinch and OnTouch
-	switch ev.Kind {
-	case ui.InputPointerDown:
-		if ev.Button == 0 {
-			*press = thumbnailPress{x: ev.X, y: ev.Y, canceled: ev.Clicks > 1}
-		}
-	case ui.InputPointerMove, ui.InputPointerUp:
-		if ev.Button == 0 {
-			dx, dy := ev.X-press.x, ev.Y-press.y
-			press.canceled = press.canceled || ev.Canceled || dx*dx+dy*dy > 36
-		}
-	case ui.InputScroll:
-		press.canceled = true
-	case ui.InputKeyDown:
-		press.canceled = false
+func (press *thumbnailPress) pointer(ev ui.PointerEvent) {
+	if ev.Button != 0 {
+		return
 	}
-	return false
+	switch ev.Kind {
+	case ui.PointerPress:
+		*press = thumbnailPress{x: ev.X, y: ev.Y, canceled: ev.Clicks > 1}
+	case ui.PointerMove, ui.PointerRelease:
+		dx, dy := ev.X-press.x, ev.Y-press.y
+		press.canceled = press.canceled || dx*dx+dy*dy > 36
+	case ui.PointerCancel:
+		press.canceled = true
+	}
 }
 
 func (b *browser) drawThumbnail(item card) {
 	scope := ui.Current()
 	width := float32(112)
 	// TODO(mygo 1.0): c.Size() returns a ui.Reader[ui.Size] (.Get().Width, .Get().Height) in 1.0: read it with Get in a binding to follow it
-	if w, _ := scope.Size(); w < 900 {
+	if w := scope.Size().Get().Width; w < 900 {
 		width = 84
 	}
 	height := width * 9 / 16
@@ -879,13 +873,13 @@ func (b *browser) drawThumbnail(item card) {
 	if r.kind == screenVideo {
 		label = item.title + " を再生"
 	}
-	button := ui.ButtonBase().Size(width, height).Label(label).Tooltip(label).Style(s.Radius(4), s.Background(s.Palette.
+	button := ui.ButtonBase().Style(s.Width(width), s.Height(height)).Label(label).Tooltip(label).Style(s.Radius(4), s.Background(s.Palette.
 		Background), s.BorderWidth(1), s.BorderColor(s.Palette.
 		Border), s.Cursor(s.CursorPointer))
 	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
-	press := ui.Local(button, "thumbnail press", func() thumbnailPress { return thumbnailPress{} })
+	var press thumbnailPress
 	// TODO(mygo 1.0): HandleInput is gone: use OnPointer, OnPointerMove, OnKey, OnScroll and OnTouch
-	button.HandleInput(press.input).Children(func() {
+	button.OnPointer(press.pointer).OnKey(func(ui.KeyEvent) bool { press.canceled = false; return false }).OnScroll(func(ui.ScrollEvent) bool { press.canceled = true; return false }).Children(func() {
 		var img *ui.Bitmap
 		if b.thumbnails != nil {
 			img = b.thumbnails.image(item.thumbnail)
@@ -901,13 +895,16 @@ func (b *browser) drawThumbnail(item card) {
 		}
 	})
 	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-	if button.Clicked() && !press.canceled {
+	button.OnClick(func() {
+		if press.canceled {
+			return
+		}
 		if r.kind == screenVideo {
 			b.openPlayer(r.target)
 		} else {
 			b.navigate(item.link)
 		}
-	}
+	})
 }
 
 func listSearchNotice(kind screenKind) string {

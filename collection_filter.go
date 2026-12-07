@@ -220,36 +220,37 @@ type collectionFilterControls struct {
 func (b *browser) drawCollectionFilter(r screenRoute, p catalogPage, state *collectionFilterControls) {
 	controls := ui.Row().Key(collectionFilterKey{r.kind, r.key, r.collectionQuery}).Style(s.Gap(8), s.Wrap(true), s.Align(s.Center))
 	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
-	query := ui.Local(controls, "collection title", func() string { return r.collectionQuery })
+	query := ui.NewSignal(r.collectionQuery)
 	controls.Children(func() {
-		input := ui.TextInput(query).Placeholder("動画タイトル").Label("一覧全体の動画タイトル").Style(s.Width(230))
+		term := func() string { return strings.TrimSpace(query.Get()) }
+		apply := func() {
+			if text := term(); text != "" && text != r.collectionQuery {
+				next := r.withPage(0)
+				next.collectionQuery = text
+				b.openNative(next, true)
+			}
+		}
+		input := ui.TextInput(query).Placeholder("動画タイトル").OnSubmit(apply).Label("一覧全体の動画タイトル").Style(s.Width(230))
 		if state.focusInput {
 			state.focusInput = false
-			// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
-			input.Focus()
+			input.AutoFocus()
 		}
-		term := strings.TrimSpace(*query)
-		canFilter := term != "" && term != r.collectionQuery
-		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-		// TODO(mygo 1.0): Submitted() is gone: run the code in .OnSubmit(func() { … })
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if ui.Button("絞り込む").Disabled(!canFilter).Clicked() || input.Submitted() && canFilter {
-			next := r.withPage(0)
-			next.collectionQuery = term
-			b.openNative(next, true)
-		}
-		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if r.collectionQuery != "" && ui.Button("絞り込みを解除").Clicked() {
-			next := r.withPage(0)
-			next.collectionQuery = ""
-			state.open, state.focusButton = false, true
-			b.openNative(next, true)
-		}
-		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if r.collectionQuery == "" && ui.Button("閉じる").Label("絞り込み欄を閉じる").Clicked() {
-			state.open, state.focusButton = false, true
+		ui.Button("絞り込む").Disabled(func() bool {
+			text := term()
+			return text == "" || text == r.collectionQuery
+		}).OnClick(apply)
+		if r.collectionQuery != "" {
+			ui.Button("絞り込みを解除").OnClick(func() {
+				next := r.withPage(0)
+				next.collectionQuery = ""
+				state.open, state.focusButton = false, true
+				b.openNative(next, true)
+			})
+		} else {
+			ui.Button("閉じる").Label("絞り込み欄を閉じる").OnClick(func() {
+				state.open, state.focusButton = false, true
+				b.catalogChanged()
+			})
 		}
 	})
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic

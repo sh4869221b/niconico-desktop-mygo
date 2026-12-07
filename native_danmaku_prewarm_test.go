@@ -18,17 +18,16 @@ func TestDanmakuPrewarmKeepsRenderedFrames(t *testing.T) {
 	var selected *danmakuOverlay
 	r := ui.Rect{W: 320, H: 180}
 	var ms, frame int64
+	var layer ui.Element
 	view := ui.NewTesterWith(func() {
-		if selected == nil {
-			return
-		}
-		d := selected
-		box := ui.Box().Size(r.W, r.H)
-		d.draw(r, cues, ms)
-		revision := d.prewarm.revision
-		box.DrawOver(func(p *ui.Painter, bounds ui.Rect) {
+		layer = danmakuTestLayer(func(p *ui.Painter) {
+			if selected == nil {
+				return
+			}
+			d := selected
+			d.paint(p, r, cues, ms)
 			if d == &candidate {
-				d.prepareFrame(bounds, p.Scale(), cues, ms, time.UnixMilli(frame), revision)
+				d.prepareFrame(r, p.Scale(), cues, ms, time.UnixMilli(frame), d.prewarm.revision)
 			}
 		})
 	}, 450, 300, ui.TesterOptions{Now: time.Unix(1, 0)})
@@ -53,13 +52,17 @@ func TestDanmakuPrewarmKeepsRenderedFrames(t *testing.T) {
 			cues = cues[50:]
 			control.cuesChanged, candidate.cuesChanged = true, true
 		}
+		layer.Repaint()
 		view.Frame()
 		selected = &control
+		layer.Repaint()
 		view.Frame()
 		before := view.Image()
 		selected = nil
+		layer.Repaint()
 		view.Frame()
 		selected = &candidate
+		layer.Repaint()
 		view.Frame()
 		after := view.Image()
 		if !reflect.DeepEqual(control.active, candidate.active) {
@@ -206,7 +209,8 @@ func TestDanmakuWidthOnlyReusesMovingMeasurements(t *testing.T) {
 			r := ui.Rect{W: 320, H: 180}
 			var d danmakuOverlay
 			ms := int64(1100)
-			view := ui.NewTester(func() { d.draw(r, cues, ms) }, 440, 260)
+			var layer ui.Element
+			view := ui.NewTester(func() { layer = danmakuTestLayer(func(p *ui.Painter) { d.paint(p, r, cues, ms) }) }, 440, 260)
 			if len(d.active) != 2 || len(d.measures) != 2 {
 				t.Fatal("initial geometry was not measured")
 			}
@@ -218,6 +222,7 @@ func TestDanmakuWidthOnlyReusesMovingMeasurements(t *testing.T) {
 			// Leave both keys outside the seek replay window so misses cannot
 			// silently repopulate the cache and hide an unnecessary measurement.
 			ms = 20000
+			layer.Repaint()
 			view.Frame()
 			if tc.changeScale {
 				view.SetScale(1.5)
@@ -227,6 +232,7 @@ func TestDanmakuWidthOnlyReusesMovingMeasurements(t *testing.T) {
 			if tc.changeHeight {
 				r.H = 220
 			}
+			layer.Repaint()
 			view.Frame()
 			got, ok := d.measures[scroll]
 			if ok != tc.wantScroll || ok && want != got {
@@ -249,13 +255,15 @@ func TestDanmakuPrewarmsFixedTextAgainAtNewWidth(t *testing.T) {
 	var d danmakuOverlay
 	r := ui.Rect{W: 220, H: 180}
 	ms := int64(2000)
-	view := ui.NewTester(func() { d.draw(r, cues, ms) }, 440, 260)
+	var layer ui.Element
+	view := ui.NewTester(func() { layer = danmakuTestLayer(func(p *ui.Painter) { d.paint(p, r, cues, ms) }) }, 440, 260)
 	key := cues[0].measureKey()
 	old, ok := d.cachedMeasure(key)
 	if !ok || !key.fixed {
 		t.Fatal("fixed text was not measured at the initial width")
 	}
 	ms, r.W = 100, 390
+	layer.Repaint()
 	view.Frame()
 	if _, ok := d.cachedMeasure(key); ok {
 		t.Fatal("stale fixed measurement accepted after resize")
@@ -266,6 +274,7 @@ func TestDanmakuPrewarmsFixedTextAgainAtNewWidth(t *testing.T) {
 		t.Fatalf("did not refit the upcoming lines: old %v, prepared %v", old, prepared)
 	}
 	ms = 2000
+	layer.Repaint()
 	view.Frame()
 	if got, ok := d.cachedMeasure(key); !ok || got != prepared || len(d.measures) != 1 || len(d.prewarm.prepared) != 0 {
 		t.Fatal("fixed text did not replace its single cached value")

@@ -34,6 +34,8 @@ type RuneRange = text.Range
 
 // TextShape is how ShapeRichTextWith lays text out.
 type TextShape struct {
+	// Language is the BCP 47 language used for font fallback and shaping.
+	Language string
 	// Width wraps lines at it, in DIPs; zero only breaks at newlines.
 	Width float32
 	// Align aligns the lines within Width: Start (the default), Center or
@@ -96,7 +98,7 @@ func ShapeRichTextWith(spans []Span, st style.Attr, shape TextShape) *text.Layou
 		}
 	}
 	look := resolved(st)
-	ts := text.Style{Family: look.Font, Size: look.FontSize, Weight: int(look.FontWeight), Italic: look.Italic,
+	ts := text.Style{Lang: shape.Language, Family: look.Font, Size: look.FontSize, Weight: int(look.FontWeight), Italic: look.Italic,
 		LineHeight: look.LineHeight, LetterSpacing: look.LetterSpacing, Features: look.FontFeatures}
 	if ts.Size == 0 {
 		ts.Size = defaultFontSize()

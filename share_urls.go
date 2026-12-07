@@ -30,7 +30,6 @@ func copyURL(target string, notice func(string)) {
 			notice("URLをコピーしました。")
 		}
 		// TODO(mygo 1.0): c.Invalidate is gone: change a signal, and what reads it updates (from a goroutine, in c.Post)
-		c.Invalidate()
 	})
 }
 

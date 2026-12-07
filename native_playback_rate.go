@@ -52,14 +52,19 @@ func (n *nativePlayer) drawPlaybackRate() {
 	}
 	label := nativePlaybackRateLabels[idx]
 	s := n.stream
-	ready := s != nil && s.Ready() && !s.Preparing() && s.Err() == nil
+	ready := func() bool { return s != nil && s.Ready() && !s.Preparing() && s.Err() == nil }
 	// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep label in a *ui.Signal and pass it
 	// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if ui.Select(&label, nativePlaybackRateLabels[:]).Label("再生速度").Tooltip("再生速度").Style(style.Width(96)).
-		Disabled(!ready).Changed() && ready {
-		if index := slices.Index(nativePlaybackRateLabels[:], label); index >= 0 {
-			n.setPlaybackRate(nativePlaybackRates[index])
+	labelSignal := ui.NewSignal(label)
+	ui.Select(labelSignal, nativePlaybackRateLabels[:]).Label("再生速度").Tooltip("再生速度").Style(style.Width(96)).
+		Disabled(func() bool { return !ready() }).OnChange(func() {
+		if !ready() {
+			return
 		}
-	}
+		if index := slices.Index(nativePlaybackRateLabels[:], labelSignal.Peek()); index >= 0 {
+			n.setPlaybackRate(nativePlaybackRates[index])
+			labelSignal.Set(nativePlaybackRateLabels[slices.Index(nativePlaybackRates[:], n.currentPlaybackRate())])
+		}
+	})
 }

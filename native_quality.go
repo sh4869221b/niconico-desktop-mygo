@@ -159,14 +159,17 @@ func (b *browser) drawNativeQuality(p *playerWindow, n *nativePlayer, change fun
 	// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep current in a *ui.Signal and pass it
 	// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if ui.Select(&current, names).Label("配信画質").Tooltip("自動は利用可能な画質からHLSプレーヤーが選択します").Style(style.Width(156)).Disabled(n.loadingStream).Changed() &&
-		!b.closed && b.player == p && p.native == n {
-		if index := slices.Index(names, current); index >= 0 {
+	currentSignal := ui.NewSignal(current)
+	ui.Select(currentSignal, names).Label("配信画質").Tooltip("自動は利用可能な画質からHLSプレーヤーが選択します").Style(style.Width(156)).Disabled(n.loadingStream).OnChange(func() {
+		if !(!b.closed && b.player == p && p.native == n) {
+			return
+		}
+		if index := slices.Index(names, currentSignal.Peek()); index >= 0 {
 			quality := streamQuality(index)
 			b.rememberNativeQuality(quality)
 			change(p, n, quality)
 		}
-	}
+	})
 }
 
 func (b *browser) switchNativeQuality(p *playerWindow, n *nativePlayer, quality streamQuality) {

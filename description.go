@@ -212,11 +212,10 @@ func (b *browser) drawDescription(parts []descriptionPart, sources ...string) {
 							b.reportStatus("外部URLをコピーしました。")
 						}
 						// TODO(mygo 1.0): c.Invalidate is gone: change a signal, and what reads it updates (from a goroutine, in c.Post)
-						c.Invalidate()
 					})
 				})
-			} else if ui.Link(part.text, "").Key(i).Label(strings.TrimSpace(part.text)).Description(part.link.title + " · " + descriptionAction(part.link.link)).Clicked() {
-				b.followDescription(part.link.link)
+			} else {
+				ui.Link(part.text, "").Key(i).Label(strings.TrimSpace(part.text)).Description(part.link.title + " · " + descriptionAction(part.link.link)).OnClick(func() { b.followDescription(part.link.link) })
 			}
 		}
 	}).Style(style.Wrap(true))
@@ -231,8 +230,8 @@ func (b *browser) drawDescription(parts []descriptionPart, sources ...string) {
 		}
 		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if routeFor(source).kind == screenVideo && ui.Button("公式プレーヤーで概要を確認").Clicked() {
-			b.openPlayerMode(source, webPlayback)
+		if routeFor(source).kind == screenVideo {
+			ui.Button("公式プレーヤーで概要を確認").OnClick(func() { b.openPlayerMode(source, webPlayback) })
 		}
 		break
 	}

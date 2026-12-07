@@ -127,7 +127,6 @@ func (b *browser) requestLibraryClose() bool {
 }
 
 func (b *browser) drawLibrarySaveStatus() {
-	c := ui.Current()
 	s := b.librarySaves
 	if s == nil || s.pending == 0 {
 		return
@@ -135,9 +134,8 @@ func (b *browser) drawLibrarySaveStatus() {
 	ui.Text(s.message).Role(ui.RoleStatus)
 	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if s.failed && ui.Button("保存を再試行").Clicked() {
-		s.retry()
+	if s.failed {
+		ui.Button("保存を再試行").OnClick(s.retry)
 		// TODO(mygo 1.0): c.Invalidate is gone: change a signal, and what reads it updates (from a goroutine, in c.Post)
-		c.Invalidate()
 	}
 }

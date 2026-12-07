@@ -157,16 +157,27 @@ func (b *browser) drawHistorySettings() {
 			next = now.Add(time.Second)
 		}
 		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-		c.After(next.Sub(now))
+		var poll func()
+		var cancel func()
+		poll = func() {
+			if b.librarySaves == nil || b.librarySaves.pending == 0 {
+				b.refreshHistoryRecording()
+			}
+			b.historySettingsChecked = c.Now()
+			cancel = c.After(time.Second, poll)
+		}
+		cancel = c.After(next.Sub(now), poll)
+		ui.OnCleanup(func() { cancel() })
 	}
 	ui.Text("視聴履歴").Style(s.FontWeight(s.Bold))
 	record := !b.historyDisabled
 	// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep record in a *ui.Signal and pass it
 	// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if ui.Checkbox(&record, "今後の履歴を記録").Disabled(b.historySettingsErr != nil || b.historySettingPending).Changed() {
-		b.setHistoryRecording(record)
-	}
+	recordSignal := ui.NewSignal(record)
+	ui.Checkbox(recordSignal, "今後の履歴を記録").Disabled(b.historySettingsErr != nil || b.historySettingPending).OnChange(func() {
+		b.setHistoryRecording(recordSignal.Peek())
+	})
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if b.historySettingsErr != nil {
 		ui.Text("履歴設定を読み込めません。今後の記録を停止し、元ファイルを保護しています。")
@@ -178,10 +189,11 @@ func (b *browser) drawHistorySettings() {
 	// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep period in a *ui.Signal and pass it
 	// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if ui.Select(&period, []string{"過去24時間", "過去7日間", "過去30日間", "すべて"}).Label("履歴を消去する期間").Style(s.Width(180)).Changed() {
-		b.historyPeriod = period
+	periodSignal := ui.NewSignal(period)
+	ui.Select(periodSignal, []string{"過去24時間", "過去7日間", "過去30日間", "すべて"}).Label("履歴を消去する期間").Style(s.Width(180)).OnChange(func() {
+		b.historyPeriod = periodSignal.Peek()
 		b.historyErasePending = nil
-	}
+	})
 	selected := historyInPeriod(b.data.History, period, time.Now())
 	ui.Row().Style(s.Wrap(true), s.Gap(8)).Children(func() {
 		ui.Textf("消去対象: %d 件", len(selected))
