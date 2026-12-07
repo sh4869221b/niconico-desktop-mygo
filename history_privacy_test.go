@@ -118,7 +118,7 @@ func TestHistorySettingReflectsAnotherInstance(t *testing.T) {
 	v := ui.NewTester(first.draw, 1000, 850)
 	assertChecked := func(want bool) {
 		t.Helper()
-		box, found := v.Access(label)
+		box, found := v.AccessNamed(label)
 		if !found || box.Checked != want {
 			t.Fatalf("history setting checked=%v, found=%v, want %v", box.Checked, found, want)
 		}

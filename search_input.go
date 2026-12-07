@@ -3,12 +3,27 @@ package main
 import (
 	"strings"
 
+	"github.com/egoist/mygo/ui"
+
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 )
 
 type searchInput struct {
 	field, term, draft string
 	active, byTag      bool
+}
+
+type searchRouteMode struct{ active, byTag bool }
+
+func (b *browser) syncSearchControls() {
+	mode := searchRouteMode{b.searchInput.active, b.searchInput.byTag}
+	if b.searchText == nil {
+		b.searchText = ui.NewSignal(b.searchInput.field)
+		b.searchMode = ui.NewSignal(mode)
+		return
+	}
+	b.searchText.Set(b.searchInput.field)
+	b.searchMode.Set(mode)
 }
 
 func (b *browser) showSearchRoute(r screenRoute) {
@@ -31,6 +46,7 @@ func (b *browser) showSearchRoute(r screenRoute) {
 	} else {
 		input.field = input.draft
 	}
+	b.syncSearchControls()
 }
 
 func (b *browser) search(byTag bool) {
@@ -50,6 +66,7 @@ func (b *browser) search(byTag bool) {
 	}
 	if !displayed {
 		input.draft, input.field = "", input.term
+		b.syncSearchControls()
 	}
 	b.navigate(target)
 }

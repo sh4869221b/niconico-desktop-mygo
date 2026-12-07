@@ -4,6 +4,7 @@ import (
 	"slices"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -17,10 +18,17 @@ func (b *browser) lastViewedAt(key string) time.Time {
 	return time.Time{}
 }
 
-func drawPreviousView(c *ui.Context, at time.Time) {
+func drawPreviousView(at time.Time) {
 	if !at.IsZero() {
-		ui.Text(c, "前回視聴日時："+at.Local().Format("2006-01-02 15:04")).TextColor(c.Theme().TextMuted).FontSize(12).Wrap()
+		ui.Text("前回視聴日時："+at.Local().Format("2006-01-02 15:04")).Style(s.TextColor(s.Palette.TextMuted), s.FontSize(12))
 	}
+}
+
+func (b *browser) drawCatalogPreviousView(key string) {
+	if b.libraryListRevision == nil {
+		b.libraryListRevision = ui.NewSignal(uint64(0))
+	}
+	ui.DynamicOn(func() time.Time { b.libraryListRevision.Get(); return b.lastViewedAt(key) }, drawPreviousView)
 }
 
 // Snapshot before recording this visit. A zero value is also a snapshot, so
@@ -39,8 +47,7 @@ func (b *browser) forgetRemovedPlayerPreviousView() {
 	p := b.player
 	if p != nil && !p.previousViewAt.IsZero() && b.lastViewedAt(p.previousViewKey).IsZero() {
 		p.previousViewAt = time.Time{}
-		if p.win != nil {
-			p.win.Invalidate()
-		}
+		p.invalidateWebPlayer()
+		p.refreshNativeView()
 	}
 }

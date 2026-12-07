@@ -23,13 +23,13 @@ func TestMetadataRetryControlsPreservePlaybackAndBrowsing(t *testing.T) {
 	n := &nativePlayer{stream: s, recorded: true, tagFailed: true, commentsFailed: true, tagNotice: "タグを取得できませんでした。", commentNotice: "コメントを取得できませんでした。", follow: commentFollow{manual: true}}
 	p := &playerWindow{native: n}
 	b := &browser{player: p}
-	v := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560)
+	v := ui.NewTester(func() { b.drawPlayer(p) }, 960, 560)
 	for _, label := range []string{"タグを再取得", "コメントを再取得"} {
 		if _, ok := v.Find(label); !ok {
 			t.Fatalf("missing %s", label)
 		}
 	}
-	n.stagedComments = &nativeCommentData{rows: []timedComment{{Body: "retried"}}}
+	n.acceptCommentData(&nativeCommentData{rows: []timedComment{{Body: "retried"}}}, b.commentNG.blocked)
 	v.Frame()
 	if s.Position() != 12*time.Second || s.Playing() || !n.follow.manual || len(n.commentRows) != 1 {
 		t.Fatal("installing retry results disturbed playback/manual browsing")
@@ -89,8 +89,8 @@ func TestNativeCommentsStartOnlyWhenDisplayed(t *testing.T) {
 				if got := requests(); got != test.requestsBeforeDraw {
 					t.Fatalf("before first draw: %d comment requests, want %d", got, test.requestsBeforeDraw)
 				}
-				view := ui.NewTesterWith(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560,
-					ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: test.reduce}})
+				view := ui.NewTesterWith(func() { b.drawPlayer(p) }, 960, 560,
+					ui.TesterOptions{ReduceMotion: test.reduce})
 				pump()
 				view.Frame()
 				if got := requests(); got != test.requestsAfterDraw {
@@ -139,7 +139,7 @@ func TestNativeCommentDemandKeepsExplicitRetryAndRejectsReplacedAttempts(t *test
 			<-retryRelease
 			return good.RoundTrip(req)
 		})
-		view := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560)
+		view := ui.NewTester(func() { b.drawPlayer(p) }, 960, 560)
 		click := func(label string) {
 			t.Helper()
 			if err := view.Click(label); err != nil {

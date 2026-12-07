@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 )
@@ -78,22 +79,23 @@ func playbackDetails(ctx context.Context, c catalog, route screenRoute, watch wa
 	return tags, publisher, nil
 }
 
-func (b *browser) drawVideoTags(c *ui.Context, tags []string, notice string) {
+func (b *browser) drawVideoTags(tags []string, notice string) {
 	if len(tags) == 0 {
-		ui.Text(c, notice).TextColor(c.Theme().TextMuted).Wrap()
+		ui.Text(notice).Style(s.TextColor(s.Palette.TextMuted))
 		return
 	}
-	ui.Row(c).FillWidth().Wrap().Gap(5).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
 		for _, tag := range tags {
-			if metadataButton(c.Key(tag), tag, "タグ検索 "+tag, 240).Clicked() {
+			// TODO(mygo 1.0): metadataButton no longer takes a context: give the key to the element it makes with .Key
+			metadataButton(tag, "タグ検索 "+tag, 240).OnClick(func() {
 				b.browseInMain(nicourl.Search(tag, true))
-			}
+			})
 		}
 	})
 }
 
-func metadataButton(c *ui.Context, text, label string, width float32) ui.Element {
-	return ui.Button(c, "").Label(label).Tooltip(text).MaxWidth(width).MinWidth(0).Children(func() {
-		ui.Text(c, text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+func metadataButton(text, label string, width float32) ui.Element {
+	return ui.Button("").Label(label).Tooltip(text).Style(s.MaxWidth(width), s.MinWidth(0)).Children(func() {
+		ui.Text(text).Style(s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
 	})
 }

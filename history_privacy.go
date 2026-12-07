@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/settingsfile"
 )
@@ -27,9 +28,21 @@ func loadHistoryRecording(path string) (bool, error) {
 	}
 	return !*value.RecordHistory, nil
 }
+
+type historyRecordingControl struct {
+	checked, disabled, unreadable bool
+}
+
+func (b *browser) publishHistoryRecording() {
+	if b.historyRecordingSignal != nil {
+		b.historyRecordingSignal.Set(historyRecordingControl{!b.historyDisabled, b.historySettingsErr != nil || b.historySettingPending, b.historySettingsErr != nil})
+	}
+}
+
 func (b *browser) refreshHistoryRecording() {
 	if b.historySettingsPath != "" {
 		b.historyDisabled, b.historySettingsErr = loadHistoryRecording(b.historySettingsPath)
+		b.publishHistoryRecording()
 	}
 }
 
@@ -49,6 +62,7 @@ func canRecordAt(path string) bool {
 }
 
 func (b *browser) setHistoryRecording(record bool) {
+	defer b.publishHistoryRecording()
 	data, _ := json.Marshal(struct {
 		RecordHistory bool `json:"recordHistory"`
 	}{record})
@@ -64,6 +78,7 @@ func (b *browser) setHistoryRecording(record bool) {
 	done := func(_, _ bool) {
 		b.historySettingPending = false
 		b.historyDisabled = !record
+		b.publishHistoryRecording()
 		b.historyNotice = "記録設定を保存しました。保存済みの履歴は消去していません。"
 	}
 	if b.librarySaves != nil {
@@ -143,7 +158,8 @@ func (b *browser) eraseSelectedHistory() {
 		}
 	}
 }
-func (b *browser) drawHistorySettings(c *ui.Context) {
+func (b *browser) drawHistorySettings() {
+	c := ui.Current()
 	if b.historySettingsPath != "" {
 		now := c.Now()
 		next := b.historySettingsChecked.Add(time.Second)
@@ -154,43 +170,90 @@ func (b *browser) drawHistorySettings(c *ui.Context) {
 			b.historySettingsChecked = now
 			next = now.Add(time.Second)
 		}
-		c.After(next.Sub(now))
+		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
+		var poll func()
+		var cancel func()
+		poll = func() {
+			if b.librarySaves == nil || b.librarySaves.pending == 0 {
+				b.refreshHistoryRecording()
+			}
+			b.historySettingsChecked = c.Now()
+			cancel = c.After(time.Second, poll)
+		}
+		cancel = c.After(next.Sub(now), poll)
+		ui.OnCleanup(func() { cancel() })
 	}
-	ui.Text(c, "視聴履歴").Bold()
-	record := !b.historyDisabled
-	if ui.Checkbox(c, &record, "今後の履歴を記録").Disabled(b.historySettingsErr != nil || b.historySettingPending).Changed() {
-		b.setHistoryRecording(record)
+	if b.footerRevision == nil {
+		b.footerRevision = ui.NewSignal(uint64(0))
 	}
-	if b.historySettingsErr != nil {
-		ui.Text(c, "履歴設定を読み込めません。今後の記録を停止し、元ファイルを保護しています。").Wrap()
+	ui.Text("視聴履歴").Style(s.FontWeight(s.Bold))
+	if b.historyRecordingSignal == nil {
+		b.historyRecordingSignal = ui.NewSignal(historyRecordingControl{})
 	}
+	b.publishHistoryRecording()
+	recordSignal := ui.NewSignal(!b.historyDisabled)
+	ui.Watch(b.historyRecordingSignal.Get, func(state, _ historyRecordingControl) {
+		recordSignal.Set(state.checked)
+	})
+	ui.Checkbox(recordSignal, "今後の履歴を記録").Disabled(func() bool {
+		return b.historyRecordingSignal.Get().disabled
+	}).OnChange(func() {
+		b.setHistoryRecording(recordSignal.Peek())
+		recordSignal.Set(!b.historyDisabled)
+	})
+	ui.Show(func() bool { return b.historyRecordingSignal.Get().unreadable }, func() {
+		ui.Text("履歴設定を読み込めません。今後の記録を停止し、元ファイルを保護しています。")
+	})
 	period := b.historyPeriod
 	if period == "" {
 		period = "過去24時間"
 	}
-	if ui.Select(c, &period, []string{"過去24時間", "過去7日間", "過去30日間", "すべて"}).Label("履歴を消去する期間").Width(180).Changed() {
-		b.historyPeriod = period
+	periodSignal := ui.NewSignal(period)
+	selectionRevision := ui.NewSignal(uint64(0))
+	selectionChanged := func() { selectionRevision.Set(selectionRevision.Peek() + 1) }
+	ui.Select(periodSignal, []string{"過去24時間", "過去7日間", "過去30日間", "すべて"}).Label("履歴を消去する期間").Style(s.Width(180)).OnChange(func() {
+		b.historyPeriod = periodSignal.Peek()
 		b.historyErasePending = nil
+		selectionChanged()
+	})
+	if b.libraryListRevision == nil {
+		b.libraryListRevision = ui.NewSignal(uint64(0))
 	}
-	selected := historyInPeriod(b.data.History, period, time.Now())
-	ui.Row(c).Wrap().Gap(8).Children(func() {
-		ui.Text(c, fmt.Sprintf("消去対象: %d 件", len(selected)))
-		if ui.Button(c, "選んだ期間の履歴を消去").Disabled(len(selected) == 0 || b.storeWarning != "").Clicked() {
-			b.historyErasePending = slices.Clone(selected)
+	ui.Dynamic(func() {
+		currentPeriod := periodSignal.Get()
+		b.libraryListRevision.Get()
+		b.footerRevision.Get()
+		selected := historyInPeriod(b.data.History, currentPeriod, time.Now())
+		ui.Row().Style(s.Wrap(true), s.Gap(8)).Children(func() {
+			ui.Textf("消去対象: %d 件", len(selected))
+			ui.Button("選んだ期間の履歴を消去").Disabled(len(selected) == 0 || b.storeWarning != "").OnClick(func() {
+				b.historyErasePending = historyInPeriod(b.data.History, periodSignal.Peek(), time.Now())
+				selectionChanged()
+			})
+		})
+	})
+	ui.Text("記録の停止と保存済み履歴の消去は別操作です。日時不明の既存履歴は「すべて」でのみ消去します。")
+	ui.Dynamic(func() {
+		selectionRevision.Get()
+		if len(b.historyErasePending) > 0 {
+			ui.Row().Style(s.Wrap(true), s.Gap(8)).Children(func() {
+				ui.Button(fmt.Sprintf("消去を確定（%d件）", len(b.historyErasePending))).OnClick(func() {
+					b.eraseSelectedHistory()
+					selectionChanged()
+				})
+				ui.Button("消去をキャンセル").OnClick(func() {
+					b.historyErasePending = nil
+					selectionChanged()
+				})
+			})
 		}
 	})
-	ui.Text(c, "記録の停止と保存済み履歴の消去は別操作です。日時不明の既存履歴は「すべて」でのみ消去します。").Wrap()
-	if len(b.historyErasePending) > 0 {
-		ui.Row(c).Wrap().Gap(8).Children(func() {
-			if ui.Button(c, fmt.Sprintf("消去を確定（%d件）", len(b.historyErasePending))).Clicked() {
-				b.eraseSelectedHistory()
-			}
-			if ui.Button(c, "消去をキャンセル").Clicked() {
-				b.historyErasePending = nil
-			}
-		})
-	}
-	if b.historyNotice != "" {
-		ui.Text(c, b.historyNotice).Wrap().Role(ui.RoleStatus)
-	}
+	ui.Dynamic(func() {
+		b.footerRevision.Get()
+		selectionRevision.Get()
+		b.historyRecordingSignal.Get()
+		if b.historyNotice != "" {
+			ui.Text(b.historyNotice).Role(ui.RoleStatus)
+		}
+	})
 }

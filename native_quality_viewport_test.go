@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"testing"
 	"time"
@@ -16,8 +17,11 @@ func TestQualityReplacementPreservesManualCommentAnchorOnlyForSameVideo(t *testi
 		n.allComments = append(n.allComments, timedComment{Body: fmt.Sprint(i), VposMs: int64(i) * 1000})
 	}
 	n.applyCommentNG(nil)
-	v := ui.NewTester(func(c *ui.Context) { b.drawNativeComments(c, n, 80*time.Second) }, 400, 320)
-	n.commentList.ScrollTo(30, ui.Start)
+	attempt := ui.NewSignal(n)
+	v := ui.NewTester(func() {
+		ui.DynamicOn(attempt.Get, func(current *nativePlayer) { b.drawNativeComments(current, 80*time.Second) })
+	}, 400, 320)
+	n.commentList.ScrollTo(30, s.Start)
 	v.Frame()
 	first, _ := n.commentList.Visible()
 	if first != 30 {
@@ -29,6 +33,7 @@ func TestQualityReplacementPreservesManualCommentAnchorOnlyForSameVideo(t *testi
 	next.allComments = n.allComments
 	next.applyCommentNG(nil)
 	n = next
+	attempt.Set(next)
 	v.Frame()
 	if first, _ := n.commentList.Visible(); first != 30 {
 		t.Fatalf("same video reset manual viewport to %d", first)
@@ -38,8 +43,22 @@ func TestQualityReplacementPreservesManualCommentAnchorOnlyForSameVideo(t *testi
 	other.allComments = n.allComments
 	other.applyCommentNG(nil)
 	n = other
+	attempt.Set(other)
 	v.Frame()
 	if first, _ := n.commentList.Visible(); first != 0 {
 		t.Fatalf("anchor leaked to unrelated video: %d", first)
+	}
+}
+
+func TestQualityReplacementBeforeCommentMountRetainsPendingAnchor(t *testing.T) {
+	route := routeFor(home + "watch/sm9")
+	player := newNativeAttempt(route, 0, false, func() {})
+	player.follow.manual = true
+	anchor := &nativeCommentAnchor{position: 30000, body: "anchor"}
+	player.pendingCommentAnchor = anchor
+	b := &browser{}
+	state := b.captureNativeQuality(player, route)
+	if state.commentAnchor != anchor {
+		t.Fatal("retry discarded the pending viewport before the comment list mounted")
 	}
 }

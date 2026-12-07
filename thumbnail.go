@@ -61,6 +61,7 @@ type thumbnails struct {
 	active     map[string]context.CancelFunc
 	cache      map[string]thumbnailEntry
 	access     uint64
+	revision   *ui.Signal[uint64]
 	invalidate func()
 	dispatch   func(func())
 }
@@ -73,6 +74,7 @@ func newThumbnails(invalidate func()) *thumbnails {
 		},
 		active:     make(map[string]context.CancelFunc),
 		cache:      make(map[string]thumbnailEntry),
+		revision:   ui.NewSignal(uint64(0)),
 		invalidate: invalidate,
 		dispatch:   mygo.RunOnMain,
 	}
@@ -112,7 +114,9 @@ func (s *thumbnails) start() {
 				delete(s.active, target)
 				if ctx.Err() == nil {
 					s.store(target, img)
-					s.invalidate()
+					if s.invalidate != nil {
+						s.invalidate()
+					}
 				}
 				cancel()
 				s.start()
@@ -133,6 +137,7 @@ func (s *thumbnails) store(target string, img *ui.Bitmap) {
 		}
 		delete(s.cache, oldest)
 	}
+	s.revision.Set(s.revision.Peek() + 1)
 }
 
 func (s *thumbnails) image(target string) *ui.Bitmap {
@@ -185,6 +190,7 @@ func (s *thumbnails) retry(target string) {
 		return
 	}
 	delete(s.cache, target)
+	s.revision.Set(s.revision.Peek() + 1)
 	s.start()
 }
 func thumbnailFallback(item card, s *thumbnails) (string, string) {

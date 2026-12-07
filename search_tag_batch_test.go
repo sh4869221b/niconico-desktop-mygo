@@ -96,7 +96,7 @@ func TestPublicSearchFillsMissingTagsWithoutReplacingThePage(t *testing.T) {
 				t.Fatal("history will not reuse the enriched page")
 			}
 			view.Frame()
-			if _, ok := view.Access("タグ検索 陰陽師"); !ok || !view.HasText("一部のタグはスナップショットの索引から取得しました。") ||
+			if _, ok := view.AccessNamed("タグ検索 陰陽師"); !ok || !view.HasText("一部のタグはスナップショットの索引から取得しました。") ||
 				!view.HasText("公開検索の結果です。") {
 				t.Fatal(view.Texts())
 			}

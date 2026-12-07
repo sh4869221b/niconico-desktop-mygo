@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/settingsfile"
 )
@@ -63,7 +64,7 @@ func (b *browser) saveNativeDisplay() {
 	}
 }
 
-func (b *browser) drawNativeDisplaySettings(c *ui.Context) {
+func (b *browser) drawNativeDisplaySettings() {
 	names := []string{"OSの動きを減らす設定に合わせる", "表示", "非表示"}
 	current := names[0]
 	if b.nativeDisplay.Danmaku == "show" {
@@ -71,19 +72,24 @@ func (b *browser) drawNativeDisplaySettings(c *ui.Context) {
 	} else if b.nativeDisplay.Danmaku == "hide" {
 		current = names[2]
 	}
-	ui.Row(c).Wrap().Gap(8).Children(func() {
-		ui.Text(c, "次の動画の弾幕")
-		if ui.Select(c, &current, names).Label("弾幕の初期表示").Width(290).Changed() {
+	ui.Row().Style(s.Wrap(true), s.Gap(8)).Children(func() {
+		ui.Text("次の動画の弾幕")
+		// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep current in a *ui.Signal and pass it
+		// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+		currentSignal := ui.NewSignal(current)
+		ui.Select(currentSignal, names).Label("弾幕の初期表示").Style(s.Width(290)).OnChange(func() {
 			b.nativeDisplay.Danmaku = "system"
-			if current == names[1] {
+			if currentSignal.Peek() == names[1] {
 				b.nativeDisplay.Danmaku = "show"
-			} else if current == names[2] {
+			} else if currentSignal.Peek() == names[2] {
 				b.nativeDisplay.Danmaku = "hide"
 			}
 			b.saveNativeDisplay()
-		}
+		})
 	})
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if b.nativeDisplayNotice != "" {
-		ui.Text(c, b.nativeDisplayNotice).Wrap()
+		ui.Text(b.nativeDisplayNotice)
 	}
 }

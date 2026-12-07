@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/settingsfile"
 )
@@ -288,7 +289,7 @@ func TestPlayerSwitchKeepsOutgoingProgressWhenSaveQueueIsFull(t *testing.T) {
 				t.Cleanup(stream.Close)
 				stream.Pause()
 				stream.Seek(30 * time.Second)
-				view := ui.NewTester(func(c *ui.Context) { ui.Video(c, stream).Fill() }, 640, 400)
+				view := ui.NewTester(func() { ui.Video(stream).Style(s.Width(s.Fill), s.Height(s.Fill)) }, 640, 400)
 				view.Frame()
 				p.native = &nativePlayer{stream: stream}
 			} else {
@@ -380,7 +381,7 @@ func TestInitialNativeHistoryIsRetriedAfterTheQueueFrees(t *testing.T) {
 			t.Fatal("could not fill the queue")
 		}
 	}
-	view := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 1000, 750)
+	view := ui.NewTester(func() { b.drawPlayer(p) }, 1000, 750)
 	view.Frame()
 	if !stream.Ready() || n.recorded || p.queuedHistoryVisit != nil || b.requestLibraryClose() {
 		t.Fatal("the full queue marked an unrecorded visit as recorded or allowed closing")

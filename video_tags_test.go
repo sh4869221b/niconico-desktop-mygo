@@ -85,17 +85,17 @@ func TestSearchResultMetadataUsesTheSearchResponse(t *testing.T) {
 	b := &browser{navigation: []screenRoute{r}, result: p, closed: true}
 	view := ui.NewTester(b.draw, 640, 640)
 	for _, target := range []struct{ label, text string }{{name + "の投稿動画", name}, {"タグ検索 " + tag, tag}} {
-		info, ok := view.Access(target.label)
+		info, ok := view.AccessNamed(target.label)
 		if !ok || !info.Focusable || info.Description != target.text || info.Bounds.W <= 0 || info.Bounds.W > 240 {
 			t.Fatalf("metadata has no bounded button with full accessible text: %+v", info)
 		}
-		view.Move(info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2)
+		view.MoveTo(ui.Point{X: info.Bounds.X + info.Bounds.W/2, Y: info.Bounds.Y + info.Bounds.H/2})
 		view.Advance(time.Second)
 		if _, ok := view.AccessByRole(ui.RoleTooltip, target.text); !ok {
 			t.Fatal("hover did not reveal full metadata")
 		}
 	}
-	view.Move(0, 0)
+	view.MoveTo(ui.Point{X: 0, Y: 0})
 	for _, target := range []struct{ label, text string }{{name + "の投稿動画", name}, {"タグ検索 " + tag, tag}} {
 		for i := 0; i < 40 && !view.Focused(target.label); i++ {
 			view.Key(0, ui.KeyTab)
@@ -115,7 +115,7 @@ func TestSearchResultMetadataUsesTheSearchResponse(t *testing.T) {
 	b.moveNative(-1)
 	// Keep the narrow-width checks above. Give the list room for its second
 	// row after the search range and source explanation wrap.
-	view.SetSize(640, 850)
+	view.Resize(640, 850)
 	if err := view.Click("投稿動画"); err != nil {
 		t.Fatal(err)
 	}
@@ -136,11 +136,11 @@ func TestVideoTagsOpenExactTagSearchWithoutStoppingPlayer(t *testing.T) {
 		defer stream.Close()
 		p := &playerWindow{native: &nativePlayer{stream: stream, recorded: true, tags: []string{tag}, tagNotice: "タグはありません。"}}
 		app.player = p
-		view := ui.NewTester(func(c *ui.Context) {
+		view := ui.NewTester(func() {
 			if playerView {
-				app.drawPlayer(p, c)
+				app.drawPlayer(p)
 			} else {
-				app.draw(c)
+				app.draw()
 			}
 		}, 760, 520)
 		if err := view.Click("タグ検索 " + tag); err != nil {

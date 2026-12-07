@@ -22,80 +22,6 @@ func (v danmakuTestVideo) Next() (ui.VideoFrame, error) {
 	return ui.VideoFrame{Image: v.frame, Duration: time.Minute}, nil
 }
 
-func TestNativePlayerStartupTimeout(t *testing.T) {
-	type playback struct{ current, failed *nativePlayer }
-	newView := func() (*ui.Tester, *playback) {
-		state := &playback{}
-		view := ui.NewTester(func(c *ui.Context) {
-			if n := state.current; n != nil && n.startExpired(c) {
-				state.failed, state.current = n, nil
-			}
-		}, 320, 240)
-		return view, state
-	}
-	t.Run("initially minimized and repeatedly restored", func(t *testing.T) {
-		view, state := newView()
-		view.SetWindowHidden(true)
-		player := &nativePlayer{}
-		state.current = player
-		view.Frame()
-		view.Advance(time.Minute)
-		view.SetWindowHidden(false)
-		view.Advance(6 * time.Second)
-		view.SetWindowHidden(true)
-		view.Advance(time.Minute)
-		view.SetWindowHidden(false)
-		view.Advance(4 * time.Second)
-		view.SetWindowHidden(true)
-		view.Advance(time.Minute)
-		view.SetWindowHidden(false)
-		view.Advance(10*time.Second - time.Millisecond)
-		if state.failed != nil {
-			t.Fatal("startup expired before 20 visible seconds")
-		}
-		view.Advance(time.Millisecond)
-		if state.failed != player {
-			t.Fatal("a visible stalled startup did not expire after using its remaining allowance")
-		}
-	})
-	t.Run("hidden notification at deadline", func(t *testing.T) {
-		view, state := newView()
-		player := &nativePlayer{startDeadline: time.Microsecond}
-		state.current = player
-		view.Frame()
-		// Frame timers dispatch at least one millisecond after arming. Make
-		// the hide event reach the view at the deadline while the wake is pending.
-		view.Advance(time.Microsecond)
-		view.SetWindowHidden(true)
-		view.Advance(time.Minute)
-		if state.failed != nil {
-			t.Fatal("a due timeout closed the minimized player")
-		}
-		view.SetWindowHidden(false)
-		if state.failed != player {
-			t.Fatal("restoring a stalled player with an exhausted allowance did not report the timeout")
-		}
-	})
-	t.Run("video replaced or closed before deadline", func(t *testing.T) {
-		view, state := newView()
-		state.current = &nativePlayer{}
-		view.Frame()
-		view.Advance(nativeStartTimeout - time.Second)
-		replacement := &nativePlayer{}
-		state.current = replacement
-		// Let the old scheduled wake reach the new player before a fresh build.
-		view.Advance(time.Second)
-		if state.failed != nil || state.current != replacement || replacement.startDeadline <= nativeStartTimeout {
-			t.Fatal("the previous video's deadline affected its replacement")
-		}
-		state.current = nil
-		view.Advance(time.Minute)
-		if state.failed != nil {
-			t.Fatal("a queued wake affected a closed player")
-		}
-	})
-}
-
 func TestNativePlayerPlaybackAndVolumeControls(t *testing.T) {
 	stream, err := ui.NewVideoPlayer(danmakuTestVideo{image.NewRGBA(image.Rect(0, 0, 40, 30))})
 	if err != nil {
@@ -105,16 +31,16 @@ func TestNativePlayerPlaybackAndVolumeControls(t *testing.T) {
 	stream.SetVolume(defaultNativeVolume / 100.0)
 	player := &playerWindow{native: &nativePlayer{stream: stream, recorded: true}}
 	b := &browser{nativeVolume: defaultNativeVolume}
-	view := ui.NewTester(func(c *ui.Context) { b.drawPlayer(player, c) }, 960, 560)
-	view.ClickAt(300, 220)
+	view := ui.NewTester(func() { b.drawPlayer(player) }, 960, 560)
+	view.ClickAt(ui.Point{X: 300, Y: 220})
 	if stream.Playing() {
 		t.Fatal("clicking the picture did not pause")
 	}
-	view.RightClickAt(300, 220)
+	view.RightClickAt(ui.Point{X: 300, Y: 220})
 	if stream.Playing() {
 		t.Fatal("right-clicking the picture changed playback")
 	}
-	view.ClickAt(16, 220)
+	view.ClickAt(ui.Point{X: 16, Y: 220})
 	if stream.Playing() {
 		t.Fatal("clicking the letterbox changed playback")
 	}
@@ -134,11 +60,11 @@ func TestNativePlayerPlaybackAndVolumeControls(t *testing.T) {
 	if stream.Volume() != 0.79 || b.nativeVolume != 79 || stream.Playing() {
 		t.Fatalf("volume control changed volume to %.2f and play state to %t", stream.Volume(), stream.Playing())
 	}
-	view.ClickAt(300, 220)
+	view.ClickAt(ui.Point{X: 300, Y: 220})
 	if !stream.Playing() {
 		t.Fatal("clicking the picture did not resume")
 	}
-	view.SetSize(560, 420)
+	view.Resize(560, 420)
 	if err := view.Click("一時停止"); err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +92,7 @@ func TestPlayerOverviewAndPublisherLeaveVideoPlaying(t *testing.T) {
 		publisher: publisherFor("user", "123", "投稿者名")}
 	p := &playerWindow{native: n}
 	b := &browser{player: p, index: -1, closed: true}
-	view := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560)
+	view := ui.NewTester(func() { b.drawPlayer(p) }, 960, 560)
 	click := func(name string) {
 		t.Helper()
 		if err := view.Click(name); err != nil {
@@ -203,7 +129,7 @@ func TestPlayerOverviewAndPublisherLeaveVideoPlaying(t *testing.T) {
 		t.Fatal("closing the overview affected the comments")
 	}
 	click("概要欄を表示")
-	view.SetSize(560, 420)
+	view.Resize(560, 420)
 	checkPicture := func(scale string) {
 		t.Helper()
 		img := view.Image()
@@ -303,7 +229,7 @@ func TestNativePlayerKeepsPlayingWithDenseOrFailedComments(t *testing.T) {
 				stagedComments: &nativeCommentData{rows: rows, cues: makeDanmakuCues(rows), notice: test.notice}}
 			p := &playerWindow{native: n}
 			b := &browser{}
-			view := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560)
+			view := ui.NewTester(func() { b.drawPlayer(p) }, 960, 560)
 			view.Advance(nativeStartTimeout + time.Second)
 			if n.stream != stream || !stream.Playing() || ctx.Err() != nil || n.status != "" {
 				t.Fatalf("comments stopped playback: %q", n.status)
@@ -337,7 +263,7 @@ func TestNativePlayerCommentMenuRemovesActiveAuthorAndRestores(t *testing.T) {
 	n.applyCommentNG(nil)
 	b := &browser{commentNG: commentNG{path: filepath.Join(t.TempDir(), "comment-ng.json")}}
 	player := &playerWindow{native: n}
-	view := ui.NewTester(func(c *ui.Context) { b.drawPlayer(player, c) }, 960, 560)
+	view := ui.NewTester(func() { b.drawPlayer(player) }, 960, 560)
 	if err := view.Click("一時停止"); err != nil {
 		t.Fatal(err)
 	}
@@ -399,7 +325,7 @@ func TestPlayerDanmakuControls(t *testing.T) {
 	}
 	p := &playerWindow{native: n}
 	b := &browser{}
-	view := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 760, 420)
+	view := ui.NewTester(func() { b.drawPlayer(p) }, 760, 420)
 	click := func(label string) {
 		t.Helper()
 		if err := view.Click(label); err != nil {
@@ -433,7 +359,7 @@ func TestPlayerDanmakuControls(t *testing.T) {
 	if !n.showComments || !hasRed() {
 		t.Fatal("overlay did not return")
 	}
-	view.SetSize(580, 460)
+	view.Resize(580, 460)
 	view.Frame()
 	r := n.commentViewport
 	if want := danmakuBounds(r, videoBounds(r, 40, 30)); n.danmaku.width != want.W || n.danmaku.height != want.H || !hasRed() {

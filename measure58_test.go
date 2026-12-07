@@ -139,7 +139,9 @@ func TestMeasure58(t *testing.T) {
 			}
 			_ = seek58Log.Encode(fields)
 		}
-		p.win = mygo.NewWindow(mygo.WindowOptions{Title: windowTitle + " / F8 start, F7 input, F9 end", Width: 1000, Height: 700, Content: ui.View(func(c *ui.Context) {
+		p.win = mygo.NewWindow(mygo.WindowOptions{Title: windowTitle + " / F8 start, F7 input, F9 end", Width: 1000, Height: 700, Content: ui.View(func() {
+			c := ui.Current()
+			// TODO(mygo 1.0): c.Shortcut is gone: use ui.Shortcut(mods, key, func() { … })
 			if c.Shortcut(0, ui.KeyF8) && !c.ShortcutRepeated() && !inTrial {
 				trial++
 				inTrial = true
@@ -177,7 +179,7 @@ func TestMeasure58(t *testing.T) {
 				}
 				mark("wake-view-start")
 			}
-			b.drawPlayer(p, c)
+			b.drawPlayer(p)
 			if measuringWake {
 				mark("wake-view-end")
 				if f9 {
@@ -212,6 +214,7 @@ func TestMeasure58(t *testing.T) {
 				}
 			}
 			if !startupReported && (n.status != "" || s.Ready() && !s.Preparing()) {
+				// TODO(mygo 1.0): c.WindowVisibleTime is not in 1.0's *ui.Context
 				visible, _ := c.WindowVisibleTime()
 				_ = seek58Log.Encode(map[string]any{"event": "startup-result", "utc_ns": time.Now().UnixNano(),
 					"window_visible_ns": visible.Nanoseconds(), "ready": s.Ready(), "preparing": s.Preparing(),
@@ -236,6 +239,7 @@ func TestMeasure58(t *testing.T) {
 				p.win.SetTitle(fmt.Sprintf("%s / trial %d recorded / F8 start", windowTitle, trial))
 			}
 			if periodicPoll {
+				// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 				c.After(50 * time.Millisecond)
 			}
 		})})

@@ -34,16 +34,16 @@ func BenchmarkNativePlayerHorizontalResize(b *testing.B) {
 			n.applyCommentNG(nil)
 			p := &playerWindow{native: n}
 			app := &browser{}
-			v := ui.NewTester(func(c *ui.Context) { app.drawPlayer(p, c) }, 930, 640)
+			v := ui.NewTester(func() { app.drawPlayer(p) }, 930, 640)
 			if err := v.Click("一時停止"); err != nil {
 				b.Fatal(err)
 			}
 			s.Seek(6 * time.Second)
 			v.Frame()
-			v.SetSize(1015, 640)
+			v.Resize(1015, 640)
 			v.Frame()
 			wide, h := n.danmaku.width, n.danmaku.height
-			v.SetSize(930, 640)
+			v.Resize(930, 640)
 			v.Frame()
 			narrow := n.danmaku.width
 			visible := 0
@@ -64,7 +64,7 @@ func BenchmarkNativePlayerHorizontalResize(b *testing.B) {
 					w, expectedWidth = 930, narrow
 				}
 				start := time.Now()
-				v.SetSize(w, 640)
+				v.Resize(float32(w), 640)
 				v.Frame()
 				times = append(times, time.Since(start))
 				if n.danmaku.width != expectedWidth || n.danmaku.height != h || len(n.danmaku.active) != visible {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/settingsfile"
 )
@@ -72,42 +73,50 @@ func (b *browser) changePlayback(m playbackMode) {
 	b.playbackNotice = "保存しました。次に動画を開くと反映されます。"
 }
 
-func (b *browser) drawPlaybackSettings(c *ui.Context) {
+func (b *browser) drawPlaybackSettings() {
 	b.applyPendingCommentNG(&b.settingsNG)
-	ui.Column(c).FillWidth().Padding(8, 14).Gap(6).Children(func() {
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "再生プレーヤー").Bold()
+	ui.Column().Style(s.Width(s.Fill), s.Padding(8, 14), s.Gap(6)).Children(func() {
+		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.Text("再生プレーヤー").Style(s.FontWeight(s.Bold))
 			names := []string{"公式 WebView（既定）", "独自プレーヤー（試験版）"}
 			current := names[0]
 			if b.playMode == nativePlayback {
 				current = names[1]
 			}
-			if ui.Select(c, &current, names).Label("再生プレーヤー").Width(235).Changed() {
+			// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep current in a *ui.Signal and pass it
+			// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			currentSignal := ui.NewSignal(current)
+			ui.Select(currentSignal, names).Label("再生プレーヤー").Style(s.Width(235)).OnChange(func() {
 				mode := webPlayback
-				if current == names[1] {
+				if currentSignal.Peek() == names[1] {
 					mode = nativePlayback
 				}
 				b.changePlayback(mode)
-			}
+			})
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if b.playbackNotice != "" {
-				ui.Text(c, b.playbackNotice).Wrap()
+				ui.Text(b.playbackNotice)
 			}
 		})
-		ui.Text(c, "公式：公式の弾幕・コメント投稿・対応配信を利用できます。").Wrap()
-		ui.Text(c, "独自：日本語弾幕と端末内のローカルNGを利用できます。コメント投稿や一部の配信には対応していません。").Wrap()
-		ui.Text(c, "どちらも別ウィンドウで開きます。ここで選ぶ既定は次に開く動画から適用します。再生中の「公式 WebView で開く」はその動画だけの切替で、既定は変わりません。").Wrap()
-		if ui.Button(c, "ローカルNG管理").Checked(b.settingsNG.manageNG).Clicked() {
-			b.settingsNG.manageNG = !b.settingsNG.manageNG
+		ui.Text("公式：公式の弾幕・コメント投稿・対応配信を利用できます。")
+		ui.Text("独自：日本語弾幕と端末内のローカルNGを利用できます。コメント投稿や一部の配信には対応していません。")
+		ui.Text("どちらも別ウィンドウで開きます。ここで選ぶ既定は次に開く動画から適用します。再生中の「公式 WebView で開く」はその動画だけの切替で、既定は変わりません。")
+		// TODO(mygo 1.0): this handler changes b.settingsNG.manageNG, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		if b.settingsNG.commentManage == nil {
+			b.settingsNG.commentManage = ui.NewSignal(b.settingsNG.manageNG)
 		}
-		if b.settingsNG.manageNG {
-			ui.Text(c, "この端末のNG設定（公式プレーヤーには適用されません）").Wrap()
-			if b.settingsNG.ngNotice != "" {
-				ui.Text(c, b.settingsNG.ngNotice).Role(ui.RoleStatus).Wrap()
-			}
-			ui.Column(c).Height(180).FillWidth().Children(func() { b.drawCommentNG(c, &b.settingsNG) })
-		}
-		b.drawNativeDisplaySettings(c)
-		b.drawHistorySettings(c)
-		b.drawStorageSettings(c)
+		manage := b.settingsNG.commentManage
+		ui.Button("ローカルNG管理").Checked(manage).OnClick(func() {
+			b.settingsNG.manageNG = !manage.Peek()
+			manage.Set(b.settingsNG.manageNG)
+		})
+		ui.Show(manage, func() {
+			ui.Text("この端末のNG設定（公式プレーヤーには適用されません）")
+			ui.Column().Style(s.Height(180), s.Width(s.Fill)).Children(func() { b.drawCommentNG(&b.settingsNG) })
+		})
+		b.drawNativeDisplaySettings()
+		b.drawHistorySettings()
+		b.drawStorageSettings()
 	})
 }

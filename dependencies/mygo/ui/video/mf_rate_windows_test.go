@@ -15,6 +15,14 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// The fake COM object implements rate methods only. MyGo also publishes
+// the playback clock when creating the player, so supply that separately
+// without calling unused entries in the fixture's vtable.
+type rateTestEngine struct{ *mfEngine }
+
+func (rateTestEngine) Duration() time.Duration { return 0 }
+func (rateTestEngine) Position() time.Duration { return 0 }
+
 func TestMediaFoundationPlaybackRate(t *testing.T) {
 	supported, fail := true, false
 	var queries, writes int
@@ -44,7 +52,7 @@ func TestMediaFoundationPlaybackRate(t *testing.T) {
 	defer pin.Unpin()
 	ptr := uintptr(unsafe.Pointer(obj))
 	e := &mfEngine{engine: ptr, ex: ptr}
-	p := ui.NewEngineVideoPlayer(e)
+	p := ui.NewEngineVideoPlayer(rateTestEngine{e})
 	if err := p.TrySetRate(1.5); err != nil || queriedRate != 1.5 || setRate != 1.5 || p.Rate() != 1.5 {
 		t.Fatalf("1.5× not applied: query %g, write %g, current %g, err %v", queriedRate, setRate, p.Rate(), err)
 	}

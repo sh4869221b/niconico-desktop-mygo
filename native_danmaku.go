@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/commenttext"
 )
@@ -188,6 +189,12 @@ type drawnComment struct {
 	style    commentStyle
 }
 
+type danmakuPaintKey struct {
+	body   string
+	size   float32
+	center bool
+}
+
 type commentMeasureKey struct {
 	body  string
 	size  float32
@@ -203,11 +210,12 @@ type danmakuOverlay struct {
 	width, height float32
 	// The last video time and next comment allow incremental playback. On a seek,
 	// prime the lanes from earlier comments instead of depending on wall-clock time.
-	last     int64
-	next     int
-	lanes    commentLanes
-	active   []drawnComment
-	measures map[commentMeasureKey]commentMeasure
+	last         int64
+	next         int
+	lanes        commentLanes
+	active       []drawnComment
+	measures     map[commentMeasureKey]commentMeasure
+	paintLayouts map[danmakuPaintKey]*ui.ShapedText
 	// A DPI transition can precede the resize notification. Preserve the
 	// current lanes until geometry changes, then discard the old dimensions.
 	metricsScaleChanged bool
@@ -223,12 +231,18 @@ func danmakuBounds(view, picture ui.Rect) ui.Rect {
 	picture.W = w
 	return picture
 }
-func (d *danmakuOverlay) draw(ctx *ui.Context, r ui.Rect, comments []danmakuCue, ms int64) {
+func (d *danmakuOverlay) draw(r ui.Rect, comments []danmakuCue, ms int64) {
+	ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).IgnoreInput(true).AccessHidden(true).
+		Draw(func(p *ui.Painter, _ ui.Rect) { d.paint(p, r, comments, ms) })
+}
+
+func (d *danmakuOverlay) paint(p *ui.Painter, r ui.Rect, comments []danmakuCue, ms int64) {
 	if r.W < 10 || r.H < 30 {
 		return
 	}
-	if d.prewarm.setScale(ctx.RenderScale()) {
+	if d.prewarm.setScale(p.Scale()) {
 		d.metricsScaleChanged = true
+		clear(d.measures)
 	}
 	resized := d.width != r.W || d.height != r.H
 	if resized {
@@ -237,8 +251,10 @@ func (d *danmakuOverlay) draw(ctx *ui.Context, r ui.Rect, comments []danmakuCue,
 		}
 		d.metricsScaleChanged = false
 	}
-	if resized || d.cuesChanged || ms < d.last || ms-d.last >= scrollLifetime {
+	if resized || d.metricsScaleChanged || d.cuesChanged || ms < d.last || ms-d.last >= scrollLifetime {
 		d.prewarm.reset()
+		clear(d.paintLayouts)
+		d.metricsScaleChanged = false
 		d.cuesChanged = false
 		d.width, d.height = r.W, r.H
 		d.lanes.reset(r.H)
@@ -255,7 +271,13 @@ func (d *danmakuOverlay) draw(ctx *ui.Context, r ui.Rect, comments []danmakuCue,
 		})
 	}
 	d.last = ms
-	d.active = slices.DeleteFunc(d.active, func(c drawnComment) bool { return c.end <= ms })
+	d.active = slices.DeleteFunc(d.active, func(c drawnComment) bool {
+		if c.end > ms {
+			return false
+		}
+		delete(d.paintLayouts, danmakuPaintKey{c.body, c.fontSize, c.style.position != scrollComment && strings.Contains(c.body, "\n")})
+		return true
+	})
 	for d.next < len(comments) && comments[d.next].start <= ms {
 		c := comments[d.next]
 		d.next++
@@ -274,12 +296,9 @@ func (d *danmakuOverlay) draw(ctx *ui.Context, r ui.Rect, comments []danmakuCue,
 	if len(d.active) == 0 {
 		return
 	}
-	// The toolkit draws a single cached stroke glyph and a fill. Its width
-	// includes both sides of the outline, so double the old outward offset.
 	stroke := 2 * max(1, r.H/280)
-	ui.Box(ctx).Absolute().Left(r.X).Top(r.Y).Size(r.W, r.H).Clip().IgnoreInput(true).AccessHidden(true).Children(func() {
-		for i := range d.active {
-			item := &d.active[i]
+	p.Clip(r, 0, func() {
+		for _, item := range d.active {
 			x := (r.W - item.width) / 2
 			if item.style.position == scrollComment {
 				x = item.x(ms, r.W)
@@ -287,20 +306,28 @@ func (d *danmakuOverlay) draw(ctx *ui.Context, r ui.Rect, comments []danmakuCue,
 			if x >= r.W || x+item.width <= 0 {
 				continue
 			}
+			key := danmakuPaintKey{item.body, item.fontSize, item.style.position != scrollComment && strings.Contains(item.body, "\n")}
+			layout := d.paintLayouts[key]
+			if layout == nil {
+				spans := []ui.Span{{Text: item.body}}
+				shape := ui.TextShape{Language: "ja"}
+				layout = ui.ShapeRichTextWith(spans, commentFont(item.fontSize), shape)
+				if key.center {
+					shape.Width, shape.Align = layout.Width+0.5, mygostyle.Center
+					layout = ui.ShapeRichTextWith(spans, commentFont(item.fontSize), shape)
+				}
+				if d.paintLayouts == nil {
+					d.paintLayouts = make(map[danmakuPaintKey]*ui.ShapedText)
+				}
+				d.paintLayouts[key] = layout
+			}
 			rgb := item.style.rgb
-			color := ui.RGB(uint8(rgb>>16), uint8(rgb>>8), uint8(rgb))
-			border := ui.RGB(0, 0, 0)
+			color := mygostyle.RGB(uint8(rgb>>16), uint8(rgb>>8), uint8(rgb))
+			border := mygostyle.RGB(0, 0, 0)
 			if rgb == 0 {
-				border = ui.RGB(255, 255, 255)
+				border = mygostyle.RGB(255, 255, 255)
 			}
-			// Reuse the box measured for lane placement so moving the label
-			// does not ask layout for its natural height again.
-			label := ui.Text(ctx, item.body).Absolute().Left(x).Top(item.y).Size(item.width+0.5, item.height).
-				Font("Arial").FontSize(item.fontSize).FontWeight(700).Lang("ja").LineHeight(1.15).
-				NoWrap().TextColor(color).TextStroke(stroke, border).IgnoreInput(true)
-			if item.style.position != scrollComment {
-				label.TextAlign(ui.Center)
-			}
+			p.OutlinedText(layout, r.X+x, r.Y+item.y, color, border, stroke)
 		}
 	})
 }
@@ -337,29 +364,29 @@ func (d *danmakuOverlay) measure(c danmakuCue) commentMeasure {
 	return m
 }
 
-func (d *danmakuOverlay) measureUncached(key commentMeasureKey) commentMeasure {
-	size := max(6, key.size*d.height/360)
-	font := ui.Font{Family: "Arial", Size: size, Weight: 700, Lang: "ja", LineHeight: 1.15}
-	width, height := ui.ShapeText(key.body, font, 0).Size()
-	if key.fixed {
-		// Fixed comments should remain readable even when a line is wider than the picture.
-		if width > d.width-4 || height > d.height-4 {
-			font.Size *= max(0.15, min((d.width-4)/width, (d.height-4)/height))
-			width, height = ui.ShapeText(key.body, font, 0).Size()
-		}
-		if strings.Contains(key.body, "\n") {
-			layout := ui.ShapeRichTextWith([]ui.Span{{Text: key.body}}, font, ui.TextShape{Width: width + 0.5, Align: ui.Center})
-			width, height = commentExtent(layout)
-		}
-	}
-
-	return commentMeasure{width, height, font.Size, d.width}
+func commentFont(size float32) mygostyle.Attr {
+	return mygostyle.Of(mygostyle.Font("Arial"), mygostyle.FontSize(size), mygostyle.FontWeight(700), mygostyle.LineHeight(1.15))
 }
 
-func commentExtent(layout *ui.TextLayout) (w, h float32) {
-	for _, line := range layout.Lines() {
-		w = max(w, line.Rect.X+line.Rect.W)
-		h = max(h, line.Rect.Y+line.Rect.H)
+func (d *danmakuOverlay) measureUncached(key commentMeasureKey) commentMeasure {
+	size := max(6, key.size*d.height/360)
+	spans := []ui.Span{{Text: key.body}}
+	shape := ui.TextShape{Language: "ja"}
+	layout := ui.ShapeRichTextWith(spans, commentFont(size), shape)
+	width, height := layout.Width, layout.Height
+	if key.fixed && (width > d.width-4 || height > d.height-4) {
+		size *= max(0.15, min((d.width-4)/width, (d.height-4)/height))
+		layout = ui.ShapeRichTextWith(spans, commentFont(size), shape)
+		width, height = layout.Width, layout.Height
 	}
-	return
+	if key.fixed && strings.Contains(key.body, "\n") {
+		shape.Width, shape.Align = width+0.5, mygostyle.Center
+		layout = ui.ShapeRichTextWith(spans, commentFont(size), shape)
+		width, height = 0, 0
+		for _, line := range layout.Lines {
+			width = max(width, line.X+line.Width)
+			height = max(height, line.Y+line.Height)
+		}
+	}
+	return commentMeasure{width, height, size, d.width}
 }

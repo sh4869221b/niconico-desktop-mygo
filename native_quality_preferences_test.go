@@ -23,17 +23,22 @@ func TestNativeQualityMenuSavesExplicitChoiceEvenIfSwitchFails(t *testing.T) {
 	p := &playerWindow{target: home + "watch/sm9", mode: nativePlayback, native: &nativePlayer{}}
 	b.player = p
 	var switches []streamQuality
-	view := ui.NewTester(func(c *ui.Context) {
-		b.drawNativeQuality(c, p, p.native, func(open *playerWindow, previous *nativePlayer, quality streamQuality) {
-			if open != p || previous != open.native {
-				t.Fatal("switch was dispatched for a different player")
-			}
-			switches = append(switches, quality)
-			state := b.captureNativeQuality(previous, routeFor(p.target))
-			attempt := newNativeAttempt(routeFor(p.target), state.at, state.paused, func() {})
-			attempt.quality, attempt.loadingStream = quality, false
-			attempt.failStream("fixture switch failed")
-			open.native = attempt
+	current := ui.NewSignal(p.native)
+	view := ui.NewTester(func() {
+		ui.DynamicOn(current.Get, func(n *nativePlayer) {
+			b.drawNativeQuality(p, n, func(open *playerWindow, previous *nativePlayer, quality streamQuality) {
+				if open != p || previous != open.native {
+					t.Fatal("switch was dispatched for a different player")
+				}
+				switches = append(switches, quality)
+				state := b.captureNativeQuality(previous, routeFor(p.target))
+				attempt := newNativeAttempt(routeFor(p.target), state.at, state.paused, func() {})
+				attempt.quality, attempt.loadingStream = quality, false
+				state.apply(attempt)
+				attempt.failStream("fixture switch failed")
+				open.native = attempt
+				current.Set(attempt)
+			})
 		})
 	}, 320, 160)
 	for _, quality := range []streamQuality{qualityHigh, qualityEconomy, qualityAuto} {

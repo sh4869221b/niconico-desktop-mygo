@@ -3,20 +3,21 @@ package main
 import (
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 func TestAppColorsHaveReadableNormalHoverAndPressedText(t *testing.T) {
 	for _, base := range []*ui.Theme{ui.LightTheme(), ui.DarkTheme()} {
-		for _, accent := range []ui.Color{{}, ui.Hex("#ffff00"), ui.Hex("#0078d4"), ui.Hex("#ff0000"), ui.Hex("#000000"), ui.Hex("#ffffff")} {
+		for _, accent := range []s.Color{{}, s.Hex("#ffff00"), s.Hex("#0078d4"), s.Hex("#ff0000"), s.Hex("#000000"), s.Hex("#ffffff")} {
 			for _, high := range []bool{false, true} {
 				theme := readableAppTheme(base.WithPreferences(ui.Preferences{Accent: accent, HighContrast: high}))
-				for _, bg := range []ui.Color{theme.Accent, theme.AccentHover, theme.AccentPressed} {
+				for _, bg := range []s.Color{theme.Accent, theme.AccentHover, theme.AccentPressed} {
 					if got := colorContrast(theme.AccentText, bg); got < 4.5 {
 						t.Fatalf("dark=%t accent=%v high=%t primary contrast %f", base.Dark, accent, high, got)
 					}
 				}
-				for _, bg := range []ui.Color{theme.Background, theme.Surface, theme.SurfaceHover, theme.SurfacePressed} {
+				for _, bg := range []s.Color{theme.Background, theme.Surface, theme.SurfaceHover, theme.SurfacePressed} {
 					if got := colorContrast(theme.TextMuted, bg); got < 4.5 {
 						t.Fatalf("secondary contrast %f", got)
 					}
@@ -49,7 +50,7 @@ func TestAppThemeCacheComparesValuesAndKeepsPublishedThemes(t *testing.T) {
 		fontChanged.AccentText != first.AccentText || first.Font == input.Font {
 		t.Fatal("font-only change did not preserve fresh and previously published themes")
 	}
-	*input = *ui.DarkTheme().WithPreferences(ui.Preferences{Accent: ui.Hex("#ffff00"), HighContrast: true})
+	*input = *ui.DarkTheme().WithPreferences(ui.Preferences{Accent: s.Hex("#ffff00"), HighContrast: true})
 	if got, want := cache.theme(input), readableAppTheme(input); *got != *want || got == fontChanged {
 		t.Fatal("same-address appearance change used a stale output")
 	}
@@ -60,13 +61,14 @@ func TestBrowserAndPlayerThemesFollowTheirOwnPreferences(t *testing.T) {
 	p := &playerWindow{native: &nativePlayer{hideCommentPanel: true}}
 	main := ui.NewTester(b.draw, 1000, 700)
 	var reducedMotion bool
-	player := ui.NewTester(func(c *ui.Context) {
-		b.drawPlayer(p, c)
-		reducedMotion = c.Preferences().ReduceMotion
+	player := ui.NewTester(func() {
+		c := ui.Current()
+		b.drawPlayer(p)
+		ui.Watch(func() bool { return c.Preferences().ReduceMotion }, func(value, _ bool) { reducedMotion = value })
 	}, 1000, 700)
-	main.SetPreferences(ui.Preferences{Accent: ui.Hex("#0078d4")})
+	main.SetPreferences(ui.Preferences{Accent: s.Hex("#0078d4")})
 	player.SetDark(true)
-	player.SetPreferences(ui.Preferences{Accent: ui.Hex("#ffff00"), HighContrast: true, TextScale: 1.5, ReduceMotion: true})
+	player.SetPreferences(ui.Preferences{Accent: s.Hex("#ffff00"), HighContrast: true, TextScale: 1.5, ReduceMotion: true})
 	mainTheme, playerTheme := b.themeCache.output, p.themeCache.output
 	if mainTheme == nil || playerTheme == nil || mainTheme.Dark || !playerTheme.Dark ||
 		playerTheme.FontSize <= mainTheme.FontSize || !reducedMotion || mainTheme.Accent == playerTheme.Accent {
@@ -77,7 +79,7 @@ func TestBrowserAndPlayerThemesFollowTheirOwnPreferences(t *testing.T) {
 	if b.themeCache.output != mainTheme || p.themeCache.output != playerTheme {
 		t.Fatal("unchanged windows did not retain independent outputs")
 	}
-	player.SetPreferences(ui.Preferences{Accent: ui.Hex("#ffff00"), HighContrast: true, TextScale: 1.5})
+	player.SetPreferences(ui.Preferences{Accent: s.Hex("#ffff00"), HighContrast: true, TextScale: 1.5})
 	if reducedMotion || appContrastInputs(p.themeCache.output) != appContrastInputs(playerTheme) {
 		t.Fatal("motion-only change did not retain the adjusted colors")
 	}

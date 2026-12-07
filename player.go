@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 )
@@ -16,6 +17,10 @@ const webTitleDOMInterval = 2 * time.Second
 const maxTitleLookups = 3
 
 type playerWindow struct {
+	webViewSignal   *ui.Signal[*mygo.WebView]
+	webStatusSignal *ui.Signal[webPlayerStatus]
+
+	nativeView             *ui.Signal[nativeViewState]
 	themeCache             appThemeCache
 	win                    *mygo.Window
 	view                   *mygo.WebView
@@ -37,7 +42,7 @@ type playerWindow struct {
 	previousViewVisit      uint64
 	previousViewKey        string
 	previousViewAt         time.Time
-	shareNotice            string
+	shareNotice            *ui.Signal[string]
 	nativeShareTarget      string
 	nativeShareBase        string
 	progressSaveNotice     string
@@ -256,7 +261,8 @@ func (b *browser) reportPlaybackProgressAcceptance(p *playerWindow, accepted boo
 		p.progressSaveNotice = "再生位置の保存待ちが上限に達しました。保存後に切り替えを再試行してください。"
 		b.reportStatus(p.progressSaveNotice)
 		if p.win != nil {
-			p.win.Invalidate()
+			// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
+			p.invalidateWebPlayer()
 		}
 		return false
 	}
@@ -316,7 +322,7 @@ func (b *browser) showPlayer(raw string, route screenRoute, mode playbackMode, h
 	p.win = mygo.NewWindow(mygo.WindowOptions{
 		StateKey: "player", Title: appName + " · プレーヤー",
 		Width: 1060, Height: 700, MinWidth: 560, MinHeight: 420,
-		Content: ui.View(func(c *ui.Context) { b.drawPlayer(p, c) }),
+		Content: ui.View(func() { b.drawPlayer(p) }),
 		Page:    mygo.PageOptions{DevTools: mygo.DevToolsDisabled},
 	})
 	_ = p.win.SetIcon(appIconPNG)
@@ -373,6 +379,7 @@ func (b *browser) startWebPlayer(p *playerWindow) {
 func (p *playerWindow) discardWebView() {
 	view := p.view
 	p.view, p.restoring, p.returningToVideo = nil, nil, false
+	p.invalidateWebPlayer()
 	p.replaceFailedWebView = false
 	p.document.resetTitleLookup()
 	p.document = playerDocument{revision: p.document.revision}
@@ -387,7 +394,8 @@ func (p *playerWindow) failWebPlayer(raw, message string, replaceView bool) {
 		raw = p.target
 	}
 	p.failedWebTarget, p.replaceFailedWebView, p.status = raw, replaceView, message
-	p.win.Invalidate()
+	// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
+	p.invalidateWebPlayer()
 }
 
 func (b *browser) recoverPlayer(p *playerWindow, mode playbackMode) {
@@ -426,7 +434,8 @@ func (b *browser) attachPlayerUsing(p *playerWindow, create func(mygo.WebViewOpt
 	p.attachingWeb = true
 	defer func() { p.attachingWeb = false }()
 	p.failedWebTarget, p.status = "", "再生を準備しています…"
-	p.win.Invalidate()
+	// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
+	p.invalidateWebPlayer()
 	if b.session != nil {
 		p.commentLanguageWarning = setJapaneseComments(b.session.Cookies.Set, time.Now()) != nil
 	}
@@ -444,6 +453,7 @@ func (b *browser) attachPlayerUsing(p *playerWindow, create func(mygo.WebViewOpt
 		return
 	}
 	p.view = view
+	p.invalidateWebPlayer()
 	active := func() bool { return b.ownsWebPlayer(p) && p.view == view && !p.replaceFailedWebView }
 	page := view.Page()
 	page.OnWillNavigate(func(e *mygo.NavigateEvent) {
@@ -479,7 +489,7 @@ func (b *browser) attachPlayerUsing(p *playerWindow, create func(mygo.WebViewOpt
 			}
 			p.document.begin()
 			p.failedWebTarget, p.status = "", ""
-			p.win.Invalidate()
+			p.invalidateWebPlayer()
 		}
 	})
 	page.OnDidNavigate(func(raw string) {
@@ -501,7 +511,7 @@ func (b *browser) attachPlayerUsing(p *playerWindow, create func(mygo.WebViewOpt
 		b.finishOfficialLogin(&p.officialLogin, raw)
 		p.finishWebLoad(raw)
 		p.failedWebTarget, p.status = "", ""
-		p.win.Invalidate()
+		p.invalidateWebPlayer()
 	})
 	page.OnDidFailLoad(func(load *mygo.LoadError) {
 		if !active() {
@@ -651,7 +661,8 @@ func (b *browser) observePlayerPage(p *playerWindow, page *mygo.Page, active fun
 			p.visitWebVideo(d.video)
 			b.rememberPlayerPreviousView(p, d.video)
 			p.webHistoryPending = true
-			p.win.Invalidate()
+			// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
+			p.invalidateWebPlayer()
 		}
 		p.setWebTitle()
 	}
@@ -760,40 +771,66 @@ func (p *playerWindow) load(target string, restartVisit bool) {
 		p.restoring = nil
 		p.failWebPlayer(target, "動画ページを開けませんでした。", false)
 	}
-	p.win.Invalidate()
+	// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
+	p.invalidateWebPlayer()
 }
 
-func (p *playerWindow) draw(c *ui.Context, recover func(playbackMode)) {
-	ui.Column(c).Fill().Background(c.Theme().Surface).Children(func() {
-		if p.view != nil && !p.replaceFailedWebView {
-			ui.WebView(c, p.view).Grow(1).FillWidth().MinHeight(0)
-		}
-		if p.status != "" {
-			ui.Text(c, p.status).Wrap()
-		}
-		if p.progressSaveNotice != "" {
-			ui.Text(c, p.progressSaveNotice).Wrap().Role(ui.RoleStatus)
-		}
-		if p.failedWebTarget != "" {
-			ui.Row(c).Gap(8).Padding(6, 12).Wrap().Children(func() {
-				if ui.PrimaryButton(c, "公式プレーヤーを再試行").Clicked() {
-					recover(webPlayback)
-				}
-				if ui.Button(c, "この動画を独自プレーヤーで開く").Clicked() {
-					recover(nativePlayback)
-				}
-			})
-		}
-		var page playbackPage
-		if p.view != nil {
-			page = p.view.Page()
-		}
-		p.drawSharing(c, page)
-		if !p.previousViewAt.IsZero() {
-			ui.Row(c).FillWidth().Padding(4, 12).Children(func() { drawPreviousView(c, p.previousViewAt) })
-		}
-		if p.commentLanguageWarning {
-			ui.Text(c, commentLanguageWarning).TextColor(c.Theme().TextMuted).Padding(5, 12).Wrap()
-		}
+type webPlayerStatus struct {
+	message, progress, failedTarget string
+	languageWarning                 bool
+	previous                        time.Time
+}
+
+func (p *playerWindow) invalidateWebPlayer() {
+	if p.webViewSignal == nil {
+		p.webViewSignal = ui.NewSignal((*mygo.WebView)(nil))
+		p.webStatusSignal = ui.NewSignal(webPlayerStatus{})
+	}
+	view := p.view
+	if p.replaceFailedWebView {
+		view = nil
+	}
+	p.webViewSignal.Set(view)
+	p.webStatusSignal.Set(webPlayerStatus{p.status, p.progressSaveNotice, p.failedWebTarget, p.commentLanguageWarning, p.previousViewAt})
+	if p.win != nil {
+		p.win.Invalidate()
+	}
+}
+
+func (p *playerWindow) draw(recover func(playbackMode)) {
+	p.invalidateWebPlayer()
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Surface)).Children(func() {
+		ui.DynamicOn(p.webViewSignal.Get, func(view *mygo.WebView) {
+			if view != nil {
+				ui.WebView(view).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0))
+			}
+		})
+		ui.DynamicOn(p.webStatusSignal.Get, func(state webPlayerStatus) {
+			if state.message != "" {
+				ui.Text(state.message).Role(ui.RoleStatus)
+			}
+			if state.progress != "" {
+				ui.Text(state.progress).Role(ui.RoleStatus)
+			}
+			if state.failedTarget != "" {
+				ui.Row().Style(s.Gap(8), s.Padding(6, 12), s.Wrap(true)).Children(func() {
+					ui.PrimaryButton("公式プレーヤーを再試行").OnClick(func() { recover(webPlayback) })
+					ui.Button("この動画を独自プレーヤーで開く").OnClick(func() { recover(nativePlayback) })
+				})
+			}
+			if !state.previous.IsZero() {
+				ui.Row().Style(s.Width(s.Fill), s.Padding(4, 12)).Children(func() { drawPreviousView(state.previous) })
+			}
+			if state.languageWarning {
+				ui.Text(commentLanguageWarning).Style(s.TextColor(s.Palette.TextMuted), s.Padding(5, 12))
+			}
+		})
+		ui.DynamicOn(p.webViewSignal.Get, func(view *mygo.WebView) {
+			var page playbackPage
+			if view != nil {
+				page = view.Page()
+			}
+			p.drawSharing(page)
+		})
 	})
 }

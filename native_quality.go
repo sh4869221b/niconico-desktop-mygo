@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -108,6 +109,7 @@ type nativeQualityState struct {
 	showComments, hideCommentPanel bool
 	showOverview, showKeys         bool
 	manualCommentFollow            bool
+	focusQuality                   bool
 }
 
 func (s *nativeQualityState) apply(n *nativePlayer) {
@@ -116,6 +118,7 @@ func (s *nativeQualityState) apply(n *nativePlayer) {
 	n.showComments, n.hideCommentPanel = s.showComments, s.hideCommentPanel
 	n.showOverview, n.showKeys = s.showOverview, s.showKeys
 	n.follow.manual = s.manualCommentFollow
+	n.focusQuality = s.focusQuality
 	if routeFor(n.descriptionSource).key == s.video {
 		n.pendingCommentAnchor = s.commentAnchor
 	}
@@ -132,13 +135,15 @@ func (b *browser) captureNativeQuality(n *nativePlayer, route screenRoute) *nati
 	state.showComments, state.hideCommentPanel = n.showComments, n.hideCommentPanel
 	state.showOverview, state.showKeys = n.showOverview, n.showKeys
 	state.manualCommentFollow = n.follow.manual
+	state.focusQuality = n.focusQuality || n.qualityControl.Focused()
 	state.video = route.key
 	if n.follow.manual && routeFor(n.descriptionSource).key == route.key {
-		if first, _ := n.commentList.Visible(); first >= 0 && first < len(n.commentRows) {
-			row := n.allComments[n.commentRows[first]]
-			state.commentAnchor = &nativeCommentAnchor{row.VposMs, row.Body, row.author}
-		} else {
-			state.commentAnchor = n.pendingCommentAnchor
+		state.commentAnchor = n.pendingCommentAnchor
+		if list := n.commentList; list != nil && list.Valid() {
+			if first, last := list.Visible(); first >= 0 && first < last && first < len(n.commentRows) {
+				row := n.allComments[n.commentRows[first]]
+				state.commentAnchor = &nativeCommentAnchor{row.VposMs, row.Body, row.author}
+			}
 		}
 	}
 	if s := n.stream; s != nil {
@@ -152,16 +157,27 @@ func (b *browser) captureNativeQuality(n *nativePlayer, route screenRoute) *nati
 	return state
 }
 
-func (b *browser) drawNativeQuality(c *ui.Context, p *playerWindow, n *nativePlayer, change func(*playerWindow, *nativePlayer, streamQuality)) {
+func (b *browser) drawNativeQuality(p *playerWindow, n *nativePlayer, change func(*playerWindow, *nativePlayer, streamQuality)) {
 	names := []string{"自動", "通信量を抑える", "高画質"}
 	current := names[n.quality]
-	if ui.Select(c, &current, names).Label("配信画質").Tooltip("自動は利用可能な画質からHLSプレーヤーが選択します").Width(156).Disabled(n.loadingStream).Changed() &&
-		!b.closed && b.player == p && p.native == n {
-		if index := slices.Index(names, current); index >= 0 {
+	// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep current in a *ui.Signal and pass it
+	// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+	currentSignal := ui.NewSignal(current)
+	control := ui.Select(currentSignal, names).Label("配信画質").Tooltip("自動は利用可能な画質からHLSプレーヤーが選択します").Style(style.Width(156)).Disabled(n.loadingStream).OnChange(func() {
+		if b.closed || b.player != p || p.native != n {
+			return
+		}
+		if index := slices.Index(names, currentSignal.Peek()); index >= 0 {
 			quality := streamQuality(index)
 			b.rememberNativeQuality(quality)
 			change(p, n, quality)
 		}
+	})
+	n.qualityControl = control
+	if n.focusQuality && !n.loadingStream {
+		control.AutoFocus()
+		n.focusQuality = false
 	}
 }
 

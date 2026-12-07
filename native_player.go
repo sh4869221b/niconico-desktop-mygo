@@ -8,15 +8,22 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/video"
 )
 
+// TODO(mygo 1.0): ui.SliderScrub is not in 1.0: see docs/ui/migration.md
+// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 type nativePlayer struct {
+	ngNoticeSignal   *ui.Signal[string]
+	metadataRevision *ui.Signal[uint64]
+	qualityControl   ui.Element
+	focusQuality     bool
+
 	cancel                context.CancelFunc
 	stream                *ui.VideoPlayer
 	relay                 *hlsRelay
-	startDeadline         time.Duration
 	loadingStream         bool
 	pauseRequested        bool
 	stagedComments        *nativeCommentData
@@ -37,7 +44,13 @@ type nativePlayer struct {
 	allCues               []danmakuCue
 	filteredCues          []danmakuCue
 	commentRows           []int
-	commentList           ui.ListState
+	commentList           *ui.ListElement[int, int]
+	danmakuRevision       *ui.Signal[uint64]
+	commentItems          *ui.Signal[[]int]
+	commentSelection      *ui.Signal[int]
+	commentManual         *ui.Signal[bool]
+	commentManage         *ui.Signal[bool]
+	commentScroll         *ui.ScrollState
 	manageNG              bool
 	ngNotice              string
 	pendingNG             commentNGEdit
@@ -52,6 +65,7 @@ type nativePlayer struct {
 	playbackRate          float64 // Last accepted speed, also kept after a playback error.
 	restorePlaybackRate   float64 // Applied once the replacement stream is ready.
 	playbackRateNotice    string
+	rateNotice            *ui.Signal[string]
 	videoID               string
 	handoffKnown          bool
 	retryAt               time.Duration
@@ -87,6 +101,7 @@ func (p *playerWindow) stopNative() {
 		}
 
 		p.native = nil
+		p.updateNativeView()
 	}
 }
 
@@ -109,7 +124,9 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 		restore.apply(n)
 	}
 	p.native, p.target = n, route.target
+	p.updateNativeView()
 	p.win.SetTitle(appName + " ・ 独自プレーヤー")
+	// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 	p.win.Invalidate()
 	var session *http.Cookie
 	ticket := uint64(0)
@@ -164,6 +181,7 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 				p.title = source.title
 				p.win.SetTitle(source.title + " ・ " + appName)
 			}
+			p.updateNativeView()
 			p.win.Invalidate()
 		})
 		if err != nil || ctx.Err() != nil {
@@ -228,25 +246,6 @@ func nativeDecoderFailure(message string, err error) string {
 	return message
 }
 
-// A startup deadline only requests a view rebuild. The current player checks
-// it on that frame, after any visibility change, so an old deadline cannot
-// close a replacement stream.
-func (n *nativePlayer) startExpired(c *ui.Context) bool {
-	elapsed, hidden := c.WindowVisibleTime()
-	if n.startDeadline == 0 {
-		n.startDeadline = elapsed + nativeStartTimeout
-	}
-	if hidden {
-		return false
-	}
-	remaining := n.startDeadline - elapsed
-	if remaining <= 0 {
-		return true
-	}
-	c.After(remaining)
-	return false
-}
-
 func (n *nativePlayer) installComments(blocked map[commentAuthor]bool) {
 	if data := n.stagedComments; data != nil && n.stream.Ready() && !n.stream.Preparing() {
 		n.stagedComments = nil
@@ -275,90 +274,152 @@ func readPlaybackCookie(list func(mygo.CookieFilter) ([]mygo.Cookie, error), now
 	return nil, errSignIn
 }
 
-func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
-	c.SetTheme(p.themeCache.theme(c.Theme()))
-	n := p.native
-	if n == nil {
-		p.draw(c, func(mode playbackMode) { b.recoverPlayer(p, mode) })
+type nativeViewState struct {
+	revision uint64
+	attempt  *nativePlayer
+	stream   *ui.VideoPlayer
+	loading  bool
+}
+
+func (p *playerWindow) refreshNativeView() {
+	if p.nativeView != nil {
+		state := p.nativeView.Peek()
+		state.revision++
+		p.nativeView.Set(state)
+	}
+}
+
+func (p *playerWindow) updateNativeView() {
+	if p.nativeView == nil {
 		return
 	}
+	state := nativeViewState{attempt: p.native, revision: p.nativeView.Peek().revision}
+	if p.native != nil {
+		state.stream, state.loading = p.native.stream, p.native.loadingStream
+	}
+	p.nativeView.Set(state)
+}
+
+func (b *browser) drawPlayer(p *playerWindow) {
+	c := ui.Current()
+	if p.nativeView == nil {
+		p.nativeView = ui.NewSignal(nativeViewState{})
+	}
+	p.updateNativeView()
+	ui.Themed(func() *ui.Theme { return p.themeCache.theme(c.Theme()) }).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		ui.DynamicOn(p.nativeView.Get, func(state nativeViewState) {
+			if state.attempt == nil {
+				p.draw(func(mode playbackMode) { b.recoverPlayer(p, mode) })
+				return
+			}
+			b.drawNativePlayer(p, state.attempt, c)
+		})
+	})
+}
+
+func (b *browser) drawNativePlayer(p *playerWindow, n *nativePlayer, c *ui.Context) {
 	if n.displayPending {
 		b.applyNativeDisplay(n, c.Preferences().ReduceMotion)
 		n.displayPending = false
 		b.fetchVisibleNativeComments(p, n)
 	}
-	t := c.Theme()
-	w, h := c.Size()
+
+	// TODO(mygo 1.0): c.Size() returns a ui.Reader[ui.Size] (.Get().Width, .Get().Height) in 1.0: read it with Get in a binding to follow it
+	size := c.Size()
+	height := func() float32 { return size.Get().Height }
 	b.applyPendingCommentNG(n)
 	if s := n.stream; n.restorePlaybackRate != 0 && s != nil && s.Ready() && !s.Preparing() && s.Err() == nil {
 		n.applyRestoredPlaybackRate()
 	}
-	ui.Column(c).Fill().Background(t.Surface).Children(func() {
+	showKeys := ui.NewSignal(n.showKeys)
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.Surface)).Children(func() {
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if p.progressSaveNotice != "" {
-			ui.Text(c, p.progressSaveNotice).Wrap().Role(ui.RoleStatus)
+			ui.Text(p.progressSaveNotice).Role(ui.RoleStatus)
 		}
-		ui.Scroll(c.Key("player-toolbar")).FillWidth().MaxHeight(h * 0.15).Shrink(0).Children(func() {
-			ui.Row(c).FillWidth().Padding(8, 12).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "独自プレーヤー（試験版）").Bold()
-				b.drawNativeQuality(c, p, n, b.switchNativeQuality)
-				n.drawPlaybackRate(c)
+		// TODO(mygo 1.0): .MaxHeight(h * 0.15) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.MaxHeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.ScrollView().Key("player-toolbar").Style(style.Width(style.Fill), style.MaxHeight(func() float32 { return height() * 0.20 }), style.NoShrink(true)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Padding(8, 12), style.Gap(8), style.Wrap(true), style.Align(style.Center)).Children(func() {
+				ui.Text("独自プレーヤー（試験版）").Style(style.FontWeight(style.Bold))
+				b.drawNativeQuality(p, n, b.switchNativeQuality)
+				n.drawPlaybackRate()
 				fullscreen := "全画面"
 				if p.win != nil && p.win.IsFullScreen() {
 					fullscreen = "全画面を解除"
 				}
-				fullscreenButton := ui.Button(c, fullscreen).Tooltip("F11: 全画面切替 / Esc: 解除").Disabled(p.win == nil)
-				if playerToggleButton(c, fullscreenButton) {
-					p.win.ToggleFullScreen()
-				}
-				if ui.Button(c, "操作キー").Checked(n.showKeys).Clicked() {
-					n.showKeys = !n.showKeys
-				}
-				if ui.Button(c, "公式 WebView で開く").Clicked() {
+				fullscreenButton := ui.Button(fullscreen).Tooltip("F11: 全画面切替 / Esc: 解除").Disabled(p.win == nil)
+				playerToggleButton(fullscreenButton, func() {
+					if p.win != nil {
+						p.win.ToggleFullScreen()
+					}
+				})
+				// TODO(mygo 1.0): this handler changes n.showKeys, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				ui.Button("操作キー").Checked(showKeys).OnClick(func() {
+					n.showKeys = !showKeys.Peek()
+					showKeys.Set(n.showKeys)
+				})
+				ui.Button("公式 WebView で開く").OnClick(func() {
 					b.openPlayerMode(p.target, webPlayback)
+				})
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+				if n.stream != nil {
+					ui.Button("弾幕を表示").Checked(n.showComments).OnClick(func() {
+						n.showComments = !n.showComments
+						n.danmaku.prewarm.reset()
+						b.nativeDisplay.Danmaku = "hide"
+						if n.showComments {
+							b.nativeDisplay.Danmaku = "show"
+							b.fetchVisibleNativeComments(p, n)
+						}
+						b.saveNativeDisplay()
+						p.refreshNativeView()
+					})
 				}
-				if n.stream != nil && ui.Button(c, "弾幕を表示").Checked(n.showComments).Clicked() {
-					n.showComments = !n.showComments
-					n.danmaku.prewarm.reset()
-					b.nativeDisplay.Danmaku = "hide"
-					if n.showComments {
-						b.nativeDisplay.Danmaku = "show"
-						b.fetchVisibleNativeComments(p, n)
-					}
-					b.saveNativeDisplay()
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+				if n.stream != nil {
+					ui.Button("コメント一覧").Checked(!n.hideCommentPanel).OnClick(func() {
+						n.hideCommentPanel = !n.hideCommentPanel
+						if !n.hideCommentPanel {
+							b.fetchVisibleNativeComments(p, n)
+						}
+						b.nativeDisplay.HideComments = n.hideCommentPanel
+						b.saveNativeDisplay()
+						n.follow.positioned = false
+						p.refreshNativeView()
+					})
 				}
-				if n.stream != nil && ui.Button(c, "コメント一覧").Checked(!n.hideCommentPanel).Clicked() {
-					n.hideCommentPanel = !n.hideCommentPanel
-					if !n.hideCommentPanel {
-						b.fetchVisibleNativeComments(p, n)
-					}
-					b.nativeDisplay.HideComments = n.hideCommentPanel
-					b.saveNativeDisplay()
-					n.follow.positioned = false
-				}
-				p.drawNativeSharing(c, n)
+				p.drawNativeSharing(n)
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if n.loadingStream {
 					label := "一時停止"
 					if n.pauseRequested {
 						label = "再生"
 					}
-					if playerToggleButton(c, ui.Button(c, label).Tooltip("Space: 再生・一時停止")) {
-						n.pauseRequested = !n.pauseRequested
-					}
+					playerToggleButton(ui.Button(label).Tooltip("Space: 再生・一時停止"), func() { n.pauseRequested = !n.pauseRequested; p.refreshNativeView() })
 				}
 			})
-			if n.showKeys {
-				ui.Text(c, "Space: 再生・一時停止 / M: ミュート / F11: 全画面切替 / Esc: 全画面解除。フォーカス中のボタン・コメント一覧・メニュー・スライダーの操作を優先します。").Wrap()
-			}
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			ui.Show(showKeys, func() {
+				ui.Text("Space: 再生・一時停止 / M: ミュート / F11: 全画面切替 / Esc: 全画面解除。フォーカス中のボタン・コメント一覧・メニュー・スライダーの操作を優先します。")
+			})
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if b.nativeDisplayNotice != "" {
-				ui.Text(c, b.nativeDisplayNotice).Role(ui.RoleStatus).Wrap()
+				ui.Text(b.nativeDisplayNotice).Role(ui.RoleStatus)
 			}
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if b.nativeQualityNotice != "" {
-				ui.Text(c, b.nativeQualityNotice).Role(ui.RoleStatus).Wrap()
+				ui.Text(b.nativeQualityNotice).Role(ui.RoleStatus)
 			}
 		})
-		if n.playbackRateNotice != "" {
-			ui.Text(c, n.playbackRateNotice).Role(ui.RoleStatus).Wrap()
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+		if n.rateNotice == nil {
+			n.rateNotice = ui.NewSignal(n.playbackRateNotice)
 		}
+		ui.Show(func() bool { return n.rateNotice.Get() != "" }, func() {
+			ui.Text(n.rateNotice).Role(ui.RoleStatus)
+		})
 		s := n.stream
 		if s != nil {
 			switch decodeErr := s.Err(); {
@@ -368,170 +429,233 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 					message = "Windows の動画再生機能で再生が止まりました。"
 				}
 				n.failStream(nativeDecoderFailure(message, decodeErr))
-			case (s.Preparing() || !s.Ready()) && n.startExpired(c):
+			}
+			watchVisibleDeadline(c, nativeStartTimeout, func() bool {
+				return p.native == n && n.stream == s && (s.Preparing() || !s.Ready())
+			}, func() {
 				if s.Ready() {
 					n.failStream("最初の映像を取得しましたが、表示が完了しませんでした。")
 				} else {
 					n.failStream("制限時間内に最初の映像を取得できませんでした。")
 				}
-			}
+				p.updateNativeView()
+			})
 			s = n.stream
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if s == nil {
-			ui.Column(c).Grow(1).FillWidth().Padding(20).Justify(ui.Center).Children(func() {
-				ui.Text(c, n.status).Role(ui.RoleStatus).Wrap()
-				if !n.loadingStream && ui.Button(c, "独自プレーヤーで再試行").Clicked() {
-					go mygo.RunOnMain(func() {
-						if !b.closed && b.player == p && p.native == n {
-							route := routeFor(p.target)
-							b.loadNativePlayerQuality(p, route, n.quality, b.captureNativeQuality(n, route))
-						}
+			ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Padding(20), style.Justify(style.Center)).Children(func() {
+				ui.Text(n.status).Role(ui.RoleStatus)
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+				if !n.loadingStream {
+					ui.Button("独自プレーヤーで再試行").OnClick(func() {
+						go mygo.RunOnMain(func() {
+							if !b.closed && b.player == p && p.native == n {
+								route := routeFor(p.target)
+								b.loadNativePlayerQuality(p, route, n.quality, b.captureNativeQuality(n, route))
+							}
+						})
 					})
 				}
 			})
 			return
 		}
-		duration := s.Duration()
-		if s.Ready() && !s.Preparing() {
+		ui.Watch(func() bool { return s.Ready() && !s.Preparing() }, func(ready, _ bool) {
+			if ready && p.native == n && n.stream == s {
+				n.installComments(b.commentNG.blocked)
+			}
+		})
+		type playbackReady struct {
+			ready    bool
+			duration time.Duration
+		}
+		ui.Watch(func() playbackReady {
+			return playbackReady{s.Ready() && !s.Preparing(), s.Duration()}
+		}, func(state, _ playbackReady) {
+			if !state.ready || p.native != n || n.stream != s {
+				return
+			}
 			n.installComments(b.commentNG.blocked)
-			if n.startAt > 0 && duration > 0 {
-				n.seek(min(n.startAt, duration), "startup")
+			if n.startAt > 0 && state.duration > 0 {
+				n.seek(min(n.startAt, state.duration), "startup")
 				n.startAt = 0
+			}
+			if n.restorePlaybackRate != 0 && s.Err() == nil {
+				n.applyRestoredPlaybackRate()
 			}
 			if !n.recorded {
 				n.recorded = b.recordVideo(p, p.target, p.title)
 			}
-		}
-		current, confirmed := s.ConfirmedPosition()
-		if confirmed {
-			n.retryAt, n.handoffKnown = current, true
-		} else {
-			current = s.Position()
-		}
-		// Reuse the position already sampled for video and controls. The
-		// share button samples again only when it is activated.
-		n.sharePositionInvalid = !validPlayerShareTime(current.Seconds())
-		compact := w < 780
-		var body ui.Element
-		if compact {
-			body = ui.Column(c)
-		} else {
-			body = ui.Row(c)
-		}
-		body.FillWidth().Grow(1).MinHeight(0).Gap(8).Padding(0, 8).AlignItems(ui.Stretch).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
-				b.drawNativeVideoInfo(c, n, h, p.previousViewAt)
-				drawNativeVideo(c, n, current)
+		})
+		ui.Watch(func() struct {
+			at    time.Duration
+			ended bool
+		} {
+			return struct {
+				at    time.Duration
+				ended bool
+			}{s.Position(), s.Ended()}
+		}, func(_, _ struct {
+			at    time.Duration
+			ended bool
+		}) {
+			if p.native != n || n.stream != s {
+				return
+			}
+			if at, confirmed := s.ConfirmedPosition(); confirmed {
+				n.retryAt, n.handoffKnown = at, true
+			}
+			n.sharePositionInvalid = !validPlayerShareTime(s.Position().Seconds())
+			b.recordPlaybackProgress(p, c.Now(), false)
+		})
+		body := ui.Column().Style(style.Direction(func() style.Axis {
+			if size.Get().Width < 780 {
+				return style.Vertical
+			}
+			return style.Horizontal
+		}))
+		body.Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0), style.Gap(8), style.Padding(0, 8), style.Align(style.Stretch)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0)).Children(func() {
+				ui.DynamicOn(n.metadataState().Get, func(uint64) {
+					b.drawNativeVideoInfo(n, height, p.previousViewAt)
+				})
+				drawNativeVideo(n)
 			})
 			if n.hideCommentPanel {
 				return
 			}
-			panel := ui.Column(c).Padding(6, 8).Gap(5).Border(1, t.Border).Radius(6).Background(t.Background)
-			if compact {
-				commentsHeight := h * 0.21
-				if h < 520 {
-					commentsHeight = h * 0.16
+			panel := ui.Column().Style(style.Padding(6, 8), style.Gap(5), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(6), style.Background(style.Palette.Background))
+			panel.Style(style.Dynamic(func() style.Attr {
+				window := size.Get()
+				if window.Width < 780 {
+					fraction := float32(0.21)
+					if window.Height < 520 {
+						fraction = 0.16
+					}
+					return style.Of(style.Height(min(144, window.Height*fraction)), style.NoShrink(true), style.Width(style.Fill))
 				}
-				panel.Height(min(144, commentsHeight)).Shrink(0).FillWidth()
-			} else {
-				panel.Width(max(246, min(340, w*0.30))).FillHeight()
-			}
-			panel.Children(func() { b.drawNativeComments(c, n, current) })
+				return style.Of(style.Width(max(246, min(340, window.Width*0.30))), style.Height(style.Fill))
+			}))
+			panel.Children(func() { b.drawNativeComments(n, s.Position()) })
 		})
-		ui.Scroll(c.Key("player-controls")).FillWidth().MaxHeight(h * 0.15).Shrink(0).Children(func() {
-			ui.Row(c).FillWidth().Padding(8, 12).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
-				label := "再生"
-				if s.Playing() {
-					label = "一時停止"
-				}
-				if playerToggleButton(c, ui.Button(c, label).Tooltip("Space: 再生・一時停止")) {
-					n.togglePlayback()
-				}
-				if target, changed := drawNativeSeekSlider(c, current, duration, s.Preparing(), &n.scrub); changed {
-					n.seek(target, "slider-adjustment")
-				}
-				displayAt := current
-				if preview, ok := n.scrub.Preview(); ok {
-					displayAt = time.Duration(preview * float64(time.Second))
-				}
-				ui.Text(c, formatPlaybackTime(displayAt)+" / "+formatPlaybackDuration(duration))
-				volume := s.Volume() * 100
-				if ui.Slider(c, &volume, 0, 100).Step(1).Width(94).Label("音量").Changed() {
-					b.nativeVolume = volume
-					s.SetVolume(volume / 100)
+		// TODO(mygo 1.0): .MaxHeight(h * 0.15) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.MaxHeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.ScrollView().Key("player-controls").Style(style.Width(style.Fill), style.MaxHeight(func() float32 { return height() * 0.15 }), style.NoShrink(true)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Padding(8, 12), style.Gap(8), style.Wrap(true), style.Align(style.Center)).Children(func() {
+				playerToggleButton(ui.Button(func() string {
+					if s.IsPlaying() {
+						return "一時停止"
+					}
+					return "再生"
+				}).Tooltip("Space: 再生・一時停止"), n.togglePlayback)
+				ui.DynamicOn(s.Duration, func(duration time.Duration) { drawNativeSeekSlider(p, n, s, duration) })
+				ui.Text(func() string {
+					at := s.Position()
+					if preview, ok := n.scrub.Preview(); ok {
+						at = time.Duration(preview * float64(time.Second))
+					}
+					return formatPlaybackTime(at) + " / " + formatPlaybackDuration(s.Duration())
+				})
+				volume := ui.NewSignal(s.Volume() * 100)
+				ui.StepSlider(volume, 0, 100, 1).Style(style.Width(94)).Label("音量").OnChange(func() {
+					b.nativeVolume = volume.Peek()
+					s.SetVolume(volume.Peek() / 100)
 					b.saveNativeAudio()
-				}
-				ui.Text(c, fmt.Sprintf("音量 %d%%", int(volume+0.5))).Width(68).TextAlign(ui.End)
-				mute := "ミュート"
-				if s.Muted() {
-					mute = "ミュート解除"
-				}
-				if playerToggleButton(c, ui.Button(c, mute).Tooltip("M: ミュート切替")) {
-					b.toggleNativeMute(s)
-				}
+				})
+				ui.Text(func() string { return fmt.Sprintf("音量 %d%%", int(volume.Get()+0.5)) }).Style(style.Width(68), style.TextAlign(style.End))
+				muted := ui.NewSignal(s.Muted())
+				playerToggleButton(ui.Button(func() string {
+					if muted.Get() {
+						return "ミュート解除"
+					}
+					return "ミュート"
+				}).Tooltip("M: ミュート切替"), func() { b.toggleNativeMute(s); muted.Set(s.Muted()) })
+
 			})
 		})
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if b.nativeAudioNotice != "" {
-			ui.Text(c, b.nativeAudioNotice).Role(ui.RoleStatus).Wrap()
+			ui.Text(b.nativeAudioNotice).Role(ui.RoleStatus)
 		}
 	})
 	// Drawing the video first synchronizes the engine's latest state. The
 	// final frame can then record completion even if no next frame is scheduled.
 	b.recordPlaybackProgress(p, c.Now(), false)
-	if !c.FocusTakesText() && !n.commentList.FocusWithin(c) {
-		if playerToggleShortcut(c, ui.KeySpace) {
-			if n.stream != nil {
-				n.togglePlayback()
-			} else if n.loadingStream {
-				n.pauseRequested = !n.pauseRequested
-			}
+	canPlayShortcut := func() bool { return !c.FocusTakesText() && (n.commentList == nil || !n.commentList.FocusWithin()) }
+	playerToggleShortcut(ui.KeySpace, func() {
+		if !canPlayShortcut() {
+			return
 		}
-		if n.stream != nil && playerToggleShortcut(c, ui.KeyM) {
+		if n.stream != nil {
+			n.togglePlayback()
+		} else if n.loadingStream {
+			n.pauseRequested = !n.pauseRequested
+			p.refreshNativeView()
+		}
+	})
+	playerToggleShortcut(ui.KeyM, func() {
+		if n.stream != nil && canPlayShortcut() {
 			b.toggleNativeMute(n.stream)
+			p.refreshNativeView()
 		}
-	}
+	})
 	if p.win != nil {
-		if playerToggleShortcut(c, ui.KeyF11) {
-			p.win.ToggleFullScreen()
-		}
-		if p.win.IsFullScreen() && playerToggleShortcut(c, ui.KeyEscape) {
-			p.win.SetFullScreen(false)
-		}
-	}
-	// Process keyboard, comment and playback actions before a pointer release
-	// can commit, so an action in the same frame can supersede the preview.
-	if !c.WindowActive() || p.native != n || n.stream == nil || n.stream.Preparing() {
-		n.scrub.Cancel()
-	} else if seconds, released := n.scrub.Commit(); released {
-		if duration := n.stream.Duration(); duration > 0 {
-			n.seek(min(time.Duration(seconds*float64(time.Second)), duration), "slider-release")
-		}
+		playerToggleShortcut(ui.KeyF11, p.win.ToggleFullScreen)
+		playerToggleShortcut(ui.KeyEscape, func() {
+			if p.win.IsFullScreen() {
+				p.win.SetFullScreen(false)
+			}
+		})
 	}
 }
 
-func drawNativeSeekSlider(c *ui.Context, current, duration time.Duration, preparing bool, scrub *ui.SliderScrub) (time.Duration, bool) {
-	if preparing || duration <= 0 || !c.WindowActive() {
-		scrub.Cancel()
-	}
+func drawNativeSeekSlider(p *playerWindow, n *nativePlayer, stream *ui.VideoPlayer, duration time.Duration) {
 	if duration <= 0 {
-		return 0, false
+		n.scrub.Cancel()
+		return
 	}
-	seconds := current.Seconds()
-	slider := ui.ScrubSlider(c, &seconds, 0, duration.Seconds(), scrub).Grow(1).MinWidth(50).Label("再生位置").Value(formatPlaybackTime(current)).Tooltip("矢印: 5秒移動 / Page Up・Down: 30秒移動 / Home・End: 先頭・末尾").Disabled(preparing).KeyboardStep(5, 30)
-	traceSeekSlider58(c, slider)
-	changed := slider.Changed()
-	return time.Duration(seconds * float64(time.Second)), changed
+	context := ui.Current()
+	seconds := ui.NewSignal(stream.Position().Seconds())
+	ui.Effect(func() {
+		seconds.Set(stream.Position().Seconds())
+		if !context.WindowActive().Get() || stream.Preparing() {
+			n.scrub.Cancel()
+		}
+	})
+	seek := func(at float64, source string) {
+		if p.native == n && n.stream == stream && context.WindowActive().Get() && !stream.Preparing() {
+			n.seek(min(time.Duration(at*float64(time.Second)), stream.Duration()), source)
+		}
+	}
+	slider := ui.ScrubSlider(seconds, 0, duration.Seconds(), &n.scrub, 5, 30, func() {
+		if at, released := n.scrub.Commit(); released {
+			seek(at, "slider-release")
+		}
+	}).Style(style.Grow(1), style.MinWidth(50)).Label("再生位置").
+		Tooltip("矢印: 5秒移動 / Page Up・Down: 30秒移動 / Home・End: 先頭・末尾").
+		Disabled(func() bool { return stream.Preparing() }).
+		OnChange(func() { seek(seconds.Peek(), "slider-adjustment") })
+	traceSeekSlider58(slider)
 }
 
-func playerToggleShortcut(c *ui.Context, key ui.Key) bool {
-	return c.Shortcut(0, key) && !c.ShortcutRepeated()
+func playerToggleShortcut(key ui.Key, action func()) {
+	c := ui.Current()
+	ui.Shortcut(0, key, func() {
+		if !c.ShortcutRepeated() {
+			action()
+		}
+	})
 }
 
-func playerToggleButton(c *ui.Context, button ui.Element) bool {
-	// Handle activation keys before the button turns them into clicks.
-	space := button.Shortcut(0, ui.KeySpace) && !c.ShortcutRepeated()
-	enter := button.Shortcut(0, ui.KeyEnter) && !c.ShortcutRepeated()
-	return button.Clicked() || space || enter
+func playerToggleButton(button ui.Element, action func()) {
+	button.OnClick(action).OnKey(func(ev ui.KeyEvent) bool {
+		if ev.Mods != 0 || ev.Key != ui.KeySpace && ev.Key != ui.KeyEnter {
+			return false
+		}
+		if !ev.Repeat {
+			action()
+		}
+		return true
+	})
 }
 
 func (b *browser) toggleNativeMute(s *ui.VideoPlayer) {
@@ -586,103 +710,114 @@ func toggleNativePlayback(s *ui.VideoPlayer) {
 	}
 }
 
-func drawNativeVideo(c *ui.Context, n *nativePlayer, current time.Duration) {
+func drawNativeVideo(n *nativePlayer) {
 	s := n.stream
-	ui.Box(c).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
-		vw, vh := s.Size()
-		view := ui.Video(c, s).Fill().Fit(ui.Contain).Background(ui.RGB(0, 0, 0))
-		if s.Ready() && vw > 0 && vh > 0 {
-			view.HitTest(func(x, y float32, r ui.Rect) bool {
-				picture := videoBounds(r, vw, vh)
-				return x >= picture.X && x < picture.X+picture.W && y >= picture.Y && y < picture.Y+picture.H
-			}).Cursor(ui.CursorPointer)
-			if view.Clicked() {
-				n.togglePlayback()
+	if n.danmakuRevision == nil {
+		n.danmakuRevision = ui.NewSignal(uint64(0))
+	}
+	ui.Box().Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0)).Children(func() {
+		view := ui.Video(s).Fit(ui.Contain).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(0, 0, 0)))
+		view.HitTest(func(x, y float32, r ui.Rect) bool {
+			vw, vh := s.Size()
+			if !s.Ready() || vw <= 0 || vh <= 0 {
+				return false
 			}
-		}
-		if !n.showComments || !s.Ready() || s.Preparing() || len(n.comments) == 0 {
-			n.danmaku.prewarm.reset()
-			return
-		}
-		canPrepare := s.Playing() && !s.Buffering()
-		if !canPrepare {
-			n.danmaku.prewarm.reset()
-		}
-		ms := current.Milliseconds()
-		r := n.commentViewport
-		n.danmaku.draw(c, danmakuBounds(r, videoBounds(r, vw, vh)), n.comments, ms)
-		revision, frame := n.danmaku.prewarm.revision, c.Now()
-		// Prepare after building the current overlay, using the rectangle
-		// resolved by layout and only during ordinary playback.
+			picture := videoBounds(r, vw, vh)
+			return x >= picture.X && x < picture.X+picture.W && y >= picture.Y && y < picture.Y+picture.H
+		}).Style(style.Cursor(style.CursorPointer)).OnClick(n.togglePlayback)
 		view.DrawOver(func(painter *ui.Painter, r ui.Rect) {
-			r.X, r.Y = 0, 0
-			if n.commentViewport != r {
-				n.commentViewport = r
-				c.Invalidate()
+			if n.stream != s || !n.showComments || !s.Ready() || s.Preparing() || len(n.comments) == 0 {
+				n.danmaku.prewarm.reset()
+				return
 			}
-			if canPrepare && n.stream == s && n.showComments && s.Playing() && !s.Preparing() && !s.Buffering() {
-				n.danmaku.prepareFrame(danmakuBounds(r, videoBounds(r, vw, vh)), painter.Scale(), n.comments, ms, frame, revision)
+			vw, vh := s.Size()
+			ms := s.Position().Milliseconds()
+			n.commentViewport = ui.Rect{W: r.W, H: r.H}
+			bounds := danmakuBounds(r, videoBounds(r, vw, vh))
+			n.danmaku.paint(painter, bounds, n.comments, ms)
+			if s.Playing() && !s.Buffering() {
+				n.danmaku.prepareFrame(bounds, painter.Scale(), n.comments, ms, painter.Now(), n.danmaku.prewarm.revision)
+				painter.RepaintAfter(time.Second / 60)
+			} else {
+				n.danmaku.prewarm.reset()
 			}
 		})
+		ui.Watch(s.Position, func(_, _ time.Duration) { view.Repaint() })
+		ui.Watch(n.danmakuRevision.Get, func(_, _ uint64) { view.Repaint() })
 	})
 }
 
-func (b *browser) drawNativeVideoInfo(c *ui.Context, n *nativePlayer, height float32, previousView time.Time) {
-	// Cap each band against the window height even when controls wrap at large
-	// text sizes. The video gets the remaining space.
-	infoHeight, overviewHeight := height*0.17, height*0.18
-	if height < 520 {
-		// At the smallest size the metadata and overview remain scrollable.
-		// Leave room for the video even when both are open and text wraps.
-		infoHeight, overviewHeight = height*0.13, height*0.13
+func (b *browser) drawNativeVideoInfo(n *nativePlayer, height func() float32, previousView time.Time) {
+	// Keep both bands scrollable and leave room for video on narrow windows.
+	infoHeight := func() float32 {
+		h := height()
+		if h < 520 {
+			return h * 0.13
+		}
+		return min(110, h*0.17)
 	}
-	ui.Scroll(c.Key("video-info")).FillWidth().MaxHeight(min(110, infoHeight)).Shrink(0).Children(func() {
-		ui.Column(c).FillWidth().Gap(4).Padding(3, 0).Children(func() {
-			ui.Row(c).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
+	overviewHeight := func() float32 {
+		h := height()
+		if h < 520 {
+			return h * 0.13
+		}
+		return min(160, h*0.18)
+	}
+	ui.ScrollView().Key("video-info").Style(style.Width(style.Fill), style.MaxHeight(infoHeight), style.NoShrink(true)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(4), style.Padding(3, 0)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
 				label := "概要欄を表示"
 				if n.showOverview {
 					label = "概要欄を非表示"
 				}
-				if ui.Button(c.Key("overview-toggle"), label).Checked(n.showOverview).Clicked() {
+				// TODO(mygo 1.0): this handler changes n.showOverview, b.nativeDisplay.ShowOverview, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				ui.Button(label).Key("overview-toggle").Checked(n.showOverview).OnClick(func() {
 					n.showOverview = !n.showOverview
+					n.metadataChanged()
 					b.nativeDisplay.ShowOverview = n.showOverview
 					b.saveNativeDisplay()
-				}
+				})
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if p := n.publisher; p != (videoPublisher{}) {
 					if p.name != "" {
-						ui.Text(c, p.name).SingleLine().Ellipsis("…").MaxWidth(220).MinWidth(0).Focusable().Tooltip(p.name)
+						ui.Text(p.name).Style(style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(220), style.MinWidth(0)).Focusable().Tooltip(p.name)
 					}
-					if p.videos != "" && ui.Button(c, "投稿動画").Label(p.linkLabel()).Clicked() {
-						b.browseInMain(p.videos)
+					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+					if p.videos != "" {
+						ui.Button("投稿動画").Label(p.linkLabel()).OnClick(func() { b.browseInMain(p.videos) })
 					}
-					if target := p.seriesURL(); target != "" && ui.Button(c, "シリーズ").Clicked() {
-						b.browseInMain(target)
+					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+					if target := p.seriesURL(); target != "" {
+						ui.Button("シリーズ").OnClick(func() { b.browseInMain(target) })
 					}
 				}
 				if !n.showOverview {
-					drawPreviousView(c, previousView)
+					drawPreviousView(previousView)
 				}
 				s := n.stream
-				if status := nativeWaitStatus(s.Ready(), s.Preparing(), s.Buffering()); status != "" {
-					ui.Text(c, status).Role(ui.RoleStatus).Wrap()
-				}
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+				status := ui.NewMemo(func() string { return nativeWaitStatus(s.Ready(), s.Preparing(), s.Buffering()) })
+				ui.Show(func() bool { return status.Get() != "" }, func() { ui.Text(status).Role(ui.RoleStatus) })
 			})
 			if n.tagNotice != "" {
-				b.drawVideoTags(c, n.tags, n.tagNotice)
+				b.drawVideoTags(n.tags, n.tagNotice)
 			}
-			if n.tagFailed && ui.Button(c, "タグを再取得").Disabled(n.tagLoading).Clicked() {
-				b.fetchNativeTags(b.player, n)
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			if n.tagFailed {
+				ui.Button("タグを再取得").Disabled(n.tagLoading).OnClick(func() { b.fetchNativeTags(b.player, n) })
 			}
 		})
 	})
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if n.showOverview {
-		ui.Scroll(c.Key("overview")).FillWidth().MaxHeight(min(160, overviewHeight)).Shrink(0).Focusable().Label("概要欄").Children(func() {
-			ui.Column(c).FillWidth().Padding(6, 8).Background(c.Theme().Background).Children(func() {
-				drawPreviousView(c, previousView)
+		ui.ScrollView().Key("overview").Style(style.Width(style.Fill), style.MaxHeight(overviewHeight), style.NoShrink(true)).Focusable().Label("概要欄").Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(6, 8), style.Background(style.Palette.Background)).Children(func() {
+				drawPreviousView(previousView)
 				if len(n.description) == 0 {
-					ui.Text(c, "概要はありません。").Wrap()
+					ui.Text("概要はありません。")
 				} else {
-					b.drawDescription(c, n.description, n.descriptionSource)
+					b.drawDescription(n.description, n.descriptionSource)
 				}
 			})
 		})

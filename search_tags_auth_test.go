@@ -80,7 +80,7 @@ func TestSearchTagBatchForAuthenticatedAndGuestResults(t *testing.T) {
 					if b.result.searchMode != wantMode || primary != 1 || batches != 1 || sessionReads != map[bool]int{true: 1, false: 0}[auth] {
 						t.Fatalf("mode=%s primary=%d batch=%d sessionReads=%d", b.result.searchMode, primary, batches, sessionReads)
 					}
-					if _, ok := v.Access("タグ検索 陰陽師"); !ok {
+					if _, ok := v.AccessNamed("タグ検索 陰陽師"); !ok {
 						t.Fatal("public tags missing from original result")
 					}
 					if !slices.Equal(b.result.items[0].tags, expectedTags) {

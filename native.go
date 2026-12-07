@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 )
@@ -44,11 +45,14 @@ func (b *browser) navigate(link string) {
 		return
 	}
 	b.libraryExpanded = false
+	b.updateSidebar()
 	if link == login {
 		b.loginHelp = true
+		b.updateBrowseSurface()
 		return
 	}
 	b.loginHelp = false
+	b.updateBrowseSurface()
 	r := routeFor(link)
 	if r.kind == screenVideo {
 		b.rememberVideoDetails(r)
@@ -68,7 +72,9 @@ func (b *browser) openNative(r screenRoute, add bool) {
 		reused, refiltered = b.refilterCurrentCollection(r, time.Now())
 	}
 	b.libraryExpanded = false
+	b.updateSidebar()
 	b.loginHelp = false
+	b.updateBrowseSurface()
 	b.showSearchRoute(r)
 	checkLogin := b.official && b.closeOfficial()
 	if add && (b.index == -1 || b.navigation[b.index] != r) {
@@ -93,6 +99,7 @@ func (b *browser) openNative(r screenRoute, add bool) {
 		b.presentNativeResult(reused, nil)
 		b.lookupMissingSnapshotMetadata(reused)
 		if b.win != nil {
+			// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 			b.win.Invalidate()
 		}
 	} else {
@@ -108,6 +115,7 @@ func (b *browser) moveNative(delta int) {
 	if next >= 0 && next < len(b.navigation) {
 		b.cancelSearchTagLookup(errSearchTagDeparture)
 		b.libraryExpanded = false
+		b.updateSidebar()
 		b.index = next
 		b.trimCatalogHistory(false)
 		b.showSearchRoute(b.navigation[next])
@@ -116,10 +124,12 @@ func (b *browser) moveNative(delta int) {
 		if visit.hasPage && (visit.page.publicDetailAt.IsZero() || time.Since(visit.page.publicDetailAt) < publicDetailHistoryTTL) {
 			b.cancelLoad()
 			b.result, b.resultErr, b.busy, b.status = visit.page, nil, false, visit.page.searchMode
+			defer b.catalogChanged()
 			if route := b.navigation[next]; route.kind == screenVideo {
 				b.result.details = b.result.details.withFallback(b.knownVideoDetails[route.link])
 			}
 			if b.win != nil {
+				// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 				b.win.Invalidate()
 			}
 			b.resumeSearchTagLookup(visit)
@@ -155,7 +165,11 @@ func (b *browser) cancelLoad() {
 
 func (b *browser) refreshNative() {
 	b.cancelLoad()
-	if b.index < 0 || b.closed || b.official {
+	if b.closed {
+		b.catalogChanged()
+		return
+	}
+	if b.index < 0 || b.official {
 		return
 	}
 	r, epoch := b.navigation[b.index], b.epoch
@@ -175,8 +189,10 @@ func (b *browser) refreshNative() {
 		ticket = b.loginEvidence.issue()
 	}
 	b.result, b.resultErr, b.busy, b.status = catalogPage{}, nil, r.kind != screenHome, ""
+	b.catalogChanged()
 	if !b.busy {
 		if b.win != nil {
+			// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 			b.win.Invalidate()
 		}
 		return
@@ -210,10 +226,10 @@ func (b *browser) refreshNative() {
 					p = b.searchTagCache.apply(p, time.Now())
 				}
 			}
-			b.presentNativeResult(p, err)
 			if r.kind == screenVideo {
-				b.result.details = b.result.details.withFallback(fallback)
+				p.details = p.details.withFallback(fallback)
 			}
+			b.presentNativeResult(p, err)
 			if err == nil {
 				b.updatePinTitle(r.target, b.currentTitle())
 			}
@@ -252,7 +268,13 @@ func (b *browser) applySearchTagUpdate(epoch uint64, page catalogPage) bool {
 	b.result = page
 	visit := b.nativeVisit()
 	visit.page = page
-	visit.revealUpdatedTitle = true
+	if visit.focusedTitle.Valid() && visit.focusedTitle.Focused() &&
+		visit.focusedTitle.Bounds().H > 0 {
+		visit.focusLink = visit.focusedLink
+		visit.restoreFocus = true
+		visit.revealUpdatedTitle = true
+	}
+	b.catalogChanged()
 	return true
 }
 
@@ -277,6 +299,7 @@ func (b *browser) playOfficialLink(view *mygo.WebView, raw string, alreadyNaviga
 				target = b.officialTarget
 			}
 			b.web = nil
+			b.updateBrowseSurface()
 			view.Destroy()
 			b.openOfficial(target)
 		}
@@ -290,7 +313,9 @@ func (b *browser) playOfficialLink(view *mygo.WebView, raw string, alreadyNaviga
 
 func (b *browser) openOfficial(target string) {
 	b.libraryExpanded = false
+	b.updateSidebar()
 	b.loginHelp = false
+	b.updateBrowseSurface()
 	if nicourl.ParseNavigation(target) == nil || b.closed {
 		return
 	}
@@ -302,7 +327,9 @@ func (b *browser) openOfficial(target string) {
 	b.trackOfficialLogin(&b.officialLogin, target)
 	b.showSearchRoute(routeFor(target))
 	b.official, b.officialTarget = true, target
+	b.updateBrowseSurface()
 	b.beginOfficialLoading()
+	// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 	b.win.Invalidate()
 	go mygo.RunOnMain(func() {
 		if b.closed || !b.official || b.officialTarget != target {
@@ -320,8 +347,10 @@ func (b *browser) closeOfficial() bool {
 	checkLogin := b.leaveOfficialLogin(&b.officialLogin)
 	view := b.web
 	b.loginHelp = false
+	b.updateBrowseSurface()
 	b.officialLoading = false
 	b.web, b.official, b.loaded = nil, false, false
+	b.updateBrowseSurface()
 	b.source, b.status = "", ""
 	if view != nil {
 		// Destroy the previous view rather than leaving hidden playback running.
@@ -332,6 +361,7 @@ func (b *browser) closeOfficial() bool {
 
 func (b *browser) leaveOfficial() {
 	b.libraryExpanded = false
+	b.updateSidebar()
 	checkLogin := b.closeOfficial()
 	if b.index >= 0 {
 		b.showSearchRoute(b.navigation[b.index])
@@ -342,8 +372,21 @@ func (b *browser) leaveOfficial() {
 	}
 }
 
-func (b *browser) drawNative(c *ui.Context) {
-	t := c.Theme()
+func (b *browser) drawNative() {
+	if b.catalogRevision == nil {
+		b.catalogRevision = ui.NewSignal(uint64(0))
+	}
+	ui.DynamicOn(b.catalogRevision.Get, func(uint64) { b.drawCatalogPage() })
+}
+
+func (b *browser) catalogChanged() {
+	if b.catalogRevision != nil {
+		b.catalogRevision.Set(b.catalogRevision.Peek() + 1)
+	}
+}
+
+func (b *browser) drawCatalogPage() {
+	c := ui.Current()
 	if b.index < 0 {
 		return
 	}
@@ -357,100 +400,126 @@ func (b *browser) drawNative(c *ui.Context) {
 	}
 	epoch := b.epoch
 	// Keep the controls in the same focus scope while changing sort or page.
-	scope := c.Key(r.kind).Key(r.key)
-	ui.Column(scope).Bind(&b.contentRegion).Grow(1).MinWidth(0).Padding(14, 16).Gap(10).Busy(b.busy).Label("結果領域").Children(func() {
+	// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
+	// TODO(mygo 1.0): Bind is gone: keep the element with .Ref(&el)
+	ui.Column().Ref(&b.contentRegion).Style(s.Grow(1), s.MinWidth(0), s.Padding(14, 16), s.Gap(10)).Busy(b.busy).Label("結果領域").Children(func() {
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if r.kind == screenHome {
-			ui.Text(scope, "ニコニコ動画").FontSize(29).Bold().Focusable().Bind(&b.contentFocus)
-			ui.Text(scope, "ログインせずに動画を検索できます。上の入力欄にキーワードやタグを入力してください。").Wrap()
-			if ui.PrimaryButton(scope, "例：初音ミクを検索欄に入れる").Clicked() {
-				b.searchInput.field, b.focusSearch = "初音ミク", true
-			}
-			ui.Text(scope, "結果の画像は再生、タイトルは詳細を開きます。気に入ったページは「☆ 登録」で保存できます。").Wrap()
-			ui.Row(scope).Gap(8).Wrap().Children(func() {
-				if ui.Button(scope, "自分のマイリスト").Clicked() {
+			ui.Text("ニコニコ動画").Style(s.FontSize(29), s.FontWeight(s.Bold)).Focusable().Ref(&b.contentFocus)
+			ui.Text("ログインせずに動画を検索できます。上の入力欄にキーワードやタグを入力してください。")
+			// TODO(mygo 1.0): this handler changes b.searchInput.field, b.focusSearch, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			ui.PrimaryButton("例：初音ミクを検索欄に入れる").OnClick(func() {
+				b.searchInput.field = "初音ミク"
+				b.syncSearchControls()
+				b.searchFocus.Focus()
+			})
+			ui.Text("結果の画像は再生、タイトルは詳細を開きます。気に入ったページは「☆ 登録」で保存できます。")
+			ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
+				ui.Button("自分のマイリスト").OnClick(func() {
 					b.navigate(mylists)
-				}
-				if ui.Button(scope, "ニコニコ公式トップ").Clicked() {
+				})
+				ui.Button("ニコニコ公式トップ").OnClick(func() {
 					b.openOfficial(home)
-				}
+				})
 			})
 			return
 		}
-		header := ui.Scroll(scope.Key("catalog-header")).FillWidth().MinHeight(0)
+		header := ui.ScrollView().Key("catalog-header").Style(s.Width(s.Fill), s.MinHeight(0))
 		if !b.busy && b.resultErr == nil {
 			// Keep the list or detail pane reachable even when headings and notices wrap.
-			header.MaxHeightPercent(75)
+			// TODO(mygo 1.0): .MaxHeightPercent is an attribute now: put s.MaxHeightPercent(…) in the element's Style, given a signal or a function of the state
+			header.Style(s.MaxHeight(s.Percent(75)))
 		}
 		header.Children(func() {
-			ui.Column(scope).FillWidth().Gap(10).Children(func() {
-				b.drawCatalogHeader(scope, r, p, epoch)
+			ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+				b.drawCatalogHeader(r, p, epoch)
 			})
 		})
 		if b.epoch != epoch || b.busy || b.resultErr != nil {
 			return
 		}
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if len(p.items) != 0 {
 			introRows := 0
 			if p.author != "" || p.summary != "" || len(p.links) > 0 {
 				introRows = 1
 			}
 			visit := b.nativeVisit()
-			listScope := scope.Key(visit)
-			pane := ui.Column(listScope).Grow(1).MinHeight(0).MinWidth(0)
-			state := &visit.list
+			oldKeys := visit.rowKeys
+			keys := visit.keysFor(p.items, introRows)
+			if visit.listScroll != nil {
+				visit.listScroll.RemapRow(func(index int) int {
+					if index < 0 || index >= len(oldKeys) {
+						return -1
+					}
+					return slices.Index(keys, oldKeys[index])
+				})
+			}
+			rows := make([]catalogListRow, len(keys))
+			for i, key := range keys {
+				rows[i] = catalogListRow{key: key, index: i}
+			}
 			revealUpdatedTitle := visit.revealUpdatedTitle
 			visit.revealUpdatedTitle = false
-			// Links identify a row even if a refresh puts other rows above it.
-			// A duplicate link uses its occurrence, rather than sharing focus keys.
-			keys := visit.keysFor(p.items, introRows)
-			state.Key = func(i int) any { return keys[i] }
+			list := ui.List(rows, func(row catalogListRow) catalogRowKey { return row.key }, func(row catalogListRow, _ ui.ListRow) {
+				if row.index < introRows {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() { b.drawCatalogIntro(p) })
+					return
+				}
+				b.drawCatalogItem(r.kind, p.items[row.index-introRows], visit, revealUpdatedTitle)
+			}).Style(s.Grow(1), s.MinHeight(0), s.Gap(6))
+			visit.list = list
+			if visit.listScroll == nil {
+				visit.listScroll = ui.NewScrollState()
+			}
+			list.TrackScroll(visit.listScroll)
 			if visit.restoreFocus {
 				index := slices.IndexFunc(p.items, func(item card) bool { return item.link == visit.focusLink })
 				if index < 0 {
 					visit.restoreFocus = false
 				} else if visit.revealFocus {
-					state.ScrollIntoView(index + introRows)
+					list.Reveal(index+introRows, 0, 36)
 				}
 				visit.revealFocus = false
 			}
-			if b.thumbnails != nil {
-				first, last := state.Visible()
-				start := max(0, first-introRows)
-				end := min(len(p.items), last+1-introRows)
-				if start < end {
-					b.thumbnails.setVisible(p.items[start:end])
-				} else {
-					b.thumbnails.setVisible(nil)
+			ui.OnCleanup(func() {
+				if visit.list == list {
+					visit.list = nil
 				}
-			}
-			pane.Children(func() {
-				ui.List(listScope, state, len(p.items)+introRows, func(i int) {
-					if i < introRows {
-						ui.Column(listScope).FillWidth().Gap(8).Children(func() { b.drawCatalogIntro(listScope, p) })
-						return
-					}
-					b.drawCatalogItem(listScope, r.kind, p.items[i-introRows], visit, revealUpdatedTitle)
-				}).Grow(1).MinHeight(0).Gap(6)
 			})
+			if thumbnails := b.thumbnails; thumbnails != nil {
+				ui.Watch(func() [2]float32 {
+					return [2]float32{visit.listScroll.Y(), visit.listScroll.MaxY()}
+				}, func(_, _ [2]float32) {
+					start, end := list.Visible()
+					start, end = max(0, start-introRows), min(len(p.items), end-introRows)
+					if start < end {
+						thumbnails.setVisible(p.items[start:end])
+					} else {
+						thumbnails.setVisible(nil)
+					}
+				})
+			}
 			return
 		}
-		ui.Scroll(scope).Grow(1).MinHeight(0).Children(func() {
-			ui.Column(scope).FillWidth().Gap(8).Children(func() {
-				b.drawCatalogIntro(scope, p)
+		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+				b.drawCatalogIntro(p)
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if p.emptyNotice != "" {
-					ui.Text(scope, p.emptyNotice).TextColor(t.TextMuted).Wrap()
+					ui.Text(p.emptyNotice).Style(s.TextColor(s.Palette.TextMuted))
 				} else if r.kind == screenSearch {
-					ui.Text(scope, "該当する動画はありません。").TextColor(t.TextMuted)
+					ui.Text("該当する動画はありません。").Style(s.TextColor(s.Palette.TextMuted))
 				} else if r.kind != screenVideo {
-					ui.Text(scope, "表示する項目はありません。").TextColor(t.TextMuted)
+					ui.Text("表示する項目はありません。").Style(s.TextColor(s.Palette.TextMuted))
 				}
 			})
 		})
 	})
 }
 
-func (b *browser) drawCatalogHeader(scope *ui.Context, r screenRoute, p catalogPage, epoch uint64) {
-	t := scope.Theme()
+func (b *browser) drawCatalogHeader(r screenRoute, p catalogPage, epoch uint64) {
+	scope := ui.Current()
 	title := p.title
 	if title == "" {
 		title = r.key
@@ -458,131 +527,157 @@ func (b *browser) drawCatalogHeader(scope *ui.Context, r screenRoute, p catalogP
 	if title == "" {
 		title = "マイリスト"
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if r.kind == screenSearch {
 		_, label := canonical(r.link)
-		ui.Text(scope, label).TextColor(t.TextMuted)
+		ui.Text(label).Style(s.TextColor(s.Palette.TextMuted))
 	}
-	heading := ui.Text(scope, title).FontSize(24).Bold().Wrap().Focusable().Bind(&b.contentFocus)
-	if width, _ := scope.Size(); r.kind == screenSearch && width < 900 {
+	// TODO(mygo 1.0): Bind is gone: keep the element with .Ref(&el)
+	heading := ui.Text(title).Style(s.FontSize(24), s.FontWeight(s.Bold)).Focusable().Ref(&b.contentFocus)
+	// TODO(mygo 1.0): c.Size() returns a ui.Reader[ui.Size] (.Get().Width, .Get().Height) in 1.0: read it with Get in a binding to follow it
+	if width := scope.Size().Get().Width; r.kind == screenSearch && width < 900 {
 		// The full query is also available in the editable search field.
-		heading.MaxLines(2).Ellipsis("…").Tooltip(title)
+		// TODO(mygo 1.0): .Ellipsis is an attribute now: put s.Ellipsis(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .MaxLines is an attribute now: put s.MaxLines(…) in the element's Style, given a signal or a function of the state
+		heading.Style(s.MaxLines(2), s.Ellipsis("…")).Tooltip(title)
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if r.kind == screenVideo {
-		ui.Text(scope, videoDetailText(r, p)).Wrap().TextColor(t.TextMuted)
+		ui.Text(videoDetailText(r, p)).Style(s.TextColor(s.Palette.TextMuted))
 	}
-	actions := ui.Row(scope).Gap(8).Wrap().AlignItems(ui.Center)
+	actions := ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center))
 	notice := listSearchNotice(r.kind)
 	var filter *collectionFilterControls
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if notice != "" {
-		filter = ui.Local(actions, "collection filter", func() collectionFilterControls { return collectionFilterControls{} })
+		// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
+		filter = &b.nativeVisit().filter
 	}
 	actions.Children(func() {
+		// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		switch r.kind {
 		case screenSearch:
-			b.drawSearchSort(scope, r)
+			b.drawSearchSort(r)
 		case screenVideo:
-			if ui.PrimaryButton(scope, "再生").Clicked() {
+			ui.PrimaryButton("再生").OnClick(func() {
 				b.openPlayer(r.target)
-			}
+			})
 		case screenUser:
-			if ui.Button(scope, "公開マイリスト").Clicked() {
+			ui.Button("公開マイリスト").OnClick(func() {
 				b.navigate(home + "user/" + r.key + "/mylist")
-			}
-			if ui.Button(scope, "シリーズ").Clicked() {
+			})
+			ui.Button("シリーズ").OnClick(func() {
 				b.navigate(home + "user/" + r.key + "/series")
-			}
+			})
 		case screenUserSeries:
-			if ui.Button(scope, "投稿動画").Clicked() {
+			ui.Button("投稿動画").OnClick(func() {
 				b.navigate(home + "user/" + r.key + "/video")
-			}
+			})
 		case screenSeries:
-			if target := p.publisher.seriesURL(); target != "" && ui.Button(scope, "投稿者のシリーズ").Clicked() {
-				b.navigate(target)
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+			if target := p.publisher.seriesURL(); target != "" {
+				ui.Button("投稿者のシリーズ").OnClick(func() { b.navigate(target) })
 			}
 		case screenUserLists:
-			if ui.Button(scope, "投稿動画").Clicked() {
+			ui.Button("投稿動画").OnClick(func() {
 				b.navigate(home + "user/" + r.key + "/video")
-			}
+			})
 		case screenOwnLists, screenOwnList:
-			if r.kind == screenOwnList && ui.Button(scope, "自分のマイリスト").Clicked() {
-				b.navigate(mylists)
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+			if r.kind == screenOwnList {
+				ui.Button("自分のマイリスト").OnClick(func() { b.navigate(mylists) })
 			}
 		}
 		officialLabel := "公式ページ"
 		if r.kind == screenUser || r.kind == screenList || r.kind == screenOwnList {
 			officialLabel = "公式ページで絞り込み・並べ替え"
 		}
-		if r.kind != screenVideo && ui.Button(scope, officialLabel).Clicked() {
-			b.openOfficial(r.target)
+		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+		if r.kind != screenVideo {
+			ui.Button(officialLabel).OnClick(func() { b.openOfficial(r.target) })
 		}
 		if filter != nil && r.collectionQuery == "" && !filter.open {
-			button := ui.Button(scope, "一覧全体を絞り込む")
+			button := ui.Button("一覧全体を絞り込む")
 			if filter.focusButton {
 				filter.focusButton = false
-				button.Focus()
+				// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
+				button.AutoFocus()
 			}
-			if button.Clicked() {
+			// TODO(mygo 1.0): this handler changes filter.open, filter.focusInput, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			button.OnClick(func() {
 				filter.open, filter.focusInput = true, true
-			}
+				b.catalogChanged()
+			})
 		}
 	})
 	if filter != nil {
-		ui.Text(scope, notice).TextColor(t.TextMuted).Wrap()
+		ui.Text(notice).Style(s.TextColor(s.Palette.TextMuted))
 		if filter.open || r.collectionQuery != "" {
-			b.drawCollectionFilter(scope, r, p, filter)
+			b.drawCollectionFilter(r, p, filter)
 		}
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if r.collectionQuery == "" && (r.page > 0 || p.more || r.kind == screenSearch) {
-		ui.Row(scope).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
-			if ui.Button(scope, "最初のページ").Disabled(r.page == 0).Clicked() {
+		ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
+			ui.Button("最初のページ").Disabled(r.page == 0).OnClick(func() {
 				b.openNative(r.withPage(0), true)
-			}
-			if ui.Button(scope, "前へ").Disabled(b.busy || r.page == 0).Clicked() {
+			})
+			ui.Button("前へ").Disabled(b.busy || r.page == 0).OnClick(func() {
 				b.pageNative(-1)
-			}
-			ui.Text(scope, fmt.Sprintf("%d ページ", r.page+1))
+			})
+			ui.Textf("%d ページ", r.page+1)
 			if r.kind == screenSearch {
-				pageControls := ui.Row(scope.Key(r.page)).Gap(4)
-				value := ui.Local(pageControls, "page number", func() string { return strconv.Itoa(r.page + 1) })
+				pageControls := ui.Row().Key(r.page).Style(s.Gap(4))
+				value := ui.NewSignal(strconv.Itoa(r.page + 1))
 				pageControls.Children(func() {
-					input := ui.TextInput(scope, value).Label("移動先ページ").Width(72)
-					page, valid := p.searchPageNumber(*value)
-					if ui.Button(scope, "指定ページへ").Disabled(b.busy || !valid).Clicked() || input.Submitted() && !b.busy && valid {
-						b.openNative(r.withPage(page), true)
+					goToPage := func() {
+						if page, valid := p.searchPageNumber(value.Peek()); valid && !b.busy {
+							b.openNative(r.withPage(page), true)
+						}
 					}
+					ui.TextInput(value).OnSubmit(goToPage).Label("移動先ページ").Style(s.Width(72))
+					ui.Button("指定ページへ").Disabled(func() bool {
+						_, valid := p.searchPageNumber(value.Get())
+						return b.busy || !valid
+					}).OnClick(goToPage)
 				})
 			}
-			if ui.Button(scope, "次へ").Disabled(b.busy || !p.more || r.page == maxCatalogPage).Clicked() {
+			ui.Button("次へ").Disabled(b.busy || !p.more || r.page == maxCatalogPage).OnClick(func() {
 				b.pageNative(1)
-			}
+			})
 		})
 	}
 	if b.epoch != epoch {
 		return
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if r.kind == screenSearch && !b.busy && b.resultErr == nil {
-		ui.Text(scope, p.searchRange(r)).TextColor(t.TextMuted).Wrap()
-		ui.Text(scope, searchSourceNotice(p.searchMode)).TextColor(t.TextMuted).Wrap()
+		ui.Text(p.searchRange(r)).Style(s.TextColor(s.Palette.TextMuted))
+		ui.Text(searchSourceNotice(p.searchMode)).Style(s.TextColor(s.Palette.TextMuted))
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if b.busy {
-		ui.Text(scope, "読み込み中…").TextColor(t.TextMuted)
+		ui.Text("読み込み中…").Style(s.TextColor(s.Palette.TextMuted))
 		return
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if b.resultErr != nil {
 		if r.kind == screenSearch {
-			ui.Text(scope, "同じ条件で「再試行」するか、「公式ページ」を開いてください。並べ替えを変更する場合は上の選択欄から選べます。").Wrap()
+			ui.Text("同じ条件で「再試行」するか、「公式ページ」を開いてください。並べ替えを変更する場合は上の選択欄から選べます。")
 		}
-		ui.Text(scope, b.resultErr.Error()).Wrap()
-		if !errors.Is(b.resultErr, errSignIn) && ui.Button(scope, "再試行").Clicked() {
-			b.refreshNative()
+		ui.Text(b.resultErr.Error())
+		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+		if !errors.Is(b.resultErr, errSignIn) {
+			ui.Button("再試行").OnClick(b.refreshNative)
 		}
 		return
 	}
 	if p.hasSnapshotTags {
-		ui.Text(scope, "一部のタグはスナップショットの索引から取得しました。最新のタグは動画詳細で確認できます。").TextColor(t.TextMuted).Wrap()
+		ui.Text("一部のタグはスナップショットの索引から取得しました。最新のタグは動画詳細で確認できます。").Style(s.TextColor(s.Palette.TextMuted))
 	}
 	if p.hasSnapshotPosted {
-		ui.Text(scope, "一部の投稿日時はスナップショットの索引から取得しました。").TextColor(t.TextMuted).Wrap()
+		ui.Text("一部の投稿日時はスナップショットの索引から取得しました。").Style(s.TextColor(s.Palette.TextMuted))
 	}
 }
 
@@ -602,112 +697,125 @@ func (b *browser) resultStatus(r screenRoute) string {
 	return fmt.Sprintf("このページに%d件の結果を読み込みました。", len(b.result.items))
 }
 
-func (b *browser) drawSearchSort(scope *ui.Context, r screenRoute) {
+func (b *browser) drawSearchSort(r screenRoute) {
 	current, ascending := r.searchSort()
 	choice := current.label
 	order := "降順"
 	if ascending {
 		order = "昇順"
 	}
-	ui.Text(scope, "並べ替え").TextColor(scope.Theme().TextMuted)
-	changed := ui.Select(scope, &choice, searchSortLabels).Label("並べ替え").Width(160).Changed()
-	if current.snapshotKey != "" {
-		changed = ui.Select(scope, &order, []string{"降順", "昇順"}).Label("並び順").Width(74).Changed() || changed
-	}
-	if changed {
+	ui.Text("並べ替え").Style(s.TextColor(s.Palette.TextMuted))
+	selected, direction := ui.NewSignal(choice), ui.NewSignal(order)
+	apply := func() {
 		for _, sort := range searchSorts {
-			if sort.label == choice {
+			if sort.label == selected.Peek() {
 				pin := b.nativeVisit().searchPin
-				b.rememberSearchSort(sort, order == "昇順")
-				b.rememberSavedSearchSort(pin, sort, order == "昇順")
-				b.openNative(r.withSearchSort(sort, order == "昇順"), true)
+				ascending := direction.Peek() == "昇順"
+				b.rememberSearchSort(sort, ascending)
+				b.rememberSavedSearchSort(pin, sort, ascending)
+				b.openNative(r.withSearchSort(sort, ascending), true)
 				b.nativeVisit().searchPin = pin
-				break
+				return
 			}
 		}
+	}
+	ui.Select(selected, searchSortLabels).Label("並べ替え").Style(s.Width(160)).OnChange(apply)
+	if current.snapshotKey != "" {
+		ui.Select(direction, []string{"降順", "昇順"}).Label("並び順").Style(s.Width(74)).OnChange(apply)
 	}
 	if current.urlKey == "f" || current.urlKey == "n" {
 		direction := "新しい順"
 		if ascending {
 			direction = "古い順"
 		}
-		ui.Text(scope, direction).TextColor(scope.Theme().TextMuted)
+		ui.Text(direction).Style(s.TextColor(s.Palette.TextMuted))
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if b.searchSortNotice != "" {
-		ui.Text(scope, b.searchSortNotice).Wrap()
-		if ui.Button(scope, "並べ替えの保存を再試行").Clicked() {
+		ui.Text(b.searchSortNotice)
+		ui.Button("並べ替えの保存を再試行").OnClick(func() {
 			sort, _ := findSearchSort(b.searchDefault.Sort)
 			b.rememberSearchSort(sort, b.searchDefault.Ascending)
-		}
+		})
 	}
 }
 
-func (b *browser) drawCatalogIntro(scope *ui.Context, p catalogPage) {
+func (b *browser) drawCatalogIntro(p catalogPage) {
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if r := b.navigation[b.index]; r.kind == screenVideo {
-		drawPreviousView(scope, b.lastViewedAt(r.link))
-		ui.Text(scope, "タグ").Bold()
+		b.drawCatalogPreviousView(r.link)
+		ui.Text("タグ").Style(s.FontWeight(s.Bold))
 		notice := "タグ情報を取得できませんでした。"
 		if p.tagsKnown {
 			notice = "タグはありません。"
 		}
-		b.drawVideoTags(scope, p.tags, notice)
+		b.drawVideoTags(p.tags, notice)
 	}
 	if p.author != "" {
-		ui.Text(scope, p.author).TextColor(scope.Theme().TextMuted).Wrap()
+		ui.Text(p.author).Style(s.TextColor(s.Palette.TextMuted))
 	}
 	if len(p.description) != 0 && p.summary != "" {
-		b.drawDescription(scope, p.description)
+		b.drawDescription(p.description)
 	} else if p.summary != "" {
-		ui.Text(scope, p.summary).Wrap()
+		ui.Text(p.summary)
 	}
 	for i, link := range p.links {
 		if slices.ContainsFunc(p.description, func(part descriptionPart) bool { return part.text != "" && part.link.title == link.title }) {
 			continue
 		}
-		row := scope.Key(fmt.Sprintf("link-%d", i))
-		if ui.Button(row, link.title).Clicked() {
+		// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
+		ui.Button(link.title).Key(fmt.Sprintf("link-%d", i)).OnClick(func() {
 			b.followDescription(link.link)
-		}
+		})
 	}
 }
 
-func (b *browser) drawCatalogItem(scope *ui.Context, kind screenKind, item card, visit *catalogVisit, revealUpdatedTitle bool) {
-	t := scope.Theme()
+func (b *browser) drawCatalogItem(kind screenKind, item card, visit *catalogVisit, revealUpdatedTitle bool) {
 	if item.link == "" {
-		ui.Column(scope).FillWidth().Gap(4).Padding(6, 8).Background(t.Surface).Children(func() {
-			ui.Text(scope, item.title).Wrap()
-			ui.Text(scope, item.summary).TextColor(t.TextMuted).Wrap()
+		ui.Column().Style(s.Width(s.Fill), s.Gap(4), s.Padding(6, 8), s.Background(s.Palette.Surface)).Children(func() {
+			ui.Text(item.title)
+			ui.Text(item.summary).Style(s.TextColor(s.Palette.TextMuted))
 		})
 		return
 	}
-	ui.Row(scope).FillWidth().AlignItems(ui.Center).Gap(10).Padding(6, 8).Radius(6).Background(t.Surface).Children(func() {
-		b.drawThumbnail(scope.Key(item.link), item)
-		ui.Column(scope).Grow(1).MinWidth(0).Gap(4).AlignItems(ui.Start).Children(func() {
-			title := ui.Button(scope, "").Label(item.title).Tooltip(item.title).FillWidth().MinWidth(0).Justify(ui.Start).Children(func() {
-				ui.Text(scope, item.title).Wrap().MaxLines(2)
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10), s.Padding(6, 8), s.Radius(6), s.Background(s.Palette.Surface)).Children(func() {
+		// TODO(mygo 1.0): drawThumbnail no longer takes a context: give the key to the element it makes with .Key
+		b.drawThumbnail(item)
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4), s.Align(s.Start)).Children(func() {
+			title := ui.Button("").Label(item.title).Tooltip(item.title).Style(s.Width(s.Fill), s.MinWidth(0), s.Justify(s.Start)).Children(func() {
+				ui.Text(item.title).Style(s.MaxLines(2))
 			})
-			// Preserve a visible focus target across row remeasurement, but
-			// respect manual scrolling if the user already left it offscreen.
-			if revealUpdatedTitle && title.Focused() && title.InView() {
-				title.ScrollIntoView()
-			}
+			title.OnFocus(func(focused bool) {
+				if focused {
+					visit.focusedTitle, visit.focusedLink = title, item.link
+				}
+			})
 			if visit.restoreFocus && visit.focusLink == item.link {
 				visit.restoreFocus = false
-				title.Focus()
-			}
-			if title.Clicked() {
-				visit.focusLink = item.link
-				b.navigate(item.link)
-			}
-			if item.summary != "" {
-				ui.Text(scope, strings.TrimSpace(item.summary)).TextColor(t.TextMuted).FontSize(12).Wrap().MaxLines(2)
-			}
-			if b.thumbnails != nil && !item.masked && b.thumbnails.failed(item.thumbnail) {
-				if ui.Button(scope, "画像を再試行").Clicked() {
-					b.thumbnails.retry(item.thumbnail)
+				title.AutoFocus()
+				if revealUpdatedTitle {
+					title.ScrollIntoView(ui.ScrollIntoViewOptions{})
 				}
 			}
-			drawPreviousView(scope, b.lastViewedAt(item.link))
+			// TODO(mygo 1.0): this handler changes visit.focusLink, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			title.OnClick(func() {
+				visit.focusLink = item.link
+				b.navigate(item.link)
+			})
+			if item.summary != "" {
+				ui.Text(strings.TrimSpace(item.summary)).Style(s.TextColor(s.Palette.TextMuted), s.FontSize(12), s.MaxLines(2))
+			}
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			if previews := b.thumbnails; previews != nil && !item.masked && item.thumbnail != "" {
+				ui.Show(func() bool {
+					previews.revision.Get()
+					return previews.failed(item.thumbnail)
+				}, func() {
+					ui.Button("画像を再試行").OnClick(func() { previews.retry(item.thumbnail) })
+				})
+			}
+			b.drawCatalogPreviousView(item.link)
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if kind == screenSearch {
 				p := videoPublisher{item.ownerName, item.owner}
 				if p.videos != "" {
@@ -715,42 +823,45 @@ func (b *browser) drawCatalogItem(scope *ui.Context, kind screenKind, item card,
 					if name == "" {
 						name = "投稿者"
 					}
-					if metadataButton(scope.Key("publisher"), name, p.linkLabel(), 240).Clicked() {
+					// TODO(mygo 1.0): metadataButton no longer takes a context: give the key to the element it makes with .Key
+					metadataButton(name, p.linkLabel(), 240).OnClick(func() {
 						b.browseInMain(p.videos)
-					}
+					})
 				} else if p.name != "" {
-					ui.Text(scope, p.name).SingleLine().Ellipsis("…").MaxWidth(240).MinWidth(0).Focusable().Tooltip(p.name)
+					ui.Text(p.name).Style(s.SingleLine(true), s.Ellipsis("…"), s.MaxWidth(240), s.MinWidth(0)).Focusable().Tooltip(p.name)
 				}
 			}
 			switch kind {
 			case screenSearch, screenSeries, screenUser, screenList, screenOwnList:
 				if !item.masked {
-					b.drawCatalogVideoMetadata(scope, kind, item)
+					b.drawCatalogVideoMetadata(kind, item)
 				}
 			}
 		})
-		if item.owner != "" && kind != screenSearch && kind != screenUser && ui.Button(scope, "投稿者").Clicked() {
-			b.navigate(item.owner)
+		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+		if item.owner != "" && kind != screenSearch && kind != screenUser {
+			ui.Button("投稿者").OnClick(func() { b.navigate(item.owner) })
 		}
 	})
 }
 
-func (b *browser) drawCatalogVideoMetadata(scope *ui.Context, kind screenKind, item card) {
-	t := scope.Theme()
+func (b *browser) drawCatalogVideoMetadata(kind screenKind, item card) {
 	posted := item.sortMetrics["f"]
 	if posted != "" {
 		posted = "投稿日時：" + posted
-		ui.Text(scope, posted).TextColor(t.TextMuted).FontSize(12).Wrap()
+		ui.Text(posted).Style(s.TextColor(s.Palette.TextMuted), s.FontSize(12))
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if kind == screenSearch {
 		if metric := item.searchMetric(b.navigation[b.index]); metric != "" && metric != posted {
-			ui.Text(scope, metric).TextColor(t.TextMuted).FontSize(12).Wrap()
+			ui.Text(metric).Style(s.TextColor(s.Palette.TextMuted), s.FontSize(12))
 		}
 	}
 	if item.tagsKnown {
-		b.drawVideoTags(scope, item.tags, "タグはありません。")
+		b.drawVideoTags(item.tags, "タグはありません。")
 	} else {
-		ui.Text(scope, "タグ未取得（タイトルで詳細を開く）").TextColor(t.TextMuted).Wrap()
+		ui.Text("タグ未取得（タイトルで詳細を開く）").Style(s.TextColor(s.Palette.TextMuted))
 	}
 }
 
@@ -759,62 +870,84 @@ type thumbnailPress struct {
 	canceled bool
 }
 
-func (press *thumbnailPress) input(ev ui.InputEvent) bool {
+func (press *thumbnailPress) pointer(ev ui.PointerEvent) {
+	if ev.Button != 0 {
+		return
+	}
 	switch ev.Kind {
-	case ui.InputPointerDown:
-		if ev.Button == 0 {
-			*press = thumbnailPress{x: ev.X, y: ev.Y, canceled: ev.Clicks > 1}
-		}
-	case ui.InputPointerMove, ui.InputPointerUp:
-		if ev.Button == 0 {
-			dx, dy := ev.X-press.x, ev.Y-press.y
-			press.canceled = press.canceled || ev.Canceled || dx*dx+dy*dy > 36
-		}
-	case ui.InputScroll:
+	case ui.PointerPress:
+		*press = thumbnailPress{x: ev.X, y: ev.Y, canceled: ev.Clicks > 1}
+	case ui.PointerMove, ui.PointerRelease:
+		dx, dy := ev.X-press.x, ev.Y-press.y
+		press.canceled = press.canceled || dx*dx+dy*dy > 36
+	case ui.PointerCancel:
 		press.canceled = true
-	case ui.InputKeyDown:
-		press.canceled = false
+	}
+}
+
+func (press *thumbnailPress) scroll(ev ui.ScrollEvent) bool {
+	if ev.DX != 0 || ev.DY != 0 {
+		press.canceled = true
 	}
 	return false
 }
 
-func (b *browser) drawThumbnail(scope *ui.Context, item card) {
+func (b *browser) drawThumbnail(item card) {
+	scope := ui.Current()
 	width := float32(112)
-	if w, _ := scope.Size(); w < 900 {
+	// TODO(mygo 1.0): c.Size() returns a ui.Reader[ui.Size] (.Get().Width, .Get().Height) in 1.0: read it with Get in a binding to follow it
+	if w := scope.Size().Get().Width; w < 900 {
 		width = 84
 	}
 	height := width * 9 / 16
-	t := scope.Theme()
+
 	r := routeFor(item.link)
 	label := item.title + " を開く"
 	if r.kind == screenVideo {
 		label = item.title + " を再生"
 	}
-	button := ui.ButtonBase(scope).Size(width, height).Label(label).Tooltip(label).Radius(4).
-		Background(t.Background).Border(1, t.Border).Cursor(ui.CursorPointer)
-	press := ui.Local(button, "thumbnail press", func() thumbnailPress { return thumbnailPress{} })
-	button.HandleInput(press.input).Children(func() {
-		var img *ui.Bitmap
-		if b.thumbnails != nil {
-			img = b.thumbnails.image(item.thumbnail)
+	button := ui.ButtonBase().Style(s.Width(width), s.Height(height)).Label(label).Tooltip(label).Style(s.Radius(4), s.Background(s.Palette.
+		Background), s.BorderWidth(1), s.BorderColor(s.Palette.
+		Border), s.Cursor(s.CursorPointer))
+	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
+	var press thumbnailPress
+	// TODO(mygo 1.0): HandleInput is gone: use OnPointer, OnPointerMove, OnKey, OnScroll and OnTouch
+	button.OnPointer(press.pointer).OnKey(func(ui.KeyEvent) bool { press.canceled = false; return false }).OnScroll(press.scroll).Children(func() {
+		type preview struct {
+			bitmap       *ui.Bitmap
+			symbol, note string
 		}
-		if img != nil {
-			ui.Image(scope, img).Fill().Fit(ui.Contain).Radius(4).IgnoreInput(true).AccessHidden(true)
-		} else {
+		ui.DynamicOn(func() preview {
+			if b.thumbnails != nil {
+				b.thumbnails.revision.Get()
+				if bitmap := b.thumbnails.image(item.thumbnail); bitmap != nil {
+					return preview{bitmap: bitmap}
+				}
+			}
 			symbol, note := thumbnailFallback(item, b.thumbnails)
-			ui.Column(scope).Fill().AlignItems(ui.Center).Justify(ui.Center).IgnoreInput(true).AccessHidden(true).Children(func() {
-				ui.Text(scope, symbol).FontSize(18)
-				ui.Text(scope, note).FontSize(10).TextColor(t.TextMuted)
+			return preview{symbol: symbol, note: note}
+		}, func(value preview) {
+			if value.bitmap != nil {
+				ui.Image(value.bitmap).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(4)).IgnoreInput(true).AccessHidden(true)
+				return
+			}
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).IgnoreInput(true).AccessHidden(true).Children(func() {
+				ui.Text(value.symbol).Style(s.FontSize(18))
+				ui.Text(value.note).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
 			})
-		}
+		})
 	})
-	if button.Clicked() && !press.canceled {
+	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+	button.OnClick(func() {
+		if press.canceled {
+			return
+		}
 		if r.kind == screenVideo {
 			b.openPlayer(r.target)
 		} else {
 			b.navigate(item.link)
 		}
-	}
+	})
 }
 
 func listSearchNotice(kind screenKind) string {

@@ -198,14 +198,14 @@ func TestThumbnailCancelledViewportJobsDoNotHideVisibleRows(t *testing.T) {
 			}
 		}
 		pump()
-		first, ok := view.Access(items[0].title)
+		first, ok := view.AccessNamed(items[0].title)
 		target := items[0].thumbnail
 		if !ok || len(s.active) != thumbnailWorkers || s.active[target] == nil {
 			t.Fatal("starting viewport did not fill the thumbnail worker slots")
 		}
 		x, y := first.Bounds.X+10, first.Bounds.Y+10
 		for range 3 {
-			view.Scroll(x, y, 0, 760)
+			view.Scroll(ui.Point{X: x, Y: y}, 0, 760)
 		}
 		pump()
 		if len(s.wanted) == 0 || s.wanted[0] == target || s.active[target] == nil {
@@ -218,7 +218,7 @@ func TestThumbnailCancelledViewportJobsDoNotHideVisibleRows(t *testing.T) {
 			t.Fatal("obsolete requests polluted the cache or prevented the visible image from loading")
 		}
 		for range 3 {
-			view.Scroll(x, y, 0, -760)
+			view.Scroll(ui.Point{X: x, Y: y}, 0, -760)
 		}
 		pump()
 		mu.Lock()
@@ -278,11 +278,13 @@ func TestCatalogRendersThumbnailInLightAndDark(t *testing.T) {
 			showLibrary: true,
 			closed:      true,
 		}
-		app.thumbnails.store(target, ui.NewBitmap(preview))
-		view := ui.NewTester(func(c *ui.Context) {
+		view := ui.NewTester(func() {
+			c := ui.Current()
 			c.SetTheme(theme)
-			app.draw(c)
+			app.draw()
 		}, 640, 520)
+		app.thumbnails.store(target, ui.NewBitmap(preview))
+		view.Frame()
 		rendered := view.Image()
 		found := false
 		for y := range rendered.Bounds().Dy() {
@@ -293,6 +295,7 @@ func TestCatalogRendersThumbnailInLightAndDark(t *testing.T) {
 		if !found {
 			t.Fatal("thumbnail pixels are missing")
 		}
+		view.Scroll(ui.Point{X: 490, Y: 430}, 0, 240)
 		if err := view.Click("画像のない動画"); err != nil {
 			t.Fatal(err)
 		}

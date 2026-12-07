@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -105,7 +106,7 @@ func TestNativeHistoryUsesActualPlayerPosition(t *testing.T) {
 	defer stream.Close()
 	stream.Pause()
 	stream.Seek(10 * time.Second)
-	v := ui.NewTester(func(c *ui.Context) { ui.Video(c, stream).Fill() }, 640, 400)
+	v := ui.NewTester(func() { ui.Video(stream).Style(s.Width(s.Fill), s.Height(s.Fill)) }, 640, 400)
 	v.Frame()
 	e, _ := makeEntry(home+"watch/sm9", "native")
 	p := &playerWindow{target: e.URL, native: &nativePlayer{stream: stream}}
@@ -144,7 +145,7 @@ func TestNativeHistoryRecordsCompletionInTheLastFrame(t *testing.T) {
 	p := &playerWindow{target: home + "watch/sm9", native: &nativePlayer{stream: stream, recorded: true}}
 	b := &browser{player: p, libraryPath: filepath.Join(t.TempDir(), "library.json")}
 	b.recordVideo(p, p.target, "動画")
-	v := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 1000, 750)
+	v := ui.NewTester(func() { b.drawPlayer(p) }, 1000, 750)
 	if got := b.data.History[0]; !got.PositionKnown || got.Completed {
 		t.Fatalf("initial position was not persisted as incomplete: %+v", got)
 	}
