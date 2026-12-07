@@ -60,12 +60,12 @@ func TestOrdinaryOfficialPagesDoNotCheckLogin(t *testing.T) {
 	}
 }
 
-func TestLoginGuideDoesNotDependOnStaleAccountStatus(t *testing.T) {
+func TestOpeningLoginDoesNotReplaceSearch(t *testing.T) {
 	b := &browser{index: -1, closed: true, loginState: loginAuthenticated}
 	b.navigate(home)
 	view := ui.NewTester(b.draw, 1260, 850)
-	if err := view.Click("ログイン"); err != nil || !b.loginHelp {
-		t.Fatalf("stale signed-in state blocked the login route: %v", err)
+	if err := view.Click("ログイン"); err != nil || b.loginHelp || b.official || b.current() != home {
+		t.Fatalf("login click replaced native browsing: %v", err)
 	}
 }
 

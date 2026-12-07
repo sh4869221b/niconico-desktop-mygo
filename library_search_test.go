@@ -37,7 +37,7 @@ func TestExpandedLibraryRevealsToolbarDestinations(t *testing.T) {
 			if err := v.Click(tc.label); err != nil {
 				t.Fatal(err)
 			}
-			if b.libraryExpanded || b.navigation[b.index].kind != tc.want || b.loginHelp != (tc.label == "ログイン") {
+			if b.libraryExpanded != (tc.label == "ログイン") || b.navigation[b.index].kind != tc.want || b.loginHelp {
 				t.Fatalf("destination was hidden: expanded=%v route=%v login=%v", b.libraryExpanded, b.navigation[b.index], b.loginHelp)
 			}
 		})

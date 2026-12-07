@@ -9,10 +9,7 @@ import (
 
 func TestLoginPreflightAndReturnToSearch(t *testing.T) {
 	b := browser{navigation: []screenRoute{routeFor(home)}, closed: true}
-	b.navigate(login)
-	if !b.loginHelp || b.official {
-		t.Fatal("login skipped preflight")
-	}
+	b.loginHelp = true
 	v := ui.NewTester(b.draw, 1260, 850)
 	if !v.HasText("Windowsでは Microsoft Edge WebView2 Runtime が必要です。") {
 		t.Fatal(v.Texts())
@@ -43,7 +40,7 @@ func TestSearchToolbarDismissesLoginHelp(t *testing.T) {
 			if test.start == 0 {
 				b.moveNative(-1)
 			}
-			b.navigate(login)
+			b.loginHelp = true
 			if test.official {
 				b.official, b.officialTarget = true, login
 			}

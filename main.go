@@ -23,6 +23,8 @@ const appName = "Niconico Desktop MyGo"
 var version = "dev"
 
 type browser struct {
+	loginWindowPending            bool
+	loginWindow                   *loginWindow
 	themeCache                    appThemeCache
 	win                           *mygo.Window
 	web                           *mygo.WebView
@@ -217,6 +219,9 @@ func (b *browser) start(initial string) {
 	})
 	b.win.OnClosed(func() {
 		b.closed = true
+		if w := b.loginWindow; w != nil {
+			w.win.Close()
+		}
 		removeQuitListener()
 		if b.loginCancel != nil {
 			b.loginCancel()
@@ -280,7 +285,7 @@ func (b *browser) attachOfficial() {
 				b.loginHelp = true
 			}
 			b.reportStatus(message)
-		} else if b.playOfficialLink(view, e.URL, false) {
+		} else if b.routeOfficialSignIn(e.URL) || b.playOfficialLink(view, e.URL, false) {
 			e.PreventDefault()
 		} else {
 			b.trackOfficialLogin(&b.officialLogin, e.URL)
@@ -295,7 +300,7 @@ func (b *browser) attachOfficial() {
 		u := nicourl.ParseNavigation(req.URL)
 		if u != nil && (req.UserInitiated || strings.EqualFold(u.Hostname(), "account.nicovideo.jp")) {
 			target := u.String()
-			if b.playOfficialLink(view, target, false) {
+			if b.routeOfficialSignIn(target) || b.playOfficialLink(view, target, false) {
 				return nil
 			}
 			// Do not re-enter the WebView2 callback to navigate.
@@ -938,7 +943,7 @@ func (b *browser) drawLoginHelp(c *ui.Context, retry bool) {
 		}
 		if ui.PrimaryButton(c, label).Clicked() {
 			b.loginHelp = false
-			b.openOfficial(login)
+			go mygo.RunOnMain(b.requestLoginWindow)
 		}
 		if ui.Button(c, "検索へ戻る").Clicked() {
 			b.loginHelp = false

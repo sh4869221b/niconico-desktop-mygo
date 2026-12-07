@@ -44,9 +44,16 @@ jobs:
         run: go vet -mod=readonly ./...
       - name: Build and package
         env:
-          VERIFY_PACKAGE: ${{ github.event_name == 'pull_request' && github.head_ref == 'codex/issue-150-release-zip-size' }}
+          VERIFY_PACKAGE: ${{ github.event_name == 'pull_request' && (github.head_ref == 'codex/issue-150-release-zip-size' || github.head_ref == 'codex/official-login-window') }}
         shell: pwsh
         run: ./tools/releasecheck/package.ps1
+      - name: Verify the packaged official login window
+        if: github.event_name == 'pull_request' && github.head_ref == 'codex/official-login-window'
+        shell: pwsh
+        run: |
+          Get-Content SHA256SUMS.txt
+          Expand-Archive NiconicoDesktopMyGo-win-x64.zip -DestinationPath "$env:RUNNER_TEMP/login-window-smoke"
+          ./tools/releasecheck/official-login-smoke.ps1 "$env:RUNNER_TEMP/login-window-smoke/NiconicoDesktopMyGo.exe"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: NiconicoDesktopMyGo-win-x64
