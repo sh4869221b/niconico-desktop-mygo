@@ -86,16 +86,22 @@ func (b *browser) openLoginWindow() {
 		Content: ui.View(func(c *ui.Context) { b.drawLoginWindow(c, w) }),
 	})
 	_ = w.win.SetIcon(appIconPNG)
-	w.win.OnClosed(func() {
-		if b.loginWindow == w {
-			b.loginWindow = nil
-			if !b.closed && !w.confirmed {
-				b.invalidateLoginEvidence()
-				b.checkLogin()
-			}
-		}
-	})
+	w.win.OnClosed(func() { b.closeLoginWindow(w) })
 	b.loadLoginWindow(w)
+}
+
+func (b *browser) closeLoginWindow(w *loginWindow) {
+	if b.loginWindow != w {
+		return
+	}
+	b.loginWindow = nil
+	if b.closed || w.confirmed {
+		return
+	}
+	// The shared profile may already have switched accounts before a
+	// navigation or verification completed.
+	b.returnFromOfficialLogin(true)
+	b.checkLogin()
 }
 
 func (b *browser) loadLoginWindow(w *loginWindow) {
@@ -174,17 +180,31 @@ func (b *browser) verifyLoginWindow(w *loginWindow) {
 	}
 	w.status = "ログイン状態を確認しています…"
 	w.win.Invalidate()
-	b.checkLoginAfter(func(state loginState, current bool) {
-		if !current || b.loginWindow != w {
-			return
-		}
+	b.checkLoginWindowSession(w, func(state loginState) {
 		if state == loginAuthenticated {
-			w.confirmed = true
 			b.reportStatus("ニコニコにログインしました。")
 			w.win.Close()
 			return
 		}
 		w.fail("ログインを確認できませんでした。公式ページで操作を続けるか、再試行してください。")
+	})
+}
+
+func (b *browser) checkLoginWindowSession(w *loginWindow, complete func(loginState)) {
+	b.checkLoginAfter(func(state loginState, current bool) {
+		if !current || b.loginWindow != w {
+			return
+		}
+		if state == loginAuthenticated {
+			b.returnFromOfficialLogin(true)
+			if b.ownListOpen() {
+				// Refresh the visible route even if the user returned to it
+				// from cached history while the session check was running.
+				b.refreshNative()
+			}
+			w.confirmed = true
+		}
+		complete(state)
 	})
 }
 
