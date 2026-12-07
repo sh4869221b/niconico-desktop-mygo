@@ -34,6 +34,7 @@ func (b *browser) submitLibrarySave(request librarySaveRequest) bool {
 	}
 	before := b.librarySaves.message
 	accepted := b.librarySaves.submit(request)
+	defer b.footerChanged()
 	if accepted {
 		// A different saver can still be draining after the library was
 		// ready. Any newly accepted edit makes that previous answer stale.
@@ -52,6 +53,7 @@ func (b *browser) receiveLibrarySave(s *librarySaveSession, result librarySaveRe
 	}
 	wasFailed := s.failed
 	s.receive(result)
+	defer b.footerChanged()
 	if result.err != nil {
 		b.cancelAppSaveClose()
 		if !wasFailed {
@@ -135,7 +137,7 @@ func (b *browser) drawLibrarySaveStatus() {
 	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
 	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if s.failed {
-		ui.Button("保存を再試行").OnClick(s.retry)
+		ui.Button("保存を再試行").OnClick(func() { s.retry(); b.footerChanged() })
 		// TODO(mygo 1.0): c.Invalidate is gone: change a signal, and what reads it updates (from a goroutine, in c.Post)
 	}
 }

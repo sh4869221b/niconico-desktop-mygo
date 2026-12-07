@@ -30,6 +30,9 @@ func (b *browser) drawCloseHelp() {
 		ui.Button("理解しました").OnClick(func() {
 			if b.closeHelpPath != "" && settingsfile.Write(b.closeHelpPath, []byte(`{"acknowledged":true}`)) == nil {
 				b.closeHelpAcknowledged = true
+				if b.closeHelpVisible != nil {
+					b.closeHelpVisible.Set(false)
+				}
 			} else {
 				b.reportStatus("説明の確認状態を保存できませんでした。")
 			}

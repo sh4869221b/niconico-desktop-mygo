@@ -32,6 +32,7 @@ func (b *browser) focusResults() {
 	if b.libraryExpanded {
 		b.libraryExpanded = false
 		b.focusContent = true
+		b.updateSidebar()
 		return
 	}
 	b.contentFocus.Focus()

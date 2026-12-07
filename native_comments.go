@@ -162,6 +162,25 @@ func (b *browser) invalidateCommentNGViews() {
 }
 
 func (b *browser) drawNativeComments(n *nativePlayer, at time.Duration) {
+	b.drawNativeCommentsAt(n, func() time.Duration {
+		if n.stream != nil {
+			return n.stream.Position()
+		}
+		return at
+	})
+}
+
+func (b *browser) drawNativeCommentsAt(n *nativePlayer, position func() time.Duration) {
+	if n.commentManual == nil {
+		n.commentManual = ui.NewSignal(n.follow.manual)
+	}
+	if n.commentManage == nil {
+		n.commentManage = ui.NewSignal(n.manageNG)
+	}
+	ui.DynamicOn(n.commentManage.Get, func(bool) { b.drawCommentPanel(n, position) })
+}
+
+func (b *browser) drawCommentPanel(n *nativePlayer, position func() time.Duration) {
 	c := ui.Current()
 	ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5), s.Align(s.Center)).Children(func() {
 		label := "コメント一覧"
@@ -172,12 +191,12 @@ func (b *browser) drawNativeComments(n *nativePlayer, at time.Duration) {
 		ui.Text(label).Style(s.FontWeight(s.Bold), s.Grow(1), s.MinWidth(0))
 		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if !n.manageNG {
-			action := "追従を停止"
-			if n.follow.manual {
-				action = "再生位置に追従"
-			}
-			// TODO(mygo 1.0): this handler changes n.follow.manual, b.nativeDisplay.StopCommentFollow, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-			ui.Button(action).OnClick(func() {
+			ui.Button(func() string {
+				if n.commentManual.Get() {
+					return "再生位置に追従"
+				}
+				return "追従を停止"
+			}).OnClick(func() {
 				n.setManualCommentFollow(!n.follow.manual)
 				n.follow.positioned = false
 				b.nativeDisplay.StopCommentFollow = n.follow.manual
@@ -187,6 +206,7 @@ func (b *browser) drawNativeComments(n *nativePlayer, at time.Duration) {
 		// TODO(mygo 1.0): this handler changes n.manageNG, n.follow.positioned, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
 		ui.Button(switchLabel).OnClick(func() {
 			n.manageNG = !n.manageNG
+			n.commentManage.Set(n.manageNG)
 			n.follow.positioned = false
 		})
 	})
@@ -208,7 +228,6 @@ func (b *browser) drawNativeComments(n *nativePlayer, at time.Duration) {
 	if n.commentItems == nil {
 		n.commentItems = ui.NewSignalFunc(slices.Clone(n.commentRows), slices.Equal)
 		n.commentSelection = ui.NewSignal(-1)
-		n.commentManual = ui.NewSignal(n.follow.manual)
 	}
 	ui.Text(func() string {
 		rows := n.commentItems.Get()
@@ -217,12 +236,6 @@ func (b *browser) drawNativeComments(n *nativePlayer, at time.Duration) {
 		}
 		return n.commentNotice
 	}).Style(s.TextColor(s.Palette.TextMuted))
-	position := func() time.Duration {
-		if n.stream != nil {
-			return n.stream.Position()
-		}
-		return at
-	}
 	group := ui.NewMemo(func() int64 {
 		if n.commentManual.Get() {
 			return -1
@@ -263,6 +276,10 @@ func (b *browser) drawNativeComments(n *nativePlayer, at time.Duration) {
 			ui.Text(row.Body).Style(s.Grow(1), s.MinWidth(0))
 		})
 	}).Select(n.commentSelection).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Label("コメント一覧の行")
+	if n.commentScroll == nil {
+		n.commentScroll = ui.NewScrollState()
+	}
+	list.TrackScroll(n.commentScroll)
 	n.commentList = list
 	ui.OnCleanup(func() {
 		if n.commentList == list {

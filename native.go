@@ -45,6 +45,7 @@ func (b *browser) navigate(link string) {
 		return
 	}
 	b.libraryExpanded = false
+	b.updateSidebar()
 	if link == login {
 		b.loginHelp = true
 		b.updateBrowseSurface()
@@ -71,6 +72,7 @@ func (b *browser) openNative(r screenRoute, add bool) {
 		reused, refiltered = b.refilterCurrentCollection(r, time.Now())
 	}
 	b.libraryExpanded = false
+	b.updateSidebar()
 	b.loginHelp = false
 	b.updateBrowseSurface()
 	b.showSearchRoute(r)
@@ -113,6 +115,7 @@ func (b *browser) moveNative(delta int) {
 	if next >= 0 && next < len(b.navigation) {
 		b.cancelSearchTagLookup(errSearchTagDeparture)
 		b.libraryExpanded = false
+		b.updateSidebar()
 		b.index = next
 		b.trimCatalogHistory(false)
 		b.showSearchRoute(b.navigation[next])
@@ -301,6 +304,7 @@ func (b *browser) playOfficialLink(view *mygo.WebView, raw string, alreadyNaviga
 
 func (b *browser) openOfficial(target string) {
 	b.libraryExpanded = false
+	b.updateSidebar()
 	b.loginHelp = false
 	b.updateBrowseSurface()
 	if nicourl.ParseNavigation(target) == nil || b.closed {
@@ -348,6 +352,7 @@ func (b *browser) closeOfficial() bool {
 
 func (b *browser) leaveOfficial() {
 	b.libraryExpanded = false
+	b.updateSidebar()
 	checkLogin := b.closeOfficial()
 	if b.index >= 0 {
 		b.showSearchRoute(b.navigation[b.index])

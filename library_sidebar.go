@@ -40,6 +40,17 @@ func (b *browser) drawLibraryList(kind string) {
 		return b.data.Pins
 	}
 	visible := ui.NewMemoFunc(func() []entry { return filterLibrary(items(), key.query, kind) }, slices.Equal)
+	ui.Watch(func() string {
+		rows := visible.Get()
+		if len(rows) == 0 {
+			return ""
+		}
+		return rows[0].URL
+	}, func(next, previous string) {
+		if next == "" || (previous != "" && next != previous && view.scroll.Y() == 0) {
+			view.scroll.ScrollTo(0, 0)
+		}
+	})
 	ui.Text(func() string { return fmt.Sprintf("%d / %d 件", len(visible.Get()), len(items())) }).Style(s.TextColor(s.Palette.TextMuted))
 	ui.Show(func() bool { return len(visible.Get()) == 0 }, func() {
 		ui.Text(func() string {

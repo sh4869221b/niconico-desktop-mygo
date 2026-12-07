@@ -43,6 +43,8 @@ type nativePlayer struct {
 	commentItems          *ui.Signal[[]int]
 	commentSelection      *ui.Signal[int]
 	commentManual         *ui.Signal[bool]
+	commentManage         *ui.Signal[bool]
+	commentScroll         *ui.ScrollState
 	manageNG              bool
 	ngNotice              string
 	pendingNG             commentNGEdit

@@ -25,6 +25,10 @@ var version = "dev"
 
 // TODO(mygo 1.0): ui.Element is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
 type browser struct {
+	footerRevision      *ui.Signal[uint64]
+	closeHelpVisible    *ui.Signal[bool]
+	sidebarLayout       *ui.Signal[sidebarLayoutState]
+	sidebarFilter       *ui.Signal[sidebarFilterState]
 	libraryListRevision *ui.Signal[uint64]
 	catalogRevision     *ui.Signal[uint64]
 	surface             *ui.Signal[browseSurface]
@@ -711,9 +715,28 @@ func (b *browser) updateBrowseSurface() {
 	}
 }
 
+type sidebarLayoutState struct{ visible, expanded bool }
+type sidebarFilterState struct {
+	history     bool
+	query, kind string
+}
+
+func (b *browser) updateSidebar() {
+	layout := sidebarLayoutState{b.showLibrary, b.libraryExpanded}
+	filter := sidebarFilterState{b.history, b.libraryQuery, b.libraryKind}
+	if b.sidebarLayout == nil {
+		b.sidebarLayout = ui.NewSignal(layout)
+		b.sidebarFilter = ui.NewSignal(filter)
+		return
+	}
+	b.sidebarLayout.Set(layout)
+	b.sidebarFilter.Set(filter)
+}
+
 func (b *browser) draw() {
 	c := ui.Current()
 	b.updateBrowseSurface()
+	b.updateSidebar()
 	if b.settingsOpen == nil {
 		b.settingsOpen = ui.NewSignal(b.showPlaybackSettings)
 	}
@@ -729,10 +752,10 @@ func (b *browser) draw() {
 				ui.Text(b.saveCloseNotice).Role(ui.RoleStatus)
 			})
 		}
-		if !b.closeHelpAcknowledged {
-			b.drawCloseHelp()
+		if b.closeHelpVisible == nil {
+			b.closeHelpVisible = ui.NewSignal(!b.closeHelpAcknowledged)
 		}
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+		ui.Show(b.closeHelpVisible, b.drawCloseHelp)
 		ui.Show(b.settingsOpen, func() {
 			// TODO(mygo 1.0): c.Size() returns a ui.Reader[ui.Size] (.Get().Width, .Get().Height) in 1.0: read it with Get in a binding to follow it
 			height := func() float32 { return c.Size().Get().Height * 0.45 }
@@ -740,57 +763,60 @@ func (b *browser) draw() {
 			ui.ScrollView().Key("settings-panel").Style(s.Width(s.Fill), s.MaxHeight(height)).Children(func() { b.drawPlaybackSettings() })
 		})
 		ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Align(s.Stretch)).Children(func() {
-			if b.showLibrary {
-				b.sidebar()
-				if b.libraryExpanded {
-					return
-				}
-			}
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			ui.DynamicOn(b.surface.Get, func(view browseSurface) {
-				if view.loginHelp {
-					b.drawLoginHelp(view.official && view.target == login)
-				} else if !view.official {
-					b.drawNative()
-				} else if view.web != nil {
-					ui.WebView(view.web).Style(s.Grow(1), s.MinWidth(0))
-				} else {
-					ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-						ui.Text(b.status)
-						if view.target == login {
-							b.drawLoginHelp(true)
-						}
-					})
+			ui.Show(func() bool { return b.sidebarLayout.Get().visible }, b.sidebar)
+			ui.Show(func() bool { return !b.sidebarLayout.Get().expanded }, func() {
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+				ui.DynamicOn(b.surface.Get, func(view browseSurface) {
+					if view.loginHelp {
+						b.drawLoginHelp(view.official && view.target == login)
+					} else if !view.official {
+						b.drawNative()
+					} else if view.web != nil {
+						ui.WebView(view.web).Style(s.Grow(1), s.MinWidth(0))
+					} else {
+						ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+							ui.Text(b.status)
+							if view.target == login {
+								b.drawLoginHelp(true)
+							}
+						})
+					}
+				})
+				if b.focusContent && (b.loginHelp || !b.official) {
+					b.focusContent = false
+					b.contentFocus.Focus()
 				}
 			})
-			if b.focusContent && (b.loginHelp || !b.official) {
-				b.focusContent = false
-				b.contentFocus.Focus()
+		})
+		if b.footerRevision == nil {
+			b.footerRevision = ui.NewSignal(uint64(0))
+		}
+		ui.DynamicOn(b.footerRevision.Get, func(uint64) {
+			savingLibrary := b.librarySaves != nil && b.librarySaves.pending != 0
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			if savingLibrary || b.undoRemoval != nil || b.ngReadWarning != "" || b.status != "" || b.storeWarning != "" || b.official && b.commentLanguageWarning {
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Padding(5, 12), s.Gap(8), s.Background(s.Palette.Surface)).Children(func() {
+					b.drawLibrarySaveStatus()
+					// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+					if b.undoRemoval != nil {
+						ui.Button("元に戻す").Disabled(b.undoPending != nil).OnClick(b.undoLibraryRemoval)
+					}
+					if b.status != "" {
+						ui.Text(b.status).Style(s.TextColor(s.Palette.TextMuted))
+					}
+					if b.official && b.commentLanguageWarning {
+						ui.Text(commentLanguageWarning).Style(s.TextColor(s.Palette.TextMuted))
+					}
+					if b.ngReadWarning != "" {
+						ui.Text(b.ngReadWarning).Style(s.TextColor(s.Palette.TextMuted))
+					}
+					if b.storeWarning != "" {
+						ui.Text(b.storeWarning).Style(s.TextColor(s.Palette.TextMuted))
+					}
+				})
 			}
 		})
-		savingLibrary := b.librarySaves != nil && b.librarySaves.pending != 0
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if savingLibrary || b.undoRemoval != nil || b.ngReadWarning != "" || b.status != "" || b.storeWarning != "" || b.official && b.commentLanguageWarning {
-			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Padding(5, 12), s.Gap(8), s.Background(s.Palette.Surface)).Children(func() {
-				b.drawLibrarySaveStatus()
-				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-				if b.undoRemoval != nil {
-					ui.Button("元に戻す").Disabled(b.undoPending != nil).OnClick(b.undoLibraryRemoval)
-				}
-				if b.status != "" {
-					ui.Text(b.status).Style(s.TextColor(s.Palette.TextMuted))
-				}
-				if b.official && b.commentLanguageWarning {
-					ui.Text(commentLanguageWarning).Style(s.TextColor(s.Palette.TextMuted))
-				}
-				if b.ngReadWarning != "" {
-					ui.Text(b.ngReadWarning).Style(s.TextColor(s.Palette.TextMuted))
-				}
-				if b.storeWarning != "" {
-					ui.Text(b.storeWarning).Style(s.TextColor(s.Palette.TextMuted))
-				}
-			})
-		}
+
 	})
 	for _, message := range b.statusAnnouncements {
 		c.Announce(message)
@@ -799,8 +825,15 @@ func (b *browser) draw() {
 	b.statusAnnouncements = b.statusAnnouncements[:0]
 }
 
+func (b *browser) footerChanged() {
+	if b.footerRevision != nil {
+		b.footerRevision.Set(b.footerRevision.Peek() + 1)
+	}
+}
+
 func (b *browser) reportStatus(message string) {
 	b.status = message
+	b.footerChanged()
 	if message != "" {
 		b.statusAnnouncements = append(b.statusAnnouncements, message)
 	}
@@ -896,11 +929,12 @@ func (b *browser) toolbar() {
 				ui.Button("独自UIに戻る").OnClick(b.leaveOfficial)
 			})
 			// TODO(mygo 1.0): this handler changes b.libraryExpanded, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-			ui.Button("登録・履歴").Checked(b.showLibrary).OnClick(func() {
+			ui.Button("登録・履歴").Checked(func() bool { return b.sidebarLayout.Get().visible }).OnClick(func() {
 				b.toggleLibrary()
 				if !b.showLibrary {
 					b.libraryExpanded = false
 				}
+				b.updateSidebar()
 			})
 			ui.Button("結果へ移動").Disabled(b.official && !b.loginHelp).Tooltip("本文へ移動（F6 で領域間を移動、Shift+F6 で逆順）").OnClick(func() {
 				b.focusResults()
@@ -971,35 +1005,36 @@ func (b *browser) sidebar() {
 	}
 	// TODO(mygo 1.0): Bind is gone: keep the element with .Ref(&el)
 	pane := ui.Column().Ref(&b.libraryRegion).Style(s.Background(s.Palette.Surface), s.Padding(10), s.Gap(8))
-	if b.libraryExpanded {
-		// TODO(mygo 1.0): .MinWidth is an attribute now: put s.MinWidth(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Grow is an attribute now: put s.Grow(…) in the element's Style, given a signal or a function of the state
-		pane.Style(s.Grow(1), s.MinWidth(0))
-	} else {
-		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
-		pane.Style(s.Width(sidebarWidth))
-	}
+	pane.Style(s.Dynamic(func() s.Attr {
+		if b.sidebarLayout.Get().expanded {
+			return s.Of(s.Grow(1), s.MinWidth(0))
+		}
+		return s.Width(sidebarWidth)
+	}))
 	pane.Children(func() {
 		ui.Text("登録・履歴").Style(s.FontWeight(s.Bold)).Focusable().Label("登録・履歴領域").Ref(&b.libraryFocus)
 		ui.Row().Style(s.Gap(5)).Children(func() {
 			// TODO(mygo 1.0): this handler changes b.history, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-			ui.Button("登録済み").Disabled(!b.history).OnClick(func() {
+			ui.Button("登録済み").Disabled(func() bool { return !b.sidebarFilter.Get().history }).OnClick(func() {
 				b.history = false
+				b.updateSidebar()
 			})
-			ui.Button("視聴履歴").Disabled(b.history).OnClick(func() {
+			ui.Button("視聴履歴").Disabled(func() bool { return b.sidebarFilter.Get().history }).OnClick(func() {
 				b.history = true
+				b.updateSidebar()
 			})
 		})
-		label := "ライブラリを広く表示"
-		if b.libraryExpanded {
-			label = "通常表示に戻る"
-		}
-		// TODO(mygo 1.0): this handler changes b.libraryExpanded, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-		ui.Button(label).OnClick(func() {
+		ui.Button(func() string {
+			if b.sidebarLayout.Get().expanded {
+				return "通常表示に戻る"
+			}
+			return "ライブラリを広く表示"
+		}).OnClick(func() {
 			b.libraryExpanded = !b.libraryExpanded
+			b.updateSidebar()
 		})
-		// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep b.libraryQuery in a *ui.Signal and pass it
-		ui.TextInput(ui.NewSignal(b.libraryQuery)).Placeholder("タイトル・URLを検索").Label("ライブラリ内を検索").Style(s.Width(s.Fill), s.MinWidth(0))
+		query := ui.NewSignal(b.libraryQuery)
+		ui.TextInput(query).OnChange(func() { b.libraryQuery = query.Peek(); b.updateSidebar() }).Placeholder("タイトル・URLを検索").Label("ライブラリ内を検索").Style(s.Width(s.Fill), s.MinWidth(0))
 		kind := b.libraryKind
 		if kind == "" {
 			kind = "すべての種類"
@@ -1010,8 +1045,26 @@ func (b *browser) sidebar() {
 		kindSignal := ui.NewSignal(kind)
 		ui.Select(kindSignal, libraryKinds).Label("保存した項目の種類").Style(s.Width(s.Fill)).OnChange(func() {
 			b.libraryKind = kindSignal.Peek()
+			b.updateSidebar()
 		})
-		b.drawLibraryList(kind)
+		ui.DynamicOn(func() struct {
+			filter sidebarFilterState
+			layout sidebarLayoutState
+		} {
+			return struct {
+				filter sidebarFilterState
+				layout sidebarLayoutState
+			}{b.sidebarFilter.Get(), b.sidebarLayout.Get()}
+		}, func(state struct {
+			filter sidebarFilterState
+			layout sidebarLayoutState
+		}) {
+			kind := state.filter.kind
+			if kind == "" {
+				kind = "すべての種類"
+			}
+			b.drawLibraryList(kind)
+		})
 	})
 }
 

@@ -16,8 +16,11 @@ func TestCommentFollowOffKeepsViewportDuringClockAndRedraw(t *testing.T) {
 	}
 	n.applyCommentNG(nil)
 	b := &browser{playbackPath: filepath.Join(t.TempDir(), "playback.json")}
-	at := 30 * time.Second
-	view := ui.NewTester(func() { b.drawNativeComments(n, at) }, 400, 320)
+	at := ui.NewSignal(30 * time.Second)
+	current := ui.NewSignal(n)
+	view := ui.NewTester(func() {
+		ui.DynamicOn(current.Get, func(player *nativePlayer) { b.drawNativeCommentsAt(player, at.Get) })
+	}, 400, 320)
 	first, last := n.commentList.Visible()
 	if first != 30 {
 		t.Fatalf("follow did not start: %d", first)
@@ -28,12 +31,12 @@ func TestCommentFollowOffKeepsViewportDuringClockAndRedraw(t *testing.T) {
 	if _, ok := view.AccessNamed("現在のコメント"); ok {
 		t.Fatal("follow off kept the playback-linked highlight")
 	}
-	for _, next := range []time.Duration{at, 31 * time.Second, 90 * time.Second, 5 * time.Second} {
-		at = next
+	for _, next := range []time.Duration{at.Peek(), 31 * time.Second, 90 * time.Second, 5 * time.Second} {
+		at.Set(next)
 		view.Frame()
 		got, end := n.commentList.Visible()
 		if got != first || end != last {
-			t.Fatalf("off moved viewport at %s: %d..%d -> %d..%d", at, first, last, got, end)
+			t.Fatalf("off moved viewport at %s: %d..%d -> %d..%d", at.Peek(), first, last, got, end)
 		}
 		if _, ok := view.AccessNamed("現在のコメント"); ok {
 			t.Fatal("clock restored the playback-linked highlight while off")
@@ -44,7 +47,7 @@ func TestCommentFollowOffKeepsViewportDuringClockAndRedraw(t *testing.T) {
 	}
 	view.Scroll(ui.Point{X: 250, Y: 180}, 0, 120)
 	first, last = n.commentList.Visible()
-	at = 120 * time.Second
+	at.Set(120 * time.Second)
 	view.Frame()
 	if got, end := n.commentList.Visible(); got != first || end != last {
 		t.Fatalf("clock interrupted manual scroll: %d..%d -> %d..%d", first, last, got, end)
@@ -75,13 +78,16 @@ func TestCommentFollowOffSurvivesQualitySourceReplacement(t *testing.T) {
 		n.allComments = append(n.allComments, timedComment{Body: fmt.Sprintf("row %d", i), VposMs: int64(i) * 1000})
 	}
 	n.applyCommentNG(nil)
-	at := 30 * time.Second
-	view := ui.NewTester(func() { b.drawNativeComments(n, at) }, 400, 320)
+	at := ui.NewSignal(30 * time.Second)
+	current := ui.NewSignal(n)
+	view := ui.NewTester(func() {
+		ui.DynamicOn(current.Get, func(player *nativePlayer) { b.drawNativeCommentsAt(player, at.Get) })
+	}, 400, 320)
 	if err := view.Click("追従を停止"); err != nil {
 		t.Fatal(err)
 	}
 	state := b.captureNativeQuality(n, routeFor(home+"watch/sm9"))
-	next := newNativeAttempt(routeFor(home+"watch/sm9"), at, false, func() {})
+	next := newNativeAttempt(routeFor(home+"watch/sm9"), at.Peek(), false, func() {})
 	state.apply(next)
 	next.allComments = n.allComments
 	next.applyCommentNG(nil)
@@ -89,9 +95,10 @@ func TestCommentFollowOffSurvivesQualitySourceReplacement(t *testing.T) {
 		t.Fatal("quality replacement reenabled disabled follow")
 	}
 	n = next
+	current.Set(next)
 	view.Frame()
 	first, _ := n.commentList.Visible()
-	at = 80 * time.Second
+	at.Set(80 * time.Second)
 	view.Frame()
 	if got, _ := n.commentList.Visible(); got != first {
 		t.Fatalf("replacement followed clock with follow off: %d -> %d", first, got)
