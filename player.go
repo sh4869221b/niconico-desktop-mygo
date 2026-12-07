@@ -459,7 +459,7 @@ func (b *browser) attachPlayerUsing(p *playerWindow, create func(mygo.WebViewOpt
 			return nil
 		}
 		dest := routeFor(u.String())
-		if b.handoffWatch(p, dest) || req.UserInitiated && b.browseFromPlayer(p, dest, false) {
+		if b.routeOfficialSignIn(u.String()) || b.handoffWatch(p, dest) || req.UserInitiated && b.browseFromPlayer(p, dest, false) {
 			return nil
 		}
 		go mygo.RunOnMain(func() {
@@ -533,7 +533,7 @@ func (b *browser) attachPlayerUsing(p *playerWindow, create func(mygo.WebViewOpt
 
 func (b *browser) handlePlayerWebNavigation(p *playerWindow, event *mygo.NavigateEvent) {
 	dest := routeFor(event.URL)
-	if nicourl.ParseNavigation(event.URL) == nil || b.handoffWatch(p, dest) ||
+	if nicourl.ParseNavigation(event.URL) == nil || b.routeOfficialSignIn(event.URL) || b.handoffWatch(p, dest) ||
 		(event.UserInitiated || dest.isSearchPage()) && b.browseFromPlayer(p, dest, false) {
 		event.PreventDefault()
 		return

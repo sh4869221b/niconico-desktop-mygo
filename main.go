@@ -285,7 +285,7 @@ func (b *browser) attachOfficial() {
 				b.loginHelp = true
 			}
 			b.reportStatus(message)
-		} else if b.playOfficialLink(view, e.URL, false) {
+		} else if b.routeOfficialSignIn(e.URL) || b.playOfficialLink(view, e.URL, false) {
 			e.PreventDefault()
 		} else {
 			b.trackOfficialLogin(&b.officialLogin, e.URL)
@@ -300,7 +300,7 @@ func (b *browser) attachOfficial() {
 		u := nicourl.ParseNavigation(req.URL)
 		if u != nil && (req.UserInitiated || strings.EqualFold(u.Hostname(), "account.nicovideo.jp")) {
 			target := u.String()
-			if b.playOfficialLink(view, target, false) {
+			if b.routeOfficialSignIn(target) || b.playOfficialLink(view, target, false) {
 				return nil
 			}
 			// Do not re-enter the WebView2 callback to navigate.

@@ -43,10 +43,7 @@ func (b *browser) navigate(link string) {
 	if nicourl.ParseNavigation(link) == nil {
 		return
 	}
-	if link == login {
-		if b.win != nil {
-			go mygo.RunOnMain(b.requestLoginWindow)
-		}
+	if b.routeOfficialSignIn(link) {
 		return
 	}
 	b.libraryExpanded = false
@@ -291,6 +288,9 @@ func (b *browser) playOfficialLink(view *mygo.WebView, raw string, alreadyNaviga
 }
 
 func (b *browser) openOfficial(target string) {
+	if b.routeOfficialSignIn(target) {
+		return
+	}
 	b.libraryExpanded = false
 	b.loginHelp = false
 	if nicourl.ParseNavigation(target) == nil || b.closed {

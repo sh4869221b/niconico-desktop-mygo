@@ -34,6 +34,19 @@ func loginWindowPageStatus(raw string) string {
 	return "ニコニコ公式ページから戻りました。"
 }
 
+// Route first-party sign-in links from either embedded view to the
+// same login window without navigating the current document.
+func (b *browser) routeOfficialSignIn(raw string) bool {
+	_, action, _ := officialLoginPage(raw)
+	if action != officialSignIn {
+		return false
+	}
+	if b.win != nil {
+		go mygo.RunOnMain(b.requestLoginWindow)
+	}
+	return true
+}
+
 func (b *browser) requestLoginWindow() {
 	if b.closed || b.win == nil || b.session == nil {
 		return

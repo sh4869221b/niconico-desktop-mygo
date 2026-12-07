@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"github.com/egoist/mygo"
+	"testing"
+)
 
 func TestOfficialLoginWindowAllowsOnlyFirstPartyHTTPS(t *testing.T) {
 	for _, raw := range []string{login, accountSettings, home, "https://account.nicovideo.jp:443/login"} {
@@ -33,5 +36,15 @@ func TestOfficialLoginWindowDoesNotTreatAccountChallengesAsSuccess(t *testing.T)
 	}
 	if !visit.finish(home) || visit.finish(home) {
 		t.Fatal("official return was not processed exactly once")
+	}
+}
+
+func TestPlayerSignInDoesNotNavigateOrReplaceThePlayer(t *testing.T) {
+	p := &playerWindow{mode: webPlayback, target: home + "watch/sm9"}
+	b := &browser{player: p}
+	event := &mygo.NavigateEvent{URL: login, UserInitiated: true}
+	b.handlePlayerWebNavigation(p, event)
+	if !event.DefaultPrevented() || b.player != p || p.target != home+"watch/sm9" || p.officialLogin.pending {
+		t.Fatal("player sign-in did not preserve the current player")
 	}
 }
