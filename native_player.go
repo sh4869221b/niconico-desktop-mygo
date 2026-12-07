@@ -329,6 +329,7 @@ func (b *browser) drawNativePlayer(p *playerWindow, n *nativePlayer, c *ui.Conte
 	if s := n.stream; n.restorePlaybackRate != 0 && s != nil && s.Ready() && !s.Preparing() && s.Err() == nil {
 		n.applyRestoredPlaybackRate()
 	}
+	showKeys := ui.NewSignal(n.showKeys)
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.Surface)).Children(func() {
 		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if p.progressSaveNotice != "" {
@@ -351,8 +352,9 @@ func (b *browser) drawNativePlayer(p *playerWindow, n *nativePlayer, c *ui.Conte
 					}
 				})
 				// TODO(mygo 1.0): this handler changes n.showKeys, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
-				ui.Button("操作キー").Checked(n.showKeys).OnClick(func() {
-					n.showKeys = !n.showKeys
+				ui.Button("操作キー").Checked(showKeys).OnClick(func() {
+					n.showKeys = !showKeys.Peek()
+					showKeys.Set(n.showKeys)
 				})
 				ui.Button("公式 WebView で開く").OnClick(func() {
 					b.openPlayerMode(p.target, webPlayback)
@@ -397,9 +399,9 @@ func (b *browser) drawNativePlayer(p *playerWindow, n *nativePlayer, c *ui.Conte
 				}
 			})
 			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if n.showKeys {
+			ui.Show(showKeys, func() {
 				ui.Text("Space: 再生・一時停止 / M: ミュート / F11: 全画面切替 / Esc: 全画面解除。フォーカス中のボタン・コメント一覧・メニュー・スライダーの操作を優先します。")
-			}
+			})
 			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if b.nativeDisplayNotice != "" {
 				ui.Text(b.nativeDisplayNotice).Role(ui.RoleStatus)

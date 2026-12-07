@@ -53,12 +53,12 @@ func TestCommentListKeysKeepPriority(t *testing.T) {
 	n.applyCommentNG(nil)
 	p := &playerWindow{native: n}
 	b := &browser{}
-	focused := false
-	v := ui.NewTester(func() { b.drawPlayer(p); focused = n.commentList.Focused() }, 960, 560)
-	for i := 0; i < 40 && !focused; i++ {
+	v := ui.NewTester(func() { b.drawPlayer(p) }, 960, 560)
+	focused := func() bool { return n.commentList != nil && n.commentList.Focused() }
+	for i := 0; i < 40 && !focused(); i++ {
 		v.Key(0, ui.KeyTab)
 	}
-	if !focused {
+	if !focused() {
 		t.Fatal("list not reachable")
 	}
 	v.Key(0, ui.KeySpace)
