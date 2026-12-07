@@ -192,17 +192,19 @@ func (b *browser) checkLoginAfter(complete func(loginState, bool)) {
 			b.loginCancel = nil
 			b.loginBusy = false
 			applied := b.setLoginFromEvidence(ticket, state)
-			if applied && state == loginAuthenticated && b.epoch == epoch && b.ownListOpen() && b.resultErr != nil {
-				b.refreshNative()
-			}
-			if b.win != nil {
-				b.win.Invalidate()
-			}
+			// A completed account switch must discard the prior profile's
+			// cached rows before deciding whether to reload the current list.
 			if complete != nil {
 				if !applied {
 					state = loginUnknown
 				}
 				complete(state, true)
+			}
+			if applied && state == loginAuthenticated && b.epoch == epoch && b.ownListOpen() && b.resultErr != nil {
+				b.refreshNative()
+			}
+			if b.win != nil {
+				b.win.Invalidate()
 			}
 		})
 	}()
