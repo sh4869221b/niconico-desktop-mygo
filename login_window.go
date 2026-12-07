@@ -197,9 +197,9 @@ func (b *browser) checkLoginWindowSession(w *loginWindow, complete func(loginSta
 		}
 		if state == loginAuthenticated {
 			b.returnFromOfficialLogin(true)
-			if b.ownListOpen() && b.busy {
-				// The account boundary retired the outstanding request.
-				// Start its replacement with the newly confirmed session.
+			if b.ownListOpen() {
+				// Refresh the visible route even if the user returned to it
+				// from cached history while the session check was running.
 				b.refreshNative()
 			}
 			w.confirmed = true

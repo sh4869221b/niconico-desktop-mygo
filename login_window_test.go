@@ -174,3 +174,37 @@ func TestLoginWindowRestartsInFlightPrivateListAfterSwitch(t *testing.T) {
 		t.Fatalf("the new session's list was not displayed: %v, %+v", b.resultErr, b.result.items)
 	}
 }
+
+func TestLoginWindowReloadsPrivateListRestoredDuringSessionCheck(t *testing.T) {
+	b, callbacks := loginTestBrowser(t, func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == accountStatusPath {
+			return collectionResponse(map[string]any{"id": 2}), nil
+		}
+		return collectionResponse(map[string]any{"mylists": []map[string]any{{"id": 2, "name": "new account fixture"}}}), nil
+	})
+	b.navigation = []screenRoute{routeFor(home + "search/fixture"), routeFor(mylists)}
+	b.presentNativeResult(catalogPage{items: []card{{title: "public fixture"}}}, nil)
+	b.index = 1
+	b.presentNativeResult(catalogPage{items: []card{{title: "cached private fixture"}}}, nil)
+	b.moveNative(-1)
+	w := &loginWindow{}
+	b.loginWindow = w
+	b.checkLoginWindowSession(w, func(state loginState) {
+		if state != loginAuthenticated {
+			t.Fatal("new session was not confirmed")
+		}
+		b.closeLoginWindow(w)
+	})
+	b.moveNative(1)
+	if b.busy || len(b.result.items) != 1 || b.result.items[0].title != "cached private fixture" {
+		t.Fatal("private fixture was not restored from history")
+	}
+	waitLoginCallback(t, callbacks)
+	if !b.busy {
+		t.Fatal("verification did not reload the visible private list")
+	}
+	waitLoginCallback(t, callbacks)
+	if b.resultErr != nil || len(b.result.items) != 1 || b.result.items[0].title != "new account fixture" {
+		t.Fatalf("the new session's list was not displayed: %v, %+v", b.resultErr, b.result.items)
+	}
+}
