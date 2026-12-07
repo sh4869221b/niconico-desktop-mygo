@@ -80,7 +80,7 @@ try {
     try {
         Wait-ForElement { Find-ByName $login 'ニコニコ公式ページ（account.nicovideo.jp）' } 'the loaded official account page' | Out-Null
         Write-Output 'OFFICIAL_ACCOUNT_PAGE_LOADED'
-        $controls = [Windows.Automation.AutomationElement]::TrueCondition
+        $controls = [Windows.Automation.Condition]::TrueCondition
         Wait-ForElement {
             $login.FindAll([Windows.Automation.TreeScope]::Descendants, $controls) | Where-Object {
                 $_.Current.IsPassword -or $_.Current.Name -match 'メールアドレス|ログインID'
@@ -88,6 +88,7 @@ try {
         } 'a public sign-in field' | Out-Null
         Write-Output 'OFFICIAL_SIGN_IN_CONTROL_VISIBLE'
     } catch {
+        if ($_.Exception.Message -ne "Could not find a public sign-in field.") { throw }
         Write-Warning 'Official sign-in control was not observable on the hosted runner. Personal sign-in was not attempted.'
     }
     Invoke-Button $login '閉じる'
