@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -26,7 +27,7 @@ func TestLongVideoSeekKeys(t *testing.T) {
 	n := &nativePlayer{stream: s, recorded: true}
 	p := &playerWindow{native: n}
 	b := &browser{}
-	v := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560)
+	v := ui.NewTester(func() { b.drawPlayer(p) }, 960, 560)
 	if err := v.Click("再生位置"); err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +52,11 @@ func TestLongVideoSeekKeys(t *testing.T) {
 
 func TestSeekKeysKeepFractionalPointerOffset(t *testing.T) {
 	seconds := 123.45
-	v := ui.NewTester(func(c *ui.Context) { ui.Slider(c, &seconds, 0, 7200).KeyboardStep(5, 30).Label("seek") }, 500, 80)
+	v := ui.NewTester(func() {
+		// TODO(mygo 1.0): ui.Slider takes a signal in 1.0, not a pointer: keep seconds in a *ui.Signal and pass it
+		// TODO(mygo 1.0): .KeyboardStep is not in 1.0: see docs/ui/migration.md
+		ui.Slider(&seconds, 0, 7200).KeyboardStep(5, 30).Label("seek")
+	}, 500, 80)
 	v.Key(0, ui.KeyTab)
 	v.Key(0, ui.KeyRight)
 	if math.Abs(seconds-128.45) > 1e-9 {
@@ -65,8 +70,10 @@ func TestSeekKeysKeepFractionalPointerOffset(t *testing.T) {
 
 func TestSeekPointerRemainsContinuous(t *testing.T) {
 	seconds := 0.0
-	v := ui.NewTester(func(c *ui.Context) {
-		ui.Slider(c, &seconds, 0, 7200).KeyboardStep(5, 30).Label("seek").Width(500)
+	v := ui.NewTester(func() {
+		// TODO(mygo 1.0): ui.Slider takes a signal in 1.0, not a pointer: keep seconds in a *ui.Signal and pass it
+		// TODO(mygo 1.0): .KeyboardStep is not in 1.0: see docs/ui/migration.md
+		ui.Slider(&seconds, 0, 7200).KeyboardStep(5, 30).Label("seek").Style(style.Width(500))
 	}, 500, 80)
 	r, ok := v.Find("seek")
 	if !ok {

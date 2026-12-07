@@ -2,43 +2,45 @@ package main
 
 import "github.com/egoist/mygo/ui"
 
-func (b *browser) focusRegionShortcut(c *ui.Context) {
+func (b *browser) focusRegionShortcut() {
+	c := ui.Current()
+	// TODO(mygo 1.0): c.Shortcut is gone: use ui.Shortcut(mods, key, func() { … })
 	back := c.Shortcut(ui.Shift, ui.KeyF6)
 	if !back && !c.Shortcut(0, ui.KeyF6) {
 		return
 	}
 	if b.official && !b.loginHelp {
-		b.searchFocus.Focus(c)
+		b.searchFocus.Focus()
 		return
 	}
-	if b.libraryExpanded && (b.libraryRegion.FocusWithin(c) && !back || !b.libraryRegion.FocusWithin(c) && back) {
-		b.focusResults(c)
+	if b.libraryExpanded && (b.libraryRegion.FocusWithin() && !back || !b.libraryRegion.FocusWithin() && back) {
+		b.focusResults()
 		return
 	}
-	if b.contentRegion.FocusWithin(c) {
+	if b.contentRegion.FocusWithin() {
 		if back && b.showLibrary {
-			b.libraryFocus.Focus(c)
+			b.libraryFocus.Focus()
 		} else {
-			b.searchFocus.Focus(c)
+			b.searchFocus.Focus()
 		}
-	} else if b.showLibrary && b.libraryRegion.FocusWithin(c) {
+	} else if b.showLibrary && b.libraryRegion.FocusWithin() {
 		if back {
-			b.searchFocus.Focus(c)
+			b.searchFocus.Focus()
 		} else {
-			b.contentFocus.Focus(c)
+			b.contentFocus.Focus()
 		}
 	} else if back || !b.showLibrary {
-		b.contentFocus.Focus(c)
+		b.contentFocus.Focus()
 	} else {
-		b.libraryFocus.Focus(c)
+		b.libraryFocus.Focus()
 	}
 }
 
-func (b *browser) focusResults(c *ui.Context) {
+func (b *browser) focusResults() {
 	if b.libraryExpanded {
 		b.libraryExpanded = false
 		b.focusContent = true
 		return
 	}
-	b.contentFocus.Focus(c)
+	b.contentFocus.Focus()
 }

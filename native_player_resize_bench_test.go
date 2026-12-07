@@ -34,7 +34,7 @@ func BenchmarkNativePlayerHorizontalResize(b *testing.B) {
 			n.applyCommentNG(nil)
 			p := &playerWindow{native: n}
 			app := &browser{}
-			v := ui.NewTester(func(c *ui.Context) { app.drawPlayer(p, c) }, 930, 640)
+			v := ui.NewTester(func() { app.drawPlayer(p) }, 930, 640)
 			if err := v.Click("一時停止"); err != nil {
 				b.Fatal(err)
 			}

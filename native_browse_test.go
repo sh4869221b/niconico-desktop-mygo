@@ -17,13 +17,13 @@ func TestBrowseLongListNavigation(t *testing.T) {
 	}
 	app := browser{navigation: []screenRoute{r}, closed: true}
 	app.presentNativeResult(p, nil)
-	view := ui.NewTester(func(c *ui.Context) {
+	view := ui.NewTester(func() {
 		if app.navigation[app.index] != r && app.result.title == p.title {
 			// Stand in for the asynchronous fetch of the detail page. The
 			// list cannot be displayed again unless Back restores its cache.
 			app.result = catalogPage{}
 		}
-		app.draw(c)
+		app.draw()
 	}, 1260, 850)
 	click := func(label string) {
 		t.Helper()
@@ -129,6 +129,7 @@ func TestCatalogThumbnailOpensCorrectVirtualRow(t *testing.T) {
 
 func TestThumbnailGestureIgnoresDragAndDoubleClick(t *testing.T) {
 	var press thumbnailPress
+	// TODO(mygo 1.0): this ui.InputKind is gone: use OnPointer (ui.PointerEvent), OnPointerMove, OnKey (ui.KeyEvent), OnScroll, OnPinch and OnTouch
 	for _, tc := range []struct {
 		clicks int
 		events []ui.InputEvent

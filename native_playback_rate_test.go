@@ -19,7 +19,7 @@ func TestNativePlayerPlaybackRateControl(t *testing.T) {
 	n := &nativePlayer{stream: stream, recorded: true}
 	p := &playerWindow{native: n}
 	b := &browser{player: p}
-	view := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 760, 480)
+	view := ui.NewTester(func() { b.drawPlayer(p) }, 760, 480)
 	view.SetScale(1.5)
 	for i := 0; i < 20 && !view.Focused("再生速度"); i++ {
 		view.Key(0, ui.KeyTab)

@@ -16,7 +16,7 @@ func TestPlayerKeysAndDiscoverableControls(t *testing.T) {
 	n := &nativePlayer{stream: s, recorded: true}
 	p := &playerWindow{native: n}
 	b := &browser{}
-	v := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560)
+	v := ui.NewTester(func() { b.drawPlayer(p) }, 960, 560)
 	v.Key(0, ui.KeySpace)
 	if s.Playing() {
 		t.Fatal("Space did not pause")
@@ -54,7 +54,7 @@ func TestCommentListKeysKeepPriority(t *testing.T) {
 	p := &playerWindow{native: n}
 	b := &browser{}
 	focused := false
-	v := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c); focused = n.commentList.Focused(c) }, 960, 560)
+	v := ui.NewTester(func() { b.drawPlayer(p); focused = n.commentList.Focused() }, 960, 560)
 	for i := 0; i < 40 && !focused; i++ {
 		v.Key(0, ui.KeyTab)
 	}
@@ -75,7 +75,7 @@ func TestPlayerToggleShortcutsIgnoreRepeat(t *testing.T) {
 	defer s.Close()
 	p := &playerWindow{native: &nativePlayer{stream: s, recorded: true}}
 	b := &browser{nativeVolume: 80, playbackPath: filepath.Join(t.TempDir(), "playback.json")}
-	v := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560)
+	v := ui.NewTester(func() { b.drawPlayer(p) }, 960, 560)
 	for _, control := range []struct {
 		key    ui.Key
 		active func() bool

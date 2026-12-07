@@ -26,7 +26,7 @@ func TestNativeAudioPersistsIndependentVolumeAndMute(t *testing.T) {
 		t.Fatal("next stream lost persisted audio state")
 	}
 	n := &nativePlayer{stream: s, recorded: true}
-	v := ui.NewTester(func(c *ui.Context) { b.drawPlayer(&playerWindow{native: n}, c) }, 960, 560)
+	v := ui.NewTester(func() { b.drawPlayer(&playerWindow{native: n}) }, 960, 560)
 	if err := v.Click("ミュート解除"); err != nil {
 		t.Fatal(err)
 	}

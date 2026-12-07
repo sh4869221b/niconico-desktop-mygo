@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/commenttext"
 )
@@ -223,10 +224,12 @@ func danmakuBounds(view, picture ui.Rect) ui.Rect {
 	picture.W = w
 	return picture
 }
-func (d *danmakuOverlay) draw(ctx *ui.Context, r ui.Rect, comments []danmakuCue, ms int64) {
+func (d *danmakuOverlay) draw(r ui.Rect, comments []danmakuCue, ms int64) {
+	ctx := ui.Current()
 	if r.W < 10 || r.H < 30 {
 		return
 	}
+	// TODO(mygo 1.0): c.RenderScale is not in 1.0's *ui.Context
 	if d.prewarm.setScale(ctx.RenderScale()) {
 		d.metricsScaleChanged = true
 	}
@@ -277,7 +280,10 @@ func (d *danmakuOverlay) draw(ctx *ui.Context, r ui.Rect, comments []danmakuCue,
 	// The toolkit draws a single cached stroke glyph and a fill. Its width
 	// includes both sides of the outline, so double the old outward offset.
 	stroke := 2 * max(1, r.H/280)
-	ui.Box(ctx).Absolute().Left(r.X).Top(r.Y).Size(r.W, r.H).Clip().IgnoreInput(true).AccessHidden(true).Children(func() {
+	// TODO(mygo 1.0): .Left(r.X) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	// TODO(mygo 1.0): .Top(r.Y) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(r.X), mygostyle.Top(r.Y), mygostyle.Overflow(mygostyle.Clip)).Size(r.W, r.H).IgnoreInput(true).AccessHidden(true).Children(func() {
+		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		for i := range d.active {
 			item := &d.active[i]
 			x := (r.W - item.width) / 2
@@ -288,18 +294,24 @@ func (d *danmakuOverlay) draw(ctx *ui.Context, r ui.Rect, comments []danmakuCue,
 				continue
 			}
 			rgb := item.style.rgb
-			color := ui.RGB(uint8(rgb>>16), uint8(rgb>>8), uint8(rgb))
-			border := ui.RGB(0, 0, 0)
+			color := mygostyle.RGB(uint8(rgb>>16), uint8(rgb>>8), uint8(rgb))
+			border := mygostyle.RGB(0, 0, 0)
 			if rgb == 0 {
-				border = ui.RGB(255, 255, 255)
+				border = mygostyle.RGB(255, 255, 255)
 			}
 			// Reuse the box measured for lane placement so moving the label
 			// does not ask layout for its natural height again.
-			label := ui.Text(ctx, item.body).Absolute().Left(x).Top(item.y).Size(item.width+0.5, item.height).
-				Font("Arial").FontSize(item.fontSize).FontWeight(700).Lang("ja").LineHeight(1.15).
-				NoWrap().TextColor(color).TextStroke(stroke, border).IgnoreInput(true)
+			// TODO(mygo 1.0): .Left(x) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Left(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .Top(item.y) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Top(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .FontSize(item.fontSize) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.FontSize(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .TextColor(color) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			// TODO(mygo 1.0): .TextStroke(stroke) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextStroke(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			label := ui.Text(item.body).Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(x), mygostyle.Top(item.y), mygostyle.Font("Arial"), mygostyle.FontSize(item.fontSize), mygostyle.FontWeight(700), mygostyle.LineHeight(1.15), mygostyle.NoWrap(true), mygostyle.TextColor(color), ui.TextStroke(stroke, border)).Size(item.width+0.5, item.height).
+				Lang("ja").
+				IgnoreInput(true)
 			if item.style.position != scrollComment {
-				label.TextAlign(ui.Center)
+				// TODO(mygo 1.0): .TextAlign is an attribute now: put s.TextAlign(…) in the element's Style, given a signal or a function of the state
+				label.TextAlign(mygostyle.Center)
 			}
 		}
 	})
@@ -340,6 +352,7 @@ func (d *danmakuOverlay) measure(c danmakuCue) commentMeasure {
 func (d *danmakuOverlay) measureUncached(key commentMeasureKey) commentMeasure {
 	size := max(6, key.size*d.height/360)
 	font := ui.Font{Family: "Arial", Size: size, Weight: 700, Lang: "ja", LineHeight: 1.15}
+	// TODO(mygo 1.0): ui.ShapeText takes style attributes in place of a ui.Font in 1.0: s.Of(s.Font(family), s.FontSize(size), s.FontWeight(weight), s.Italic(…), s.FontFeatures(…), s.LineHeight(…))
 	width, height := ui.ShapeText(key.body, font, 0).Size()
 	if key.fixed {
 		// Fixed comments should remain readable even when a line is wider than the picture.
@@ -348,7 +361,8 @@ func (d *danmakuOverlay) measureUncached(key commentMeasureKey) commentMeasure {
 			width, height = ui.ShapeText(key.body, font, 0).Size()
 		}
 		if strings.Contains(key.body, "\n") {
-			layout := ui.ShapeRichTextWith([]ui.Span{{Text: key.body}}, font, ui.TextShape{Width: width + 0.5, Align: ui.Center})
+			// TODO(mygo 1.0): ui.ShapeRichTextWith takes style attributes in place of a ui.Font in 1.0: s.Of(s.Font(family), s.FontSize(size), s.FontWeight(weight), s.Italic(…), s.FontFeatures(…), s.LineHeight(…))
+			layout := ui.ShapeRichTextWith([]ui.Span{{Text: key.body}}, font, ui.TextShape{Width: width + 0.5, Align: mygostyle.Center})
 			width, height = commentExtent(layout)
 		}
 	}
@@ -356,6 +370,7 @@ func (d *danmakuOverlay) measureUncached(key commentMeasureKey) commentMeasure {
 	return commentMeasure{width, height, font.Size, d.width}
 }
 
+// TODO(mygo 1.0): ui.TextLayout is gone: lay text out with ui.ShapeText(s, style, width) (p.ShapeText in a Draw) and paint it with p.Text(l, x, y, color)
 func commentExtent(layout *ui.TextLayout) (w, h float32) {
 	for _, line := range layout.Lines() {
 		w = max(w, line.Rect.X+line.Rect.W)

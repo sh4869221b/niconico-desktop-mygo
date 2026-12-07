@@ -29,7 +29,8 @@ type seekTrack58 struct {
 
 var measure58Track seekTrack58
 
-func traceSeekSlider58(c *ui.Context, slider ui.Element) {
+func traceSeekSlider58(slider ui.Element) {
+	c := ui.Current()
 	if seek58Log != nil {
 		// Slider's content begins half a knob width inside its outer box.
 		measure58Track = seekTrack58{slider.Bounds(), c.Theme().Space(5) / 2, c.Direction() == ui.RightToLeft}

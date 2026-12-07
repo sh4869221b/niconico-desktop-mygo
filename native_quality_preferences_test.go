@@ -23,8 +23,8 @@ func TestNativeQualityMenuSavesExplicitChoiceEvenIfSwitchFails(t *testing.T) {
 	p := &playerWindow{target: home + "watch/sm9", mode: nativePlayback, native: &nativePlayer{}}
 	b.player = p
 	var switches []streamQuality
-	view := ui.NewTester(func(c *ui.Context) {
-		b.drawNativeQuality(c, p, p.native, func(open *playerWindow, previous *nativePlayer, quality streamQuality) {
+	view := ui.NewTester(func() {
+		b.drawNativeQuality(p, p.native, func(open *playerWindow, previous *nativePlayer, quality streamQuality) {
 			if open != p || previous != open.native {
 				t.Fatal("switch was dispatched for a different player")
 			}

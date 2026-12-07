@@ -136,11 +136,11 @@ func TestVideoTagsOpenExactTagSearchWithoutStoppingPlayer(t *testing.T) {
 		defer stream.Close()
 		p := &playerWindow{native: &nativePlayer{stream: stream, recorded: true, tags: []string{tag}, tagNotice: "タグはありません。"}}
 		app.player = p
-		view := ui.NewTester(func(c *ui.Context) {
+		view := ui.NewTester(func() {
 			if playerView {
-				app.drawPlayer(p, c)
+				app.drawPlayer(p)
 			} else {
-				app.draw(c)
+				app.draw()
 			}
 		}, 760, 520)
 		if err := view.Click("タグ検索 " + tag); err != nil {

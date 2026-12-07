@@ -34,7 +34,7 @@ func TestNativeAudioControlsCoalesceAndKeepLatestDuringClose(t *testing.T) {
 			}
 			return write(prefs)
 		}
-		view := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560)
+		view := ui.NewTester(func() { b.drawPlayer(p) }, 960, 560)
 		focusNativeAudioSlider(t, view)
 		for range 10 {
 			view.Key(0, ui.KeyLeft)

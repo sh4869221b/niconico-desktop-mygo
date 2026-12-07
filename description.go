@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 	"golang.org/x/net/html"
@@ -190,41 +191,47 @@ func (b *browser) browseInMain(target string) {
 	}
 }
 
-func (b *browser) drawDescription(c *ui.Context, parts []descriptionPart, sources ...string) {
-	ui.RichText(c).Wrap().Children(func() {
+func (b *browser) drawDescription(parts []descriptionPart, sources ...string) {
+	c := ui.Current()
+	ui.RichText(func() {
 		for i, part := range parts {
 			if part.text == "" {
 				continue
 			}
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if part.link.link == "" {
-				ui.Text(c, part.text)
+				ui.Text(part.text)
 			} else if part.link.external {
-				ui.Text(c, part.text+" （外部: "+part.link.link+"）")
-				if ui.Link(c.Key(i), " [外部URLをコピー]", "").Label("外部URLをコピー: " + part.link.link).Clicked() {
+				ui.Text(part.text + " （外部: " + part.link.link + "）")
+				ui.Link(" [外部URLをコピー]", "").Key(i).Label("外部URLをコピー: " + part.link.link).OnClick(func() {
 					c.WriteClipboardThen(part.link.link, func(err error) {
 						if err != nil {
 							b.reportStatus("クリップボードにコピーできませんでした。")
 						} else {
 							b.reportStatus("外部URLをコピーしました。")
 						}
+						// TODO(mygo 1.0): c.Invalidate is gone: change a signal, and what reads it updates (from a goroutine, in c.Post)
 						c.Invalidate()
 					})
-				}
-			} else if ui.Link(c.Key(i), part.text, "").Label(strings.TrimSpace(part.text)).Description(part.link.title + " · " + descriptionAction(part.link.link)).Clicked() {
+				})
+			} else if ui.Link(part.text, "").Key(i).Label(strings.TrimSpace(part.text)).Description(part.link.title + " · " + descriptionAction(part.link.link)).Clicked() {
 				b.followDescription(part.link.link)
 			}
 		}
-	})
+	}).Style(style.Wrap(true))
 	for _, part := range parts {
 		if !part.omitted {
 			continue
 		}
-		ui.Text(c, "一部のリンクを省略しています。公式プレーヤーの概要から残りを確認できます。").Wrap().Role(ui.RoleStatus)
+		ui.Text("一部のリンクを省略しています。公式プレーヤーの概要から残りを確認できます。").Role(ui.RoleStatus)
 		source := b.current()
 		if len(sources) > 0 {
 			source = sources[0]
 		}
-		if routeFor(source).kind == screenVideo && ui.Button(c, "公式プレーヤーで概要を確認").Clicked() {
+		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+		if routeFor(source).kind == screenVideo && ui.Button("公式プレーヤーで概要を確認").Clicked() {
 			b.openPlayerMode(source, webPlayback)
 		}
 		break

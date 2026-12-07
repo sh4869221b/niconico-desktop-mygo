@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -115,7 +116,7 @@ func TestCachedTagLookupRestartsAfterBack(t *testing.T) {
 				clickTagBackFixture(t, v, "検索", pump)
 				visit := b.nativeVisit()
 				ranking := slices.Clone(b.result.items)
-				visit.list.ScrollTo(19, ui.Start)
+				visit.list.ScrollTo(19, s.Start)
 				v.Frame()
 				clickTagBackFixture(t, v, "作品 20", pump)
 				history := slices.Clone(b.navigation)

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/settingsfile"
 )
@@ -143,7 +144,8 @@ func (b *browser) eraseSelectedHistory() {
 		}
 	}
 }
-func (b *browser) drawHistorySettings(c *ui.Context) {
+func (b *browser) drawHistorySettings() {
+	c := ui.Current()
 	if b.historySettingsPath != "" {
 		now := c.Now()
 		next := b.historySettingsChecked.Add(time.Second)
@@ -154,43 +156,54 @@ func (b *browser) drawHistorySettings(c *ui.Context) {
 			b.historySettingsChecked = now
 			next = now.Add(time.Second)
 		}
+		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
 		c.After(next.Sub(now))
 	}
-	ui.Text(c, "視聴履歴").Bold()
+	ui.Text("視聴履歴").Style(s.FontWeight(s.Bold))
 	record := !b.historyDisabled
-	if ui.Checkbox(c, &record, "今後の履歴を記録").Disabled(b.historySettingsErr != nil || b.historySettingPending).Changed() {
+	// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep record in a *ui.Signal and pass it
+	// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+	if ui.Checkbox(&record, "今後の履歴を記録").Disabled(b.historySettingsErr != nil || b.historySettingPending).Changed() {
 		b.setHistoryRecording(record)
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if b.historySettingsErr != nil {
-		ui.Text(c, "履歴設定を読み込めません。今後の記録を停止し、元ファイルを保護しています。").Wrap()
+		ui.Text("履歴設定を読み込めません。今後の記録を停止し、元ファイルを保護しています。")
 	}
 	period := b.historyPeriod
 	if period == "" {
 		period = "過去24時間"
 	}
-	if ui.Select(c, &period, []string{"過去24時間", "過去7日間", "過去30日間", "すべて"}).Label("履歴を消去する期間").Width(180).Changed() {
+	// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep period in a *ui.Signal and pass it
+	// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+	if ui.Select(&period, []string{"過去24時間", "過去7日間", "過去30日間", "すべて"}).Label("履歴を消去する期間").Style(s.Width(180)).Changed() {
 		b.historyPeriod = period
 		b.historyErasePending = nil
 	}
 	selected := historyInPeriod(b.data.History, period, time.Now())
-	ui.Row(c).Wrap().Gap(8).Children(func() {
-		ui.Text(c, fmt.Sprintf("消去対象: %d 件", len(selected)))
-		if ui.Button(c, "選んだ期間の履歴を消去").Disabled(len(selected) == 0 || b.storeWarning != "").Clicked() {
+	ui.Row().Style(s.Wrap(true), s.Gap(8)).Children(func() {
+		ui.Textf("消去対象: %d 件", len(selected))
+		// TODO(mygo 1.0): this handler changes b.historyErasePending, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		ui.Button("選んだ期間の履歴を消去").Disabled(len(selected) == 0 || b.storeWarning != "").OnClick(func() {
 			b.historyErasePending = slices.Clone(selected)
-		}
+		})
 	})
-	ui.Text(c, "記録の停止と保存済み履歴の消去は別操作です。日時不明の既存履歴は「すべて」でのみ消去します。").Wrap()
+	ui.Text("記録の停止と保存済み履歴の消去は別操作です。日時不明の既存履歴は「すべて」でのみ消去します。")
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(b.historyErasePending) > 0 {
-		ui.Row(c).Wrap().Gap(8).Children(func() {
-			if ui.Button(c, fmt.Sprintf("消去を確定（%d件）", len(b.historyErasePending))).Clicked() {
+		ui.Row().Style(s.Wrap(true), s.Gap(8)).Children(func() {
+			ui.Button(fmt.Sprintf("消去を確定（%d件）", len(b.historyErasePending))).OnClick(func() {
 				b.eraseSelectedHistory()
-			}
-			if ui.Button(c, "消去をキャンセル").Clicked() {
+			})
+			ui.Button("消去をキャンセル").OnClick(func() {
 				b.historyErasePending = nil
-			}
+			})
 		})
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if b.historyNotice != "" {
-		ui.Text(c, b.historyNotice).Wrap().Role(ui.RoleStatus)
+		ui.Text(b.historyNotice).Role(ui.RoleStatus)
 	}
 }

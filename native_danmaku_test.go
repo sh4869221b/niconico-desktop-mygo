@@ -1,6 +1,7 @@
 package main
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"strings"
 	"testing"
@@ -107,9 +108,9 @@ func TestDanmakuTextKeepsOutlineAndClip(t *testing.T) {
 	var overlay danmakuOverlay
 	r := ui.Rect{X: 20, Y: 10, W: 140, H: 105}
 	cues := makeDanmakuCues([]timedComment{{Body: "TEST", VposMs: 0, Commands: []string{"ue", "red", "big"}}})
-	img := ui.Render(func(ctx *ui.Context) {
-		ui.Box(ctx).Fill().Background(ui.RGB(255, 255, 255)).Children(func() {
-			overlay.draw(ctx, r, cues, 500)
+	img := ui.Render(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(255, 255, 255))).Children(func() {
+			overlay.draw(r, cues, 500)
 		})
 	}, 180, 125, 1)
 	red, dark := 0, 0

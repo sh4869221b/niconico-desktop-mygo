@@ -47,8 +47,8 @@ func TestSearchInputFollowsTagsAndHistory(t *testing.T) {
 		}
 	}
 	check(tag, true)
-	player := ui.NewTester(func(c *ui.Context) {
-		b.drawVideoTags(c, []string{"プレーヤーのタグ"}, "")
+	player := ui.NewTester(func() {
+		b.drawVideoTags([]string{"プレーヤーのタグ"}, "")
 	}, 640, 120)
 	if err := player.Click("タグ検索 プレーヤーのタグ"); err != nil {
 		t.Fatal(err)

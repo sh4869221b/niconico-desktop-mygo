@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
@@ -22,7 +23,11 @@ const appName = "Niconico Desktop MyGo"
 // Set by the release workflow. It does not change the WebView2 profile name.
 var version = "dev"
 
+// TODO(mygo 1.0): ui.Handle is gone: an ui.Element lasts as long as the element; keep it with .Ref(&el)
 type browser struct {
+	surface      *ui.Signal[browseSurface]
+	settingsOpen *ui.Signal[bool]
+
 	themeCache                    appThemeCache
 	win                           *mygo.Window
 	web                           *mygo.WebView
@@ -212,6 +217,7 @@ func (b *browser) start(initial string) {
 	})
 	b.thumbnails = newThumbnails(func() {
 		if !b.closed {
+			// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 			b.win.Invalidate()
 		}
 	})
@@ -257,6 +263,7 @@ func (b *browser) attachOfficial() {
 	if err != nil {
 		b.officialLoading = false
 		b.reportStatus("WebView2を起動できません。Microsoft Edge WebView2 Runtimeを確認してください。")
+		// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 		b.win.Invalidate()
 		return
 	}
@@ -265,6 +272,7 @@ func (b *browser) attachOfficial() {
 		return
 	}
 	b.web = view
+	b.updateBrowseSurface()
 	p := view.Page()
 	active := func() bool { return !b.closed && b.official && b.web == view }
 	p.OnWillNavigate(func(e *mygo.NavigateEvent) {
@@ -278,6 +286,7 @@ func (b *browser) attachOfficial() {
 			if b.officialTarget == login {
 				message += "外部事業者のログインは利用できません。"
 				b.loginHelp = true
+				b.updateBrowseSurface()
 			}
 			b.reportStatus(message)
 		} else if b.playOfficialLink(view, e.URL, false) {
@@ -310,6 +319,7 @@ func (b *browser) attachOfficial() {
 			if b.officialTarget == login {
 				message += "ニコニコのログイン方法を選んでください。"
 				b.loginHelp = true
+				b.updateBrowseSurface()
 			}
 			b.reportStatus(message)
 		}
@@ -407,6 +417,7 @@ func (b *browser) loadOfficial(target string) {
 		b.officialLoading = false
 		b.reportStatus("ページを開けませんでした。")
 	}
+	// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 	b.win.Invalidate()
 }
 
@@ -587,6 +598,7 @@ func (b *browser) recordVideo(p *playerWindow, raw, title string) bool {
 		p.historyVisitURL = e.URL
 	}
 	if b.win != nil {
+		// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 		b.win.Invalidate()
 	}
 	return true
@@ -681,70 +693,97 @@ func (b *browser) copyCurrent() {
 	}
 }
 
-func (b *browser) draw(c *ui.Context) {
+type browseSurface struct {
+	loginHelp, official bool
+	target              string
+	web                 *mygo.WebView
+}
+
+func (b *browser) updateBrowseSurface() {
+	value := browseSurface{b.loginHelp, b.official, b.officialTarget, b.web}
+	if b.surface == nil {
+		b.surface = ui.NewSignal(value)
+	} else {
+		b.surface.Set(value)
+	}
+}
+
+func (b *browser) draw() {
+	c := ui.Current()
+	b.updateBrowseSurface()
+	if b.settingsOpen == nil {
+		b.settingsOpen = ui.NewSignal(b.showPlaybackSettings)
+	}
 	c.SetTheme(b.themeCache.theme(c.Theme()))
-	b.focusRegionShortcut(c)
-	t := c.Theme()
-	ui.Column(c).Fill().Background(t.Background).Children(func() {
-		b.toolbar(c)
+	b.focusRegionShortcut()
+
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
+		b.toolbar()
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if b.saveCloseNotice != "" {
-			ui.Row(c).FillWidth().Padding(8, 12).Children(func() {
-				ui.Text(c, b.saveCloseNotice).Wrap().Role(ui.RoleStatus)
+			ui.Row().Style(s.Width(s.Fill), s.Padding(8, 12)).Children(func() {
+				ui.Text(b.saveCloseNotice).Role(ui.RoleStatus)
 			})
 		}
 		if !b.closeHelpAcknowledged {
-			b.drawCloseHelp(c)
+			b.drawCloseHelp()
 		}
-		if b.showPlaybackSettings {
-			_, height := c.Size()
-			ui.Scroll(c.Key("settings-panel")).FillWidth().MaxHeight(height * 0.45).Children(func() { b.drawPlaybackSettings(c) })
-		} else {
-			b.historySettingsChecked = time.Time{}
-		}
-		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+		ui.Show(b.settingsOpen, func() {
+			// TODO(mygo 1.0): c.Size() returns a ui.Reader[ui.Size] (.Get().Width, .Get().Height) in 1.0: read it with Get in a binding to follow it
+			height := func() float32 { return c.Size().Get().Height * 0.45 }
+			// TODO(mygo 1.0): .MaxHeight(height * 0.45) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.MaxHeight(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+			ui.ScrollView().Key("settings-panel").Style(s.Width(s.Fill), s.MaxHeight(height)).Children(func() { b.drawPlaybackSettings() })
+		})
+		ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Align(s.Stretch)).Children(func() {
 			if b.showLibrary {
-				b.sidebar(c)
+				b.sidebar()
 				if b.libraryExpanded {
 					return
 				}
 			}
-			if b.loginHelp {
-				b.drawLoginHelp(c, b.official && b.officialTarget == login)
-			} else if !b.official {
-				b.drawNative(c)
-			} else if b.web != nil {
-				ui.WebView(c, b.web).Grow(1).MinWidth(0)
-			} else {
-				ui.Column(c).Grow(1).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-					ui.Text(c, b.status).Wrap()
-					if b.officialTarget == login {
-						b.drawLoginHelp(c, true)
-					}
-				})
-			}
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			ui.DynamicOn(b.surface.Get, func(view browseSurface) {
+				if view.loginHelp {
+					b.drawLoginHelp(view.official && view.target == login)
+				} else if !view.official {
+					b.drawNative()
+				} else if view.web != nil {
+					ui.WebView(view.web).Style(s.Grow(1), s.MinWidth(0))
+				} else {
+					ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+						ui.Text(b.status)
+						if view.target == login {
+							b.drawLoginHelp(true)
+						}
+					})
+				}
+			})
 			if b.focusContent && (b.loginHelp || !b.official) {
 				b.focusContent = false
-				b.contentFocus.Focus(c)
+				b.contentFocus.Focus()
 			}
 		})
 		savingLibrary := b.librarySaves != nil && b.librarySaves.pending != 0
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if savingLibrary || b.undoRemoval != nil || b.ngReadWarning != "" || b.status != "" || b.storeWarning != "" || b.official && b.commentLanguageWarning {
-			ui.Row(c).FillWidth().Wrap().Padding(5, 12).Gap(8).Background(t.Surface).Children(func() {
-				b.drawLibrarySaveStatus(c)
-				if b.undoRemoval != nil && ui.Button(c, "元に戻す").Disabled(b.undoPending != nil).Clicked() {
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Padding(5, 12), s.Gap(8), s.Background(s.Palette.Surface)).Children(func() {
+				b.drawLibrarySaveStatus()
+				// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+				if b.undoRemoval != nil && ui.Button("元に戻す").Disabled(b.undoPending != nil).Clicked() {
 					b.undoLibraryRemoval()
 				}
 				if b.status != "" {
-					ui.Text(c, b.status).TextColor(t.TextMuted).Wrap()
+					ui.Text(b.status).Style(s.TextColor(s.Palette.TextMuted))
 				}
 				if b.official && b.commentLanguageWarning {
-					ui.Text(c, commentLanguageWarning).TextColor(t.TextMuted).Wrap()
+					ui.Text(commentLanguageWarning).Style(s.TextColor(s.Palette.TextMuted))
 				}
 				if b.ngReadWarning != "" {
-					ui.Text(c, b.ngReadWarning).TextColor(t.TextMuted).Wrap()
+					ui.Text(b.ngReadWarning).Style(s.TextColor(s.Palette.TextMuted))
 				}
 				if b.storeWarning != "" {
-					ui.Text(c, b.storeWarning).TextColor(t.TextMuted).Wrap()
+					ui.Text(b.storeWarning).Style(s.TextColor(s.Palette.TextMuted))
 				}
 			})
 		}
@@ -762,23 +801,29 @@ func (b *browser) reportStatus(message string) {
 		b.statusAnnouncements = append(b.statusAnnouncements, message)
 	}
 	if b.win != nil {
+		// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 		b.win.Invalidate()
 	}
 }
 
-func (b *browser) toolbar(c *ui.Context) {
+func (b *browser) toolbar() {
+	c := ui.Current()
 	var p *mygo.Page
 	if b.official && b.web != nil {
 		p = b.web.Page()
 	}
-	t := c.Theme()
-	ui.Column(c).FillWidth().Gap(6).Padding(8, 10).Background(t.Surface).Children(func() {
-		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+
+	ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.Padding(8, 10), s.Background(s.Palette.Surface)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 			back := b.loginHelp || b.official || b.index > 0
 			forward := p != nil && p.CanGoForward() || !b.official && b.index+1 < len(b.navigation)
-			if ui.Button(c, "‹").Label("戻る").Disabled(!back).Clicked() || back && c.Shortcut(ui.Alt, ui.KeyLeft) {
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+			// TODO(mygo 1.0): c.Shortcut is gone: use ui.Shortcut(mods, key, func() { … })
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			if ui.Button("‹").Label("戻る").Disabled(!back).Clicked() || back && c.Shortcut(ui.Alt, ui.KeyLeft) {
 				b.libraryExpanded = false
 				b.loginHelp = false
+				b.updateBrowseSurface()
 				if p != nil && p.CanGoBack() {
 					p.GoBack()
 				} else if b.official {
@@ -787,16 +832,21 @@ func (b *browser) toolbar(c *ui.Context) {
 					b.moveNative(-1)
 				}
 			}
-			if ui.Button(c, "›").Label("進む").Disabled(!forward).Clicked() || forward && c.Shortcut(ui.Alt, ui.KeyRight) {
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			if ui.Button("›").Label("進む").Disabled(!forward).Clicked() || forward && c.Shortcut(ui.Alt, ui.KeyRight) {
 				b.libraryExpanded = false
 				b.loginHelp = false
+				b.updateBrowseSurface()
 				if p != nil {
 					p.GoForward()
 				} else {
 					b.moveNative(1)
 				}
 			}
-			if ui.Button(c, "更新").Clicked() || c.Shortcut(0, ui.KeyF5) {
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			if ui.Button("更新").Clicked() || c.Shortcut(0, ui.KeyF5) {
 				if p != nil {
 					b.beginOfficialLoading()
 					p.Reload()
@@ -806,16 +856,21 @@ func (b *browser) toolbar(c *ui.Context) {
 					b.refreshNative()
 				}
 			}
-			if ui.Button(c, "ホーム").Clicked() {
+			ui.Button("ホーム").OnClick(func() {
 				b.navigate(home)
-			}
-			input := ui.TextInput(c, &b.searchInput.field).Bind(&b.searchFocus).Label("キーワード、タグ、動画IDまたはURL").Placeholder("キーワード・タグ・動画ID・URL").Grow(1).MinWidth(0)
+			})
+			// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep b.searchInput.field in a *ui.Signal and pass it
+			// TODO(mygo 1.0): Bind is gone: keep the element with .Ref(&el)
+			input := ui.TextInput(&b.searchInput.field).Placeholder("キーワード・タグ・動画ID・URL").Bind(&b.searchFocus).Label("キーワード、タグ、動画IDまたはURL").Style(s.Grow(1), s.MinWidth(0))
 			if b.focusSearch || c.Shortcut(ui.Ctrl, ui.KeyL) {
 				b.focusSearch = false
+				// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
 				input.Focus()
 			}
-			keyword := ui.PrimaryButton(c, "検索").Tooltip("キーワード検索").Checked(b.searchInput.active && !b.searchInput.byTag)
-			tag := ui.Button(c, "タグ検索").Checked(b.searchInput.active && b.searchInput.byTag)
+			keyword := ui.PrimaryButton("検索").Tooltip("キーワード検索").Checked(b.searchInput.active && !b.searchInput.byTag)
+			tag := ui.Button("タグ検索").Checked(b.searchInput.active && b.searchInput.byTag)
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+			// TODO(mygo 1.0): Submitted() is gone: run the code in .OnSubmit(func() { … })
 			switch {
 			case keyword.Clicked():
 				b.search(false)
@@ -825,130 +880,157 @@ func (b *browser) toolbar(c *ui.Context) {
 				b.search(b.searchInput.byTag)
 			}
 		})
-		ui.Row(c).FillWidth().Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
-			if b.official && ui.Button(c, "独自UIに戻る").Clicked() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(func() {
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			if b.official && ui.Button("独自UIに戻る").Clicked() {
 				b.leaveOfficial()
 			}
-			if ui.Button(c, "登録・履歴").Checked(b.showLibrary).Clicked() {
+			// TODO(mygo 1.0): this handler changes b.libraryExpanded, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			ui.Button("登録・履歴").Checked(b.showLibrary).OnClick(func() {
 				b.toggleLibrary()
 				if !b.showLibrary {
 					b.libraryExpanded = false
 				}
-			}
-			if ui.Button(c, "結果へ移動").Disabled(b.official && !b.loginHelp).Tooltip("本文へ移動（F6 で領域間を移動、Shift+F6 で逆順）").Clicked() {
-				b.focusResults(c)
-			}
-			if ui.Button(c, "マイリスト").Clicked() {
+			})
+			ui.Button("結果へ移動").Disabled(b.official && !b.loginHelp).Tooltip("本文へ移動（F6 で領域間を移動、Shift+F6 で逆順）").OnClick(func() {
+				b.focusResults()
+			})
+			ui.Button("マイリスト").OnClick(func() {
 				b.navigate(mylists)
-			}
+			})
 			pin, canPin := makeEntry(b.current(), "")
 			pinLabel := "☆ 登録"
 			if canPin && slices.ContainsFunc(b.data.Pins, func(item entry) bool { return item.URL == pin.URL }) {
 				pinLabel = "★ 登録済み"
 			}
-			if ui.Button(c, pinLabel).Tooltip("表示中のページを登録").Disabled(!canPin).Clicked() {
+			ui.Button(pinLabel).Tooltip("表示中のページを登録").Disabled(!canPin).OnClick(func() {
 				b.pinCurrent()
-			}
-			if ui.Button(c, "go-nico-list用URLをコピー").Tooltip("go-nico-list用のURLをコピー").Disabled(goNicoListURL(b.current()) == "").Clicked() {
+			})
+			ui.Button("go-nico-list用URLをコピー").Tooltip("go-nico-list用のURLをコピー").Disabled(goNicoListURL(b.current()) == "").OnClick(func() {
 				b.copyCurrent()
-			}
+			})
 			target, label := ordinaryShareURL(b.current())
-			if ui.Button(c, label).Disabled(target == "").Clicked() {
-				copyURL(c, target, b.reportStatus)
-			}
+			ui.Button(label).Disabled(target == "").OnClick(func() {
+				copyURL(target, b.reportStatus)
+			})
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if notice := mylistCopyCondition(b.current()); notice != "" {
-				ui.Text(c, notice).Wrap().TextColor(t.TextMuted)
+				ui.Text(notice).Style(s.TextColor(s.Palette.TextMuted))
 			}
-			if ui.Button(c, "設定").Clicked() {
+			// TODO(mygo 1.0): this handler changes b.showPlaybackSettings, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			ui.Button("設定").OnClick(func() {
 				b.showPlaybackSettings = !b.showPlaybackSettings
-			}
-			if b.loginState == loginAuthenticated && ui.Button(c, "アカウント").Clicked() {
+				if !b.showPlaybackSettings {
+					b.historySettingsChecked = time.Time{}
+				}
+				b.settingsOpen.Set(b.showPlaybackSettings)
+			})
+			// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			if b.loginState == loginAuthenticated && ui.Button("アカウント").Clicked() {
 				b.navigate(accountSettings)
 			}
 			loginLabel := "ログイン"
 			if b.loginRequired {
 				loginLabel = "ニコニコにログイン"
 			}
-			if ui.Button(c, loginLabel).Clicked() {
+			ui.Button(loginLabel).OnClick(func() {
 				b.navigate(login)
-			}
+			})
 			status := b.loginState
 			if b.loginBusy {
 				status = loginChecking
 			} else if b.loginCheckUncertain && !b.loginRequired {
 				status = loginUnknown
 			}
-			ui.Text(c, status.label()).Role(ui.RoleStatus).TextColor(t.TextMuted)
-			if ui.Button(c, "再確認").Label("ログイン状態を再確認").Disabled(b.loginBusy).Clicked() {
+			ui.Text(status.label()).Role(ui.RoleStatus).Style(s.TextColor(s.Palette.TextMuted))
+			ui.Button("再確認").Label("ログイン状態を再確認").Disabled(b.loginBusy).OnClick(func() {
 				b.checkLogin()
-			}
+			})
 		})
 	})
 }
 
-func (b *browser) sidebar(c *ui.Context) {
+func (b *browser) sidebar() {
+	c := ui.Current()
+	// TODO(mygo 1.0): c.Size() returns a ui.Reader[ui.Size] (.Get().Width, .Get().Height) in 1.0: read it with Get in a binding to follow it
 	width, _ := c.Size()
 	sidebarWidth := float32(218)
 	if width < 900 {
 		sidebarWidth = 174
 	}
-	pane := ui.Column(c).Bind(&b.libraryRegion).Background(c.Theme().Surface).Padding(10).Gap(8)
+	// TODO(mygo 1.0): Bind is gone: keep the element with .Ref(&el)
+	pane := ui.Column().Bind(&b.libraryRegion).Style(s.Background(s.Palette.Surface), s.Padding(10), s.Gap(8))
 	if b.libraryExpanded {
+		// TODO(mygo 1.0): .MinWidth is an attribute now: put s.MinWidth(…) in the element's Style, given a signal or a function of the state
+		// TODO(mygo 1.0): .Grow is an attribute now: put s.Grow(…) in the element's Style, given a signal or a function of the state
 		pane.Grow(1).MinWidth(0)
 	} else {
+		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
 		pane.Width(sidebarWidth)
 	}
 	pane.Children(func() {
-		ui.Text(c, "登録・履歴").Bold().Focusable().Label("登録・履歴領域").Bind(&b.libraryFocus)
-		ui.Row(c).Gap(5).Children(func() {
-			if ui.Button(c, "登録済み").Disabled(!b.history).Clicked() {
+		ui.Text("登録・履歴").Style(s.FontWeight(s.Bold)).Focusable().Label("登録・履歴領域").Bind(&b.libraryFocus)
+		ui.Row().Style(s.Gap(5)).Children(func() {
+			// TODO(mygo 1.0): this handler changes b.history, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			ui.Button("登録済み").Disabled(!b.history).OnClick(func() {
 				b.history = false
-			}
-			if ui.Button(c, "視聴履歴").Disabled(b.history).Clicked() {
+			})
+			ui.Button("視聴履歴").Disabled(b.history).OnClick(func() {
 				b.history = true
-			}
+			})
 		})
 		label := "ライブラリを広く表示"
 		if b.libraryExpanded {
 			label = "通常表示に戻る"
 		}
-		if ui.Button(c, label).Clicked() {
+		// TODO(mygo 1.0): this handler changes b.libraryExpanded, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		ui.Button(label).OnClick(func() {
 			b.libraryExpanded = !b.libraryExpanded
-		}
-		ui.TextInput(c, &b.libraryQuery).Label("ライブラリ内を検索").Placeholder("タイトル・URLを検索").FillWidth().MinWidth(0)
+		})
+		// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep b.libraryQuery in a *ui.Signal and pass it
+		ui.TextInput(&b.libraryQuery).Placeholder("タイトル・URLを検索").Label("ライブラリ内を検索").Style(s.Width(s.Fill), s.MinWidth(0))
 		kind := b.libraryKind
 		if kind == "" {
 			kind = "すべての種類"
 		}
-		if ui.Select(c, &kind, libraryKinds).Label("保存した項目の種類").FillWidth().Changed() {
+		// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep kind in a *ui.Signal and pass it
+		// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+		if ui.Select(&kind, libraryKinds).Label("保存した項目の種類").Style(s.Width(s.Fill)).Changed() {
 			b.libraryKind = kind
 		}
-		b.drawLibraryList(c, kind)
+		b.drawLibraryList(kind)
 	})
 }
 
-func (b *browser) drawLoginHelp(c *ui.Context, retry bool) {
-	ui.Column(c).Bind(&b.contentRegion).Grow(1).MinWidth(0).Padding(20).Gap(12).Children(func() {
-		ui.Text(c, "公式ログインを開く前に").FontSize(24).Bold().Focusable().Bind(&b.contentFocus)
-		ui.Text(c, "Windowsでは Microsoft Edge WebView2 Runtime が必要です。ニコニコの公式ログインを同じアプリ内で開きます。").Wrap()
-		ui.Text(c, "ニコニコのアカウントでログインしてください。外部事業者の認証先とアプリ外の別窓への移動には対応していません。").Wrap()
+func (b *browser) drawLoginHelp(retry bool) {
+	// TODO(mygo 1.0): Bind is gone: keep the element with .Ref(&el)
+	ui.Column().Bind(&b.contentRegion).Style(s.Grow(1), s.MinWidth(0), s.Padding(20), s.Gap(12)).Children(func() {
+		ui.Text("公式ログインを開く前に").Style(s.FontSize(24), s.FontWeight(s.Bold)).Focusable().Bind(&b.contentFocus)
+		ui.Text("Windowsでは Microsoft Edge WebView2 Runtime が必要です。ニコニコの公式ログインを同じアプリ内で開きます。")
+		ui.Text("ニコニコのアカウントでログインしてください。外部事業者の認証先とアプリ外の別窓への移動には対応していません。")
 		label := "公式ログインを開く"
 		if retry {
 			label = "ログイン画面を再試行"
 		}
-		if ui.PrimaryButton(c, label).Clicked() {
+		// TODO(mygo 1.0): this handler changes b.loginHelp, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		ui.PrimaryButton(label).OnClick(func() {
 			b.loginHelp = false
+			b.updateBrowseSurface()
 			b.openOfficial(login)
-		}
-		if ui.Button(c, "検索へ戻る").Clicked() {
+		})
+		ui.Button("検索へ戻る").OnClick(func() {
 			b.loginHelp = false
+			b.updateBrowseSurface()
 			b.navigate(home)
-		}
-		if ui.Button(c, "WebView2 Runtime の公式案内（外部ブラウザー）").Clicked() {
+		})
+		ui.Button("WebView2 Runtime の公式案内（外部ブラウザー）").OnClick(func() {
 			if err := mygo.Shell.OpenExternal("https://developer.microsoft.com/microsoft-edge/webview2/"); err != nil {
 				b.reportStatus("Runtimeの案内を開けませんでした。")
 			}
-		}
+		})
 	})
 }
 

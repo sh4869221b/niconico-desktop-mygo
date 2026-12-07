@@ -116,7 +116,7 @@ func newNativeScrubTest(t *testing.T, paused bool) (*ui.Tester, *playerWindow, *
 	}
 	p := &playerWindow{native: &nativePlayer{stream: stream, recorded: true, cancel: func() {}}}
 	b := &browser{player: p}
-	return ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 1000, 700), p, source
+	return ui.NewTester(func() { b.drawPlayer(p) }, 1000, 700), p, source
 }
 
 func TestNativeSeekPreviewCanceledByNewerInput(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -26,7 +27,9 @@ func TestCommentProgressGroupAndSeek(t *testing.T) {
 	}
 	s.Seek(time.Second)
 	b := &browser{}
-	v := ui.NewTester(func(c *ui.Context) { ui.Column(c).Fill().Children(func() { b.drawNativeComments(c, n, s.Position()) }) }, 400, 350)
+	v := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { b.drawNativeComments(n, s.Position()) })
+	}, 400, 350)
 	markers := 0
 	for _, text := range v.Texts() {
 		if text == "現在のコメント" {

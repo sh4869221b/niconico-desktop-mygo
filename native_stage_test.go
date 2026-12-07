@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -41,7 +42,7 @@ func TestNativeFailureOffersRetryAndRetainsState(t *testing.T) {
 	}
 	p := &playerWindow{native: n}
 	b := &browser{}
-	v := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560)
+	v := ui.NewTester(func() { b.drawPlayer(p) }, 960, 560)
 	if _, ok := v.Find("独自プレーヤーで再試行"); !ok {
 		t.Fatal("no same-mode retry")
 	}
@@ -75,7 +76,7 @@ func TestRetryKeepsThePlayingIntentAndStartingPointAfterFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v := ui.NewTester(func(c *ui.Context) { ui.Video(c, stream).Fill() }, 640, 480)
+	v := ui.NewTester(func() { ui.Video(stream).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 640, 480)
 	v.Advance(time.Second)
 	if stream.Err() == nil || stream.Playing() || stream.Paused() {
 		t.Fatalf("fixture did not fail during playback: %v", stream.Err())

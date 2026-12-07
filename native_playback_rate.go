@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -44,7 +45,7 @@ func (n *nativePlayer) applyRestoredPlaybackRate() {
 	}
 }
 
-func (n *nativePlayer) drawPlaybackRate(c *ui.Context) {
+func (n *nativePlayer) drawPlaybackRate() {
 	idx := slices.Index(nativePlaybackRates[:], n.currentPlaybackRate())
 	if idx < 0 {
 		idx = 2 // 1×
@@ -52,7 +53,10 @@ func (n *nativePlayer) drawPlaybackRate(c *ui.Context) {
 	label := nativePlaybackRateLabels[idx]
 	s := n.stream
 	ready := s != nil && s.Ready() && !s.Preparing() && s.Err() == nil
-	if ui.Select(c, &label, nativePlaybackRateLabels[:]).Label("再生速度").Tooltip("再生速度").Width(96).
+	// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep label in a *ui.Signal and pass it
+	// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+	if ui.Select(&label, nativePlaybackRateLabels[:]).Label("再生速度").Tooltip("再生速度").Style(style.Width(96)).
 		Disabled(!ready).Changed() && ready {
 		if index := slices.Index(nativePlaybackRateLabels[:], label); index >= 0 {
 			n.setPlaybackRate(nativePlaybackRates[index])

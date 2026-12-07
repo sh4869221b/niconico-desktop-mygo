@@ -8,6 +8,7 @@ import (
 
 const publicDetailHistoryTTL = 30 * time.Second
 
+// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 type catalogVisit struct {
 	page                      catalogPage
 	hasPage                   bool
@@ -61,6 +62,7 @@ func (b *browser) trimCatalogHistory(includeLists bool) {
 }
 
 func (v *catalogVisit) dropPage() {
+	// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 	v.page, v.hasPage, v.list = catalogPage{}, false, ui.ListState{}
 	v.searchTags = nil
 	v.keyedItems, v.rowKeys = nil, nil

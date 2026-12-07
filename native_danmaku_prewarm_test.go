@@ -18,13 +18,13 @@ func TestDanmakuPrewarmKeepsRenderedFrames(t *testing.T) {
 	var selected *danmakuOverlay
 	r := ui.Rect{W: 320, H: 180}
 	var ms, frame int64
-	view := ui.NewTesterWith(func(c *ui.Context) {
+	view := ui.NewTesterWith(func() {
 		if selected == nil {
 			return
 		}
 		d := selected
-		box := ui.Box(c).Size(r.W, r.H)
-		d.draw(c, r, cues, ms)
+		box := ui.Box().Size(r.W, r.H)
+		d.draw(r, cues, ms)
 		revision := d.prewarm.revision
 		box.DrawOver(func(p *ui.Painter, bounds ui.Rect) {
 			if d == &candidate {
@@ -206,7 +206,7 @@ func TestDanmakuWidthOnlyReusesMovingMeasurements(t *testing.T) {
 			r := ui.Rect{W: 320, H: 180}
 			var d danmakuOverlay
 			ms := int64(1100)
-			view := ui.NewTester(func(c *ui.Context) { d.draw(c, r, cues, ms) }, 440, 260)
+			view := ui.NewTester(func() { d.draw(r, cues, ms) }, 440, 260)
 			if len(d.active) != 2 || len(d.measures) != 2 {
 				t.Fatal("initial geometry was not measured")
 			}
@@ -249,7 +249,7 @@ func TestDanmakuPrewarmsFixedTextAgainAtNewWidth(t *testing.T) {
 	var d danmakuOverlay
 	r := ui.Rect{W: 220, H: 180}
 	ms := int64(2000)
-	view := ui.NewTester(func(c *ui.Context) { d.draw(c, r, cues, ms) }, 440, 260)
+	view := ui.NewTester(func() { d.draw(r, cues, ms) }, 440, 260)
 	key := cues[0].measureKey()
 	old, ok := d.cachedMeasure(key)
 	if !ok || !key.fixed {

@@ -1,6 +1,9 @@
 package main
 
-import "github.com/egoist/mygo/ui"
+import (
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
 func ordinaryShareURL(raw string) (string, string) {
 	canonicalURL, kind := canonical(raw)
@@ -15,7 +18,8 @@ func ordinaryShareURL(raw string) (string, string) {
 	}
 	return "", "ページURLをコピー"
 }
-func copyURL(c *ui.Context, target string, notice func(string)) {
+func copyURL(target string, notice func(string)) {
+	c := ui.Current()
 	if target == "" {
 		return
 	}
@@ -25,6 +29,7 @@ func copyURL(c *ui.Context, target string, notice func(string)) {
 		} else {
 			notice("URLをコピーしました。")
 		}
+		// TODO(mygo 1.0): c.Invalidate is gone: change a signal, and what reads it updates (from a goroutine, in c.Post)
 		c.Invalidate()
 	})
 }
@@ -61,9 +66,9 @@ func timedPlayerShareURL(base string, seconds float64) string {
 	return playbackRestoreURL(base, seconds)
 }
 
-func (p *playerWindow) drawSharing(c *ui.Context, live playbackPage) {
+func (p *playerWindow) drawSharing(live playbackPage) {
 	base, timed := playerShareURLs(p, live)
-	p.drawShareButtons(c, base, timed != "", func() string { return timed })
+	p.drawShareButtons(base, timed != "", func() string { return timed })
 }
 
 func (p *playerWindow) nativeShareURL() string {
@@ -77,9 +82,9 @@ func (p *playerWindow) nativeShareURL() string {
 	return p.nativeShareBase
 }
 
-func (p *playerWindow) drawNativeSharing(c *ui.Context, n *nativePlayer) {
+func (p *playerWindow) drawNativeSharing(n *nativePlayer) {
 	base, stream := p.nativeShareURL(), n.stream
-	p.drawShareButtons(c, base, n.canSharePosition(), func() string {
+	p.drawShareButtons(base, n.canSharePosition(), func() string {
 		return timedPlayerShareURL(base, stream.Position().Seconds())
 	})
 }
@@ -88,21 +93,22 @@ func (n *nativePlayer) canSharePosition() bool {
 	return n.stream != nil && n.stream.Ready() && !n.stream.Preparing() && !n.sharePositionInvalid
 }
 
-func (p *playerWindow) drawShareButtons(c *ui.Context, base string, timedReady bool, timedURL func() string) {
-	ui.Row(c).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
+func (p *playerWindow) drawShareButtons(base string, timedReady bool, timedURL func() string) {
+	ui.Row().Style(style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
 		notice := func(s string) { p.shareNotice = s }
-		if ui.Button(c, "動画URLをコピー").Disabled(base == "").Clicked() {
-			copyURL(c, base, notice)
-		}
-		if ui.Button(c, "この時点のURLをコピー").Disabled(base == "" || !timedReady).Clicked() {
+		ui.Button("動画URLをコピー").Disabled(base == "").OnClick(func() {
+			copyURL(base, notice)
+		})
+		ui.Button("この時点のURLをコピー").Disabled(base == "" || !timedReady).OnClick(func() {
 			if timed := timedURL(); timed != "" {
-				copyURL(c, timed, notice)
+				copyURL(timed, notice)
 			} else {
 				notice("現在の再生位置を取得できませんでした。")
 			}
-		}
+		})
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if p.shareNotice != "" {
-			ui.Text(c, p.shareNotice).Wrap().Role(ui.RoleStatus)
+			ui.Text(p.shareNotice).Role(ui.RoleStatus)
 		}
 	})
 }

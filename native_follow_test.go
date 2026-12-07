@@ -26,7 +26,7 @@ func TestCommentListFollowsSeekAndSuspendsForReading(t *testing.T) {
 	}
 	n.applyCommentNG(nil)
 	p, b := &playerWindow{native: n}, &browser{}
-	view := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560)
+	view := ui.NewTester(func() { b.drawPlayer(p) }, 960, 560)
 	stream.Seek(30 * time.Second)
 	view.Frame()
 	if first, _ := n.commentList.Visible(); first != 30 || stream.Playing() {
@@ -57,7 +57,7 @@ func TestDenseStartCommentsAreStagedUntilVideoCanDisplay(t *testing.T) {
 		rows[i] = timedComment{Body: "冒頭", VposMs: 0}
 	}
 	n.stagedComments = &nativeCommentData{rows: rows, cues: makeDanmakuCues(rows)}
-	view := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560)
+	view := ui.NewTester(func() { b.drawPlayer(p) }, 960, 560)
 	if err := view.Click("一時停止"); err != nil {
 		t.Fatal(err)
 	}

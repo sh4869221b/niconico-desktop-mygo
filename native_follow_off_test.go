@@ -17,7 +17,7 @@ func TestCommentFollowOffKeepsViewportDuringClockAndRedraw(t *testing.T) {
 	n.applyCommentNG(nil)
 	b := &browser{playbackPath: filepath.Join(t.TempDir(), "playback.json")}
 	at := 30 * time.Second
-	view := ui.NewTester(func(c *ui.Context) { b.drawNativeComments(c, n, at) }, 400, 320)
+	view := ui.NewTester(func() { b.drawNativeComments(n, at) }, 400, 320)
 	first, last := n.commentList.Visible()
 	if first != 30 {
 		t.Fatalf("follow did not start: %d", first)
@@ -76,7 +76,7 @@ func TestCommentFollowOffSurvivesQualitySourceReplacement(t *testing.T) {
 	}
 	n.applyCommentNG(nil)
 	at := 30 * time.Second
-	view := ui.NewTester(func(c *ui.Context) { b.drawNativeComments(c, n, at) }, 400, 320)
+	view := ui.NewTester(func() { b.drawNativeComments(n, at) }, 400, 320)
 	if err := view.Click("追従を停止"); err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestExplicitCommentFollowOffAppliesToNextVideo(t *testing.T) {
 	b := &browser{playbackPath: filepath.Join(t.TempDir(), "playback.json")}
 	n := &nativePlayer{allComments: []timedComment{{Body: "first", VposMs: 1000}}}
 	n.applyCommentNG(nil)
-	view := ui.NewTester(func(c *ui.Context) { b.drawNativeComments(c, n, 2*time.Second) }, 400, 320)
+	view := ui.NewTester(func() { b.drawNativeComments(n, 2*time.Second) }, 400, 320)
 	if err := view.Click("追従を停止"); err != nil {
 		t.Fatal(err)
 	}

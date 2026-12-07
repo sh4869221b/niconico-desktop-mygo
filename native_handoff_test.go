@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -103,7 +104,7 @@ func TestNativeHandoffAfterAnEngineStopsDoesNotInventAPause(t *testing.T) {
 		t.Fatal(err)
 	}
 	n := &nativePlayer{stream: s, videoID: "sm9", handoffKnown: true, retryAt: 25 * time.Second, cancel: func() {}}
-	v := ui.NewTester(func(c *ui.Context) { ui.Video(c, s).Fill() }, 640, 480)
+	v := ui.NewTester(func() { ui.Video(s).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 640, 480)
 	toggleNativePlayback(s)
 	toggleNativePlayback(s) // Resume input before the decoder fails.
 	v.Advance(time.Second)

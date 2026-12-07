@@ -3,6 +3,7 @@ package main
 import (
 	"math"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -31,8 +32,8 @@ func (c *appThemeCache) theme(original *ui.Theme) *ui.Theme {
 	return output
 }
 
-func appContrastInputs(t *ui.Theme) [9]ui.Color {
-	return [9]ui.Color{t.Accent, t.AccentHover, t.AccentPressed, t.Text, t.TextMuted,
+func appContrastInputs(t *ui.Theme) [9]style.Color {
+	return [9]style.Color{t.Accent, t.AccentHover, t.AccentPressed, t.Text, t.TextMuted,
 		t.Background, t.Surface, t.SurfaceHover, t.SurfacePressed}
 }
 
@@ -40,9 +41,9 @@ func appContrastInputs(t *ui.Theme) [9]ui.Color {
 // color must work on all three faces of the same primary button.
 func readableAppTheme(original *ui.Theme) *ui.Theme {
 	t := *original
-	black, white := ui.RGB(0, 0, 0), ui.RGB(255, 255, 255)
-	faces := []ui.Color{t.Accent, t.AccentHover, t.AccentPressed}
-	worst := func(fg ui.Color) float64 {
+	black, white := style.RGB(0, 0, 0), style.RGB(255, 255, 255)
+	faces := []style.Color{t.Accent, t.AccentHover, t.AccentPressed}
+	worst := func(fg style.Color) float64 {
 		ratio := 21.0
 		for _, bg := range faces {
 			ratio = min(ratio, colorContrast(fg, bg))
@@ -58,7 +59,7 @@ func readableAppTheme(original *ui.Theme) *ui.Theme {
 	if fg == black {
 		far = white
 	}
-	fit := func(bg ui.Color) ui.Color {
+	fit := func(bg style.Color) style.Color {
 		for step := 0; step <= 100; step++ {
 			candidate := bg.Mix(far, float32(step)/100)
 			if colorContrast(fg, candidate) >= 4.5 {
@@ -71,7 +72,7 @@ func readableAppTheme(original *ui.Theme) *ui.Theme {
 	for step := 0; step <= 100; step++ {
 		candidate := original.TextMuted.Mix(t.Text, float32(step)/100)
 		valid := true
-		for _, bg := range []ui.Color{t.Background, t.Surface, t.SurfaceHover, t.SurfacePressed} {
+		for _, bg := range []style.Color{t.Background, t.Surface, t.SurfaceHover, t.SurfacePressed} {
 			valid = valid && colorContrast(candidate, bg) >= 4.5
 		}
 		if valid {
@@ -82,8 +83,8 @@ func readableAppTheme(original *ui.Theme) *ui.Theme {
 	return &t
 }
 
-func colorContrast(a, b ui.Color) float64 {
-	lum := func(c ui.Color) float64 {
+func colorContrast(a, b style.Color) float64 {
+	lum := func(c style.Color) float64 {
 		linear := func(v uint8) float64 {
 			s := float64(v) / 255
 			if s <= 0.04045 {

@@ -4,6 +4,7 @@ import (
 	"sort"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -149,52 +150,60 @@ func (b *browser) invalidateCommentNGViews() {
 	}
 }
 
-func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Duration) {
-	t := c.Theme()
-	ui.Row(c).FillWidth().Wrap().Gap(5).AlignItems(ui.Center).Children(func() {
+func (b *browser) drawNativeComments(n *nativePlayer, at time.Duration) {
+	c := ui.Current()
+	ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5), s.Align(s.Center)).Children(func() {
 		label := "コメント一覧"
 		switchLabel := "NG管理"
 		if n.manageNG {
 			label, switchLabel = "NGユーザー", "一覧に戻る"
 		}
-		ui.Text(c, label).Bold().Grow(1).MinWidth(0)
+		ui.Text(label).Style(s.FontWeight(s.Bold), s.Grow(1), s.MinWidth(0))
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if !n.manageNG {
 			action := "追従を停止"
 			if n.follow.manual {
 				action = "再生位置に追従"
 			}
-			if ui.Button(c, action).Clicked() {
+			// TODO(mygo 1.0): this handler changes n.follow.manual, b.nativeDisplay.StopCommentFollow, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			ui.Button(action).OnClick(func() {
 				n.follow.manual = !n.follow.manual
 				n.follow.positioned = false
 				b.nativeDisplay.StopCommentFollow = n.follow.manual
 				b.saveNativeDisplay()
-			}
+			})
 		}
-		if ui.Button(c, switchLabel).Clicked() {
+		// TODO(mygo 1.0): this handler changes n.manageNG, n.follow.positioned, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+		ui.Button(switchLabel).OnClick(func() {
 			n.manageNG = !n.manageNG
 			n.follow.positioned = false
-		}
+		})
 	})
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if n.ngNotice != "" {
-		ui.Text(c, n.ngNotice).TextColor(t.TextMuted).Role(ui.RoleStatus).Wrap()
+		ui.Text(n.ngNotice).Style(s.TextColor(s.Palette.TextMuted)).Role(ui.RoleStatus)
 	}
 	if n.manageNG {
-		b.drawCommentNG(c, n)
+		b.drawCommentNG(n)
 		return
 	}
-	if n.commentsFailed && ui.Button(c, "コメントを再取得").Disabled(n.commentsLoading).Clicked() {
+	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+	if n.commentsFailed && ui.Button("コメントを再取得").Disabled(n.commentsLoading).Clicked() {
 		b.fetchNativeComments(b.player, n)
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(n.commentRows) == 0 {
 		msg := n.commentNotice
 		if msg == "" {
 			msg = "表示できるコメントはありません。"
 		}
-		ui.Text(c, msg).TextColor(t.TextMuted).Wrap()
+		ui.Text(msg).Style(s.TextColor(s.Palette.TextMuted))
 		return
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if n.commentNotice != "" {
-		ui.Text(c, n.commentNotice).TextColor(t.TextMuted).Wrap()
+		ui.Text(n.commentNotice).Style(s.TextColor(s.Palette.TextMuted))
 	}
 	if anchor := n.pendingCommentAnchor; anchor != nil {
 		n.pendingCommentAnchor = nil
@@ -202,7 +211,7 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 			for i, index := range n.commentRows {
 				row := n.allComments[index]
 				if row.VposMs == anchor.position && row.Body == anchor.body && row.author == anchor.author {
-					n.commentList.ScrollTo(i, ui.Start)
+					n.commentList.ScrollTo(i, s.Start)
 					break
 				}
 			}
@@ -217,7 +226,7 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 		if row, move := follow.row(at, n.allComments, n.commentRows); move {
 			first, last := n.commentList.Visible()
 			if force || row < first || row > first+(last-first)*2/3 {
-				n.commentList.ScrollTo(row, ui.Start)
+				n.commentList.ScrollTo(row, s.Start)
 				follow.lastScroll = c.Now()
 			}
 		}
@@ -226,15 +235,19 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 	if !follow.manual {
 		group = reachedCommentGroup(at, n.allComments, n.commentRows)
 	}
-	ui.List(c, &n.commentList, len(n.commentRows), func(i int) {
+	// TODO(mygo 1.0): ui.List takes the items and a key in 1.0, not a *ListState: ui.List(items, func(it T) K { … }, func(it T, r ui.ListRow) { … }); what ListState held are the list's methods (.Select, .SelectMany, .FollowEnd, .RowHeight…)
+	// TODO(mygo 1.0): HandleInput is gone: use OnPointer, OnPointerMove, OnKey, OnScroll and OnTouch
+	ui.List(&n.commentList, len(n.commentRows), func(i int) {
 		row := n.allComments[n.commentRows[i]]
-		line := ui.Row(c).FillWidth().AlignItems(ui.Start).Padding(3, 4).Gap(6)
+		line := ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Padding(3, 4), s.Gap(6))
 		// The list paints the selection behind this row's content.
 		if i != n.selectedComment {
 			if row.VposMs == group {
-				line.Background(t.Selection)
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+				line.Background(s.Palette.Selection)
 			} else if i%2 == 0 {
-				line.Background(t.Surface)
+				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
+				line.Background(s.Palette.Surface)
 			}
 		}
 		line.ContextMenu(func(m *ui.Menu) {
@@ -246,19 +259,21 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 			if m.Item("このユーザーを NG").Disabled(row.author.ID == "" || b.commentNG.path == "").Chosen() {
 				n.commentList.Choose(i)
 				b.submitCommentNGEdit(n, commentNGEdit{row.author, true})
+				// TODO(mygo 1.0): c.Invalidate is gone: change a signal, and what reads it updates (from a goroutine, in c.Post)
 				c.Invalidate()
 			}
 		}).Children(func() {
 			label := formatPlaybackTime(time.Duration(row.VposMs) * time.Millisecond)
+			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if row.VposMs == group {
-				ui.Text(c, "▶").Label("現在のコメント")
+				ui.Text("▶").Label("現在のコメント")
 			}
-			if ui.Button(c.Key("comment-time"), label).Label(label + "へ移動").Tooltip("このコメントの時刻へ移動（一時停止は保持）").Disabled(n.stream == nil).Clicked() {
+			ui.Button(label).Key("comment-time").Label(label + "へ移動").Tooltip("このコメントの時刻へ移動（一時停止は保持）").Disabled(n.stream == nil).OnClick(func() {
 				n.seek(time.Duration(row.VposMs)*time.Millisecond, "comment")
-			}
-			ui.Text(c, row.Body).Grow(1).MinWidth(0).Wrap()
+			})
+			ui.Text(row.Body).Style(s.Grow(1), s.MinWidth(0))
 		})
-	}).Grow(1).MinHeight(0).FillWidth().Focusable().Label("コメント一覧の行").ObserveInput(func(ev ui.InputEvent) {
+	}).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Focusable().Label("コメント一覧の行").ObserveInput(func(ev ui.InputEvent) {
 		switch ev.Kind {
 		case ui.InputPointerDown:
 			n.follow.manual = true
@@ -269,12 +284,13 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 			}
 		}
 	}).HandleInput(func(ev ui.InputEvent) bool {
+		// TODO(mygo 1.0): this ui.InputKind is gone: use OnPointer (ui.PointerEvent), OnPointerMove, OnKey (ui.KeyEvent), OnScroll, OnPinch and OnTouch
 		if ev.Kind == ui.InputScroll && ev.DY != 0 {
 			n.follow.manual = true
 		}
 		return false
 	})
-	if n.focusCommentList && n.commentList.Focus(c) {
+	if n.focusCommentList && n.commentList.Focus() {
 		n.focusCommentList = false
 	}
 }
@@ -287,41 +303,46 @@ func reachedCommentGroup(at time.Duration, comments []timedComment, rows []int) 
 	return comments[rows[end-1]].VposMs
 }
 
-func (b *browser) drawCommentNG(c *ui.Context, n *nativePlayer) {
-	t := c.Theme()
+func (b *browser) drawCommentNG(n *nativePlayer) {
+	c := ui.Current()
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if b.commentNG.path == "" {
-		ui.Text(c, "NG設定の保存先を利用できません。").TextColor(t.TextMuted).Wrap()
+		ui.Text("NG設定の保存先を利用できません。").Style(s.TextColor(s.Palette.TextMuted))
 		return
 	}
 	entries := b.commentNG.entries
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(entries) == 0 {
-		ui.Text(c, "NGユーザーは登録されていません。").TextColor(t.TextMuted).Wrap()
+		ui.Text("NGユーザーは登録されていません。").Style(s.TextColor(s.Palette.TextMuted))
 		return
 	}
-	ui.List(c, nil, len(entries), func(i int) {
+	ui.List(nil, len(entries), func(i int) {
 		author := entries[i]
 		label := "ユーザーID " + author.ID
 		if author.Video != "" {
 			label = "匿名 " + author.Video + " / " + author.ID[len(author.ID)-8:]
 		}
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-				ui.Text(c, label).Wrap()
-				ui.Text(c, commentNGScope(author)).Wrap()
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+				ui.Text(label)
+				ui.Text(commentNGScope(author))
 				meta := b.commentNG.metadata[author]
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if meta.Title != "" {
-					ui.Text(c, "登録した動画: "+meta.Title).Wrap()
+					ui.Text("登録した動画: " + meta.Title)
 				}
+				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if !meta.AddedAt.IsZero() {
-					ui.Text(c, "登録日: "+meta.AddedAt.Local().Format("2006-01-02")).Wrap()
+					ui.Text("登録日: " + meta.AddedAt.Local().Format("2006-01-02"))
 				}
 			})
-			if ui.Button(c, "解除").Label("解除 " + label).Clicked() {
+			ui.Button("解除").Label("解除 " + label).OnClick(func() {
 				b.submitCommentNGEdit(n, commentNGEdit{author, false})
+				// TODO(mygo 1.0): c.Invalidate is gone: change a signal, and what reads it updates (from a goroutine, in c.Post)
 				c.Invalidate()
-			}
+			})
 		})
-	}).Grow(1).MinHeight(0).FillWidth()
+	}).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
 }
 
 func commentNGScope(a commentAuthor) string {

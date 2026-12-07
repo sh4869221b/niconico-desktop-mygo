@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 )
@@ -216,36 +217,46 @@ type collectionFilterControls struct {
 	open, focusInput, focusButton bool
 }
 
-func (b *browser) drawCollectionFilter(c *ui.Context, r screenRoute, p catalogPage, state *collectionFilterControls) {
-	controls := ui.Row(c.Key(collectionFilterKey{r.kind, r.key, r.collectionQuery})).Gap(8).Wrap().AlignItems(ui.Center)
+func (b *browser) drawCollectionFilter(r screenRoute, p catalogPage, state *collectionFilterControls) {
+	controls := ui.Row().Key(collectionFilterKey{r.kind, r.key, r.collectionQuery}).Style(s.Gap(8), s.Wrap(true), s.Align(s.Center))
+	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
 	query := ui.Local(controls, "collection title", func() string { return r.collectionQuery })
 	controls.Children(func() {
-		input := ui.TextInput(c, query).Label("一覧全体の動画タイトル").Placeholder("動画タイトル").Width(230)
+		input := ui.TextInput(query).Placeholder("動画タイトル").Label("一覧全体の動画タイトル").Style(s.Width(230))
 		if state.focusInput {
 			state.focusInput = false
+			// TODO(mygo 1.0): .Focus() gives the focus once and returns nothing in 1.0 (called every frame, it kept it): in a view, .AutoFocus(); from a handler, el.Focus()
 			input.Focus()
 		}
 		term := strings.TrimSpace(*query)
 		canFilter := term != "" && term != r.collectionQuery
-		if ui.Button(c, "絞り込む").Disabled(!canFilter).Clicked() || input.Submitted() && canFilter {
+		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+		// TODO(mygo 1.0): Submitted() is gone: run the code in .OnSubmit(func() { … })
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+		if ui.Button("絞り込む").Disabled(!canFilter).Clicked() || input.Submitted() && canFilter {
 			next := r.withPage(0)
 			next.collectionQuery = term
 			b.openNative(next, true)
 		}
-		if r.collectionQuery != "" && ui.Button(c, "絞り込みを解除").Clicked() {
+		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+		if r.collectionQuery != "" && ui.Button("絞り込みを解除").Clicked() {
 			next := r.withPage(0)
 			next.collectionQuery = ""
 			state.open, state.focusButton = false, true
 			b.openNative(next, true)
 		}
-		if r.collectionQuery == "" && ui.Button(c, "閉じる").Label("絞り込み欄を閉じる").Clicked() {
+		// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+		if r.collectionQuery == "" && ui.Button("閉じる").Label("絞り込み欄を閉じる").Clicked() {
 			state.open, state.focusButton = false, true
 		}
 	})
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if r.collectionQuery != "" && !b.busy && b.resultErr == nil {
-		ui.Text(c, fmt.Sprintf("一覧全体から %d 件", len(p.items))).Role(ui.RoleStatus)
+		ui.Textf("一覧全体から %d 件", len(p.items)).Role(ui.RoleStatus)
 		if p.collectionRefiltered {
-			ui.Text(c, "直前に取得した公開一覧から絞り込みました。「更新」で最新の一覧を取得できます。").Wrap()
+			ui.Text("直前に取得した公開一覧から絞り込みました。「更新」で最新の一覧を取得できます。")
 		}
 	}
 }

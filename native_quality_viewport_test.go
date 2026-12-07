@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"testing"
 	"time"
@@ -16,8 +17,8 @@ func TestQualityReplacementPreservesManualCommentAnchorOnlyForSameVideo(t *testi
 		n.allComments = append(n.allComments, timedComment{Body: fmt.Sprint(i), VposMs: int64(i) * 1000})
 	}
 	n.applyCommentNG(nil)
-	v := ui.NewTester(func(c *ui.Context) { b.drawNativeComments(c, n, 80*time.Second) }, 400, 320)
-	n.commentList.ScrollTo(30, ui.Start)
+	v := ui.NewTester(func() { b.drawNativeComments(n, 80*time.Second) }, 400, 320)
+	n.commentList.ScrollTo(30, s.Start)
 	v.Frame()
 	first, _ := n.commentList.Visible()
 	if first != 30 {

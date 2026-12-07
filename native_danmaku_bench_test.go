@@ -46,8 +46,8 @@ func BenchmarkDanmakuFrame(b *testing.B) {
 				ms = 30000
 			}
 			r := ui.Rect{X: 10, Y: 20, W: 960, H: 540}
-			rec := ui.NewRecorder(func(c *ui.Context) {
-				d.draw(c, r, cues, ms)
+			rec := ui.NewRecorder(func() {
+				d.draw(r, cues, ms)
 			}, ui.RecorderOptions{Width: 980, Height: 580})
 			defer rec.Close()
 			rec.Frame(0)
@@ -93,7 +93,7 @@ func checkDanmakuSequence(t *testing.T, scale float32) {
 	var d danmakuOverlay
 	r := ui.Rect{X: 13, Y: 7, W: 320, H: 180}
 	var ms int64
-	view := ui.NewTester(func(c *ui.Context) { d.draw(c, r, cues, ms) }, 420, 250)
+	view := ui.NewTester(func() { d.draw(r, cues, ms) }, 420, 250)
 	view.SetScale(scale)
 	type frame struct {
 		ms   int64

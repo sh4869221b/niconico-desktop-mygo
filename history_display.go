@@ -4,6 +4,7 @@ import (
 	"slices"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -17,9 +18,9 @@ func (b *browser) lastViewedAt(key string) time.Time {
 	return time.Time{}
 }
 
-func drawPreviousView(c *ui.Context, at time.Time) {
+func drawPreviousView(at time.Time) {
 	if !at.IsZero() {
-		ui.Text(c, "前回視聴日時："+at.Local().Format("2006-01-02 15:04")).TextColor(c.Theme().TextMuted).FontSize(12).Wrap()
+		ui.Text("前回視聴日時："+at.Local().Format("2006-01-02 15:04")).Style(s.TextColor(s.Palette.TextMuted), s.FontSize(12))
 	}
 }
 

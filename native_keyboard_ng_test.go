@@ -24,7 +24,7 @@ func TestKeyboardCanNGSelectedCommentAndFocusNext(t *testing.T) {
 	n.applyCommentNG(nil)
 	b := &browser{commentNG: commentNG{path: filepath.Join(t.TempDir(), "ng.json")}}
 	p := &playerWindow{native: n}
-	v := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560)
+	v := ui.NewTester(func() { b.drawPlayer(p) }, 960, 560)
 	for i := 0; i < 30 && !v.Focused("コメント一覧の行"); i++ {
 		v.Key(0, ui.KeyTab)
 	}
@@ -98,7 +98,7 @@ func TestNGKeepsNextCommentVisibleAfterRemovingViewport(t *testing.T) {
 	n.applyCommentNG(nil)
 	b := &browser{commentNG: commentNG{path: filepath.Join(t.TempDir(), "ng.json")}}
 	p := &playerWindow{native: n}
-	v := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560)
+	v := ui.NewTester(func() { b.drawPlayer(p) }, 960, 560)
 	for i := 0; i < 30 && !v.Focused("コメント一覧の行"); i++ {
 		v.Key(0, ui.KeyTab)
 	}

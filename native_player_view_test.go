@@ -26,8 +26,8 @@ func TestNativePlayerStartupTimeout(t *testing.T) {
 	type playback struct{ current, failed *nativePlayer }
 	newView := func() (*ui.Tester, *playback) {
 		state := &playback{}
-		view := ui.NewTester(func(c *ui.Context) {
-			if n := state.current; n != nil && n.startExpired(c) {
+		view := ui.NewTester(func() {
+			if n := state.current; n != nil && n.startExpired() {
 				state.failed, state.current = n, nil
 			}
 		}, 320, 240)
@@ -105,7 +105,7 @@ func TestNativePlayerPlaybackAndVolumeControls(t *testing.T) {
 	stream.SetVolume(defaultNativeVolume / 100.0)
 	player := &playerWindow{native: &nativePlayer{stream: stream, recorded: true}}
 	b := &browser{nativeVolume: defaultNativeVolume}
-	view := ui.NewTester(func(c *ui.Context) { b.drawPlayer(player, c) }, 960, 560)
+	view := ui.NewTester(func() { b.drawPlayer(player) }, 960, 560)
 	view.ClickAt(300, 220)
 	if stream.Playing() {
 		t.Fatal("clicking the picture did not pause")
@@ -166,7 +166,7 @@ func TestPlayerOverviewAndPublisherLeaveVideoPlaying(t *testing.T) {
 		publisher: publisherFor("user", "123", "投稿者名")}
 	p := &playerWindow{native: n}
 	b := &browser{player: p, index: -1, closed: true}
-	view := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560)
+	view := ui.NewTester(func() { b.drawPlayer(p) }, 960, 560)
 	click := func(name string) {
 		t.Helper()
 		if err := view.Click(name); err != nil {
@@ -303,7 +303,7 @@ func TestNativePlayerKeepsPlayingWithDenseOrFailedComments(t *testing.T) {
 				stagedComments: &nativeCommentData{rows: rows, cues: makeDanmakuCues(rows), notice: test.notice}}
 			p := &playerWindow{native: n}
 			b := &browser{}
-			view := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560)
+			view := ui.NewTester(func() { b.drawPlayer(p) }, 960, 560)
 			view.Advance(nativeStartTimeout + time.Second)
 			if n.stream != stream || !stream.Playing() || ctx.Err() != nil || n.status != "" {
 				t.Fatalf("comments stopped playback: %q", n.status)
@@ -337,7 +337,7 @@ func TestNativePlayerCommentMenuRemovesActiveAuthorAndRestores(t *testing.T) {
 	n.applyCommentNG(nil)
 	b := &browser{commentNG: commentNG{path: filepath.Join(t.TempDir(), "comment-ng.json")}}
 	player := &playerWindow{native: n}
-	view := ui.NewTester(func(c *ui.Context) { b.drawPlayer(player, c) }, 960, 560)
+	view := ui.NewTester(func() { b.drawPlayer(player) }, 960, 560)
 	if err := view.Click("一時停止"); err != nil {
 		t.Fatal(err)
 	}
@@ -399,7 +399,7 @@ func TestPlayerDanmakuControls(t *testing.T) {
 	}
 	p := &playerWindow{native: n}
 	b := &browser{}
-	view := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 760, 420)
+	view := ui.NewTester(func() { b.drawPlayer(p) }, 760, 420)
 	click := func(label string) {
 		t.Helper()
 		if err := view.Click(label); err != nil {

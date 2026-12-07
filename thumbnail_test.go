@@ -279,9 +279,10 @@ func TestCatalogRendersThumbnailInLightAndDark(t *testing.T) {
 			closed:      true,
 		}
 		app.thumbnails.store(target, ui.NewBitmap(preview))
-		view := ui.NewTester(func(c *ui.Context) {
+		view := ui.NewTester(func() {
+			c := ui.Current()
 			c.SetTheme(theme)
-			app.draw(c)
+			app.draw()
 		}, 640, 520)
 		rendered := view.Image()
 		found := false

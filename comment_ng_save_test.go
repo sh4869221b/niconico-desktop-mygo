@@ -33,7 +33,7 @@ func TestNGMenuDoesNotWaitForStorageAndCommitsEditsInOrder(t *testing.T) {
 	n.applyCommentNG(nil)
 	p := &playerWindow{native: n, title: "Fixture"}
 	b.player = p
-	view := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560)
+	view := ui.NewTester(func() { b.drawPlayer(p) }, 960, 560)
 
 	unlock := holdLibraryTestLock(t, path)
 	chooseFixtureNG(t, view, "Block this author")
@@ -69,7 +69,7 @@ func TestNGMenuDoesNotWaitForStorageAndCommitsEditsInOrder(t *testing.T) {
 		!slices.Equal(newPlayer.commentRows, []int{0, 1}) || !b.requestCommentNGClose() {
 		t.Fatalf("second commit did not remove only its target or finish close: %v", err)
 	}
-	settings := ui.NewTester(func(c *ui.Context) { b.drawCommentNG(c, &b.settingsNG) }, 600, 320)
+	settings := ui.NewTester(func() { b.drawCommentNG(&b.settingsNG) }, 600, 320)
 	if !settings.HasText("ユーザーID 456") || settings.HasText("ユーザーID 123") {
 		t.Fatal("settings view did not use the committed NG state")
 	}
@@ -94,7 +94,7 @@ func TestAsyncNGSaveFailureLeavesRowsAndAllowsExplicitRetry(t *testing.T) {
 	p := &playerWindow{native: n}
 	b := &browser{commentNG: commentNG{path: path}, player: p}
 	receive := startNGSaveTest(t, b)
-	view := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560)
+	view := ui.NewTester(func() { b.drawPlayer(p) }, 960, 560)
 	chooseFixtureNG(t, view, "Block this author")
 	receive()
 	view.Frame()
