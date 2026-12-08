@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/egoist/mygo v0.11.1
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 )
 
 require (
