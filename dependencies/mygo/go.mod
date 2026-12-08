@@ -10,7 +10,7 @@ require (
 	github.com/mewkiz/flac v1.0.14
 	github.com/tphakala/go-aac v0.7.1
 	go.digitalxero.dev/rpm v0.3.4
-	golang.org/x/image v0.46.0
+	golang.org/x/image v0.48.0
 	golang.org/x/net v0.59.0
 	golang.org/x/text v0.43.0
 )
