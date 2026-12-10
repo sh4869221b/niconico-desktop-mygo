@@ -18,7 +18,9 @@ if (-not $Cpu -and -not $PSBoundParameters.ContainsKey('Adapter')) {
 if (-not [System.IO.Path]::IsPathFullyQualified($FFmpeg)) {
     throw 'Pass the absolute path to the installed ffmpeg.exe, with ffprobe.exe in the same folder.'
 }
-$Executable = (Get-Item -LiteralPath $FFmpeg).FullName
+$File = Get-Item -LiteralPath $FFmpeg -ErrorAction SilentlyContinue
+if ($null -eq $File -or $File.PSIsContainer) { throw 'The selected FFmpeg executable is unavailable.' }
+$Executable = $File.FullName
 $TestExe = Join-Path $PSScriptRoot 'mygo-guest-fixture.test.exe'
 foreach ($Line in Get-Content -LiteralPath (Join-Path $PSScriptRoot 'SHA256SUMS.txt')) {
     if ($Line -notmatch '^([A-Fa-f0-9]{64})  ([A-Za-z0-9_.-]+)$') { throw 'Invalid fixture checksum list.' }

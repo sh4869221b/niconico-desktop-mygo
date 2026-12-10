@@ -58,8 +58,12 @@ func (g *guestPlaybackFixture) tick(t *testing.T, n *nativePlayer, gpu *gpuFixtu
 		if duration <= 0 {
 			return
 		}
-		if duration < 20*time.Second || duration > 180*time.Second {
-			t.Log("stage=guest-result outcome=duration-out-of-scope")
+		// MF may report the final video timestamp instead of the
+		// container duration. Allow the same small tolerance used
+		// when matching the three reported durations.
+		const durationTolerance = 150 * time.Millisecond
+		if duration < 20*time.Second-durationTolerance || duration > 180*time.Second+durationTolerance {
+			t.Logf("stage=guest-result outcome=duration-out-of-scope duration_ms=%d", duration.Milliseconds())
 			closeFixture(errors.New("guest fixture needs a known duration from 20 to 180 seconds"))
 			return
 		}

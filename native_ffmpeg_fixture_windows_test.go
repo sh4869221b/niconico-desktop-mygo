@@ -86,6 +86,9 @@ func testFFmpegPlaybackFixture(t *testing.T, guest *guestPlaybackFixture) {
 		queue := "unavailable"
 		if backend.kind == nativeBackendFFmpeg {
 			path, queue = "ffmpeg-cpu", "ffmpeg-wasapi"
+			if guest.local && os.Getenv("MYGO_FFMPEG_FIXTURE_AUDIO_CLOCK") == "simulated" {
+				queue = "ffmpeg-simulated"
+			}
 			if gpu != nil && gpu.required {
 				path = "ffmpeg-d3d11va-required"
 			}
