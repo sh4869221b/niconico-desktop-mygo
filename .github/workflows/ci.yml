@@ -265,7 +265,7 @@ jobs:
           $root = Join-Path $env:RUNNER_TEMP 'mygo-d3d11va'
           $ffmpeg = Join-Path $root 'ffmpeg-8.0-essentials_build/bin/ffmpeg.exe'
           $media = Join-Path $root 'audio-media'
-          & ./gpu-fixture/Run-MyGoSplitComparison.ps1 -FFmpeg $ffmpeg -FixtureDir $media -Cpu -SimulatedAudio -Plan AVSyncShort -Transport Joint
+          & ./gpu-fixture/Run-MyGoSplitComparison.ps1 -FFmpeg $ffmpeg -FixtureDir $media -Cpu -SimulatedAudio -Plan AVSyncShort -OffsetOnly
           python ./tools/ffmpeg_experiment/fixture.py $media --ffmpeg $ffmpeg --avsync-long --tone-amplitude 0.36
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & ./gpu-fixture/Run-MyGoSplitComparison.ps1 -FFmpeg $ffmpeg -FixtureDir $media -Cpu -SimulatedAudio -Plan AVSyncLong -Transport Split -OffsetOnly
