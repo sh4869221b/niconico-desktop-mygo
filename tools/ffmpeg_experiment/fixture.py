@@ -11,6 +11,7 @@ def encode(ffmpeg, root, name, color, size, fps, offset_seconds=0, video_only=Fa
     video = f"color=c={color}:s={size}:r={fps}:d={duration}"
     flash = "drawbox=color=white:t=fill:enable='lt(mod(t,1),0.1)'"
     tone = rf"aevalsrc=if(lt(mod(t\,1)\,0.1)\,0.18*sin(2*PI*880*t)\,0):s=48000:d={duration-offset_seconds}"
+    segment_seconds = 3 if duration > 20 else 2
     if duration > 20:
         flash = "drawbox=color=blue:t=fill:enable='gte(t,177)'," + flash
     audio_input = [] if video_only else ["-itsoffset", str(offset_seconds), "-f", "lavfi", "-i", tone]
@@ -18,9 +19,9 @@ def encode(ffmpeg, root, name, color, size, fps, offset_seconds=0, video_only=Fa
     subprocess.run(
         [ffmpeg, "-v", "error", "-nostdin", "-f", "lavfi", "-i", video,
          *audio_input, "-vf", flash, "-c:v", "libx264", "-preset", "veryfast",
-         "-threads:v", "2", "-g", str(2*fps), "-sc_threshold", "0", "-pix_fmt", "yuv420p",
+         "-threads:v", "2", "-g", str(segment_seconds * fps), "-sc_threshold", "0", "-pix_fmt", "yuv420p",
          *audio_output, "-f", "hls", "-hls_segment_type", "fmp4",
-         "-hls_time", "2", "-hls_playlist_type", "vod", "index.m3u8"],
+         "-hls_time", str(segment_seconds), "-hls_playlist_type", "vod", "index.m3u8"],
         check=True, cwd=target,
     )
 

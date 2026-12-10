@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
-	"path/filepath"
 	"testing"
 	"time"
 )
@@ -33,7 +32,8 @@ func TestFFmpegHLSPreservesAudioOffsetAcrossBoundaryAndSeek(t *testing.T) {
 		"-vf", "drawbox=color=white:t=fill:enable='lt(mod(t,1),0.09)'", "-c:v", "libx264", "-threads:v", "1",
 		"-g", "30", "-sc_threshold", "0", "-c:a", "aac", "-f", "hls", "-hls_segment_type", "fmp4", "-hls_time", "1",
 		"-hls_playlist_type", "vod", "-var_stream_map", "v:0,agroup:sound a:0,agroup:sound,default:yes", "-master_pl_name", "index.m3u8",
-		"-hls_segment_filename", filepath.Join(dir, "part%v_%d.m4s"), filepath.Join(dir, "variant%v.m3u8"))
+		"-hls_segment_filename", "part%v_%d.m4s", "variant%v.m3u8")
+	cmd.Dir = dir // Relative filenames in the playlist are portable across OSes.
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("generate synthetic timing HLS: %v (%s)", err, output)
 	}

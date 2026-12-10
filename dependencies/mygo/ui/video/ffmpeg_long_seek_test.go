@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
-	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,7 +26,8 @@ func TestFFmpegLongHLSSeekAcrossBoundary(t *testing.T) {
 		"-vf", "drawbox=color=blue:t=fill:enable='gte(t,177)'", "-c:v", "libx264",
 		"-preset", "ultrafast", "-pix_fmt", "yuv420p", "-threads:v", "1", "-g", "72", "-sc_threshold", "0",
 		"-f", "hls", "-hls_segment_type", "fmp4", "-hls_time", "3", "-hls_playlist_type", "vod",
-		"-hls_segment_filename", filepath.Join(dir, "part_%d.m4s"), filepath.Join(dir, "index.m3u8"))
+		"-hls_segment_filename", "part_%d.m4s", "index.m3u8")
+	cmd.Dir = dir // Relative filenames in the playlist are portable across OSes.
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("generate long synthetic HLS: %v (%s)", err, output)
 	}
