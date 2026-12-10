@@ -23,6 +23,7 @@ import (
 // first picture reported as shown by MyGo, while Rendered counts GPU writes.
 type D3D11MPVStats struct {
 	GPU                                  MPVFixturePath
+	Epochs                               MPVEpochEvidence
 	Version, Decoder, AudioOut, VideoOut string
 	FirstPresented                       bool
 	RasterRequests                       uint64
@@ -49,7 +50,7 @@ type MPVFixturePlayback struct {
 }
 
 func OpenD3D11MPVFixture(port uint16, dll string) (*MPVFixturePlayback, error) {
-	return openMPVFixture(port, dll, "")
+	return openMPVFixture(port, dll, "", false)
 }
 
 // OpenD3D11MPVGPUFixture accepts only the three diagnostic decoder policies.
@@ -57,15 +58,21 @@ func OpenD3D11MPVGPUFixture(port uint16, dll, policy string) (*MPVFixturePlaybac
 	if policy != "d3d11va" && policy != "d3d11va-copy" && policy != "no" {
 		return nil, errors.New("libmpv: invalid hardware policy")
 	}
-	return openMPVFixture(port, dll, policy)
+	return openMPVFixture(port, dll, policy, false)
 }
 
-func openMPVFixture(port uint16, dll, policy string) (*MPVFixturePlayback, error) {
+// OpenD3D11MPVEOSFixture uses the same native hardware route as the GPU
+// control, and samples only a generated corner marker across the four phases.
+func OpenD3D11MPVEOSFixture(port uint16, dll string) (*MPVFixturePlayback, error) {
+	return openMPVFixture(port, dll, "d3d11va", true)
+}
+
+func openMPVFixture(port uint16, dll, policy string, epochs bool) (*MPVFixturePlayback, error) {
 	if port == 0 {
 		return nil, errors.New("libmpv: invalid fixture port")
 	}
 	url := fmt.Sprintf("http://127.0.0.1:%d/master.m3u8", port)
-	e, err := newMPVEngine(url, dll, policy)
+	e, err := newMPVEngine(url, dll, policy, epochs)
 	if err != nil {
 		return nil, err
 	}
@@ -84,6 +91,8 @@ type mpvEngine struct {
 	renderWake, stopRender chan struct{}
 
 	// Only the render worker accesses the immediate context and unpublished slot.
+	epochFixture          bool
+	epochStart, epochLast time.Time // render worker only
 	markerAttempts        [3]uint8
 	lastMarkerPosition    [3]time.Duration
 	gpuFixture            bool
@@ -140,7 +149,7 @@ type MPVFixtureSetupError struct {
 
 func (f *MPVFixtureSetupError) Error() string { return "libmpv fixture setup: " + f.Stage }
 
-func newMPVEngine(url, dll, policy string) (engine *mpvEngine, setupErr error) {
+func newMPVEngine(url, dll, policy string, epochs bool) (engine *mpvEngine, setupErr error) {
 	stage := "pinned-library"
 	var e *mpvEngine
 	if policy != "" {
@@ -173,6 +182,7 @@ func newMPVEngine(url, dll, policy string) (engine *mpvEngine, setupErr error) {
 		}
 	}()
 	e.gpuFixture = policy != ""
+	e.epochFixture = epochs
 	if policy == "" {
 		policy = "d3d11va"
 	}
@@ -399,8 +409,13 @@ func (e *mpvEngine) draw(i, w, h int) {
 		e.mu.Unlock()
 	}
 	status := e.renderTarget(f.tex)
+	phase := -1
 	if status >= 0 {
-		e.probeFixtureMarker(f, startedAfterSeek)
+		if e.epochFixture {
+			phase = e.probeEpoch(f)
+		} else {
+			e.probeFixtureMarker(f, startedAfterSeek)
+		}
 	}
 	syncStatus := call(f.mutex, keyedReleaseSync, 0)
 	if err := mpvCheck("render", status); err != nil {
@@ -415,7 +430,18 @@ func (e *mpvEngine) draw(i, w, h int) {
 	e.mu.Lock()
 	e.latest = i
 	e.stats.Rendered++
-	if e.gpuFixture && e.started {
+	if phase >= 0 && e.started {
+		p := &e.stats.Epochs.Phases[phase]
+		if !p.Seen {
+			p.Seen = true
+			p.WallMS = time.Since(e.epochStart).Milliseconds()
+			p.PositionKnown, p.PositionMS = e.positionKnown, e.stats.Position.Milliseconds()
+		}
+		if p.Decode.Class() == "unknown" && e.decode.Class() != "unknown" {
+			p.Decode = e.decode
+		}
+	}
+	if e.gpuFixture && !e.epochFixture && e.started {
 		// Sample only after a verified marker and a released GPU write in
 		// the corresponding playback phase. Missing property evidence
 		// leaves decode unknown independently of the picture check.

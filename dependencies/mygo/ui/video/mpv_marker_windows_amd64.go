@@ -47,27 +47,10 @@ func (e *mpvEngine) probeFixtureMarker(f *sharedFrame, startedAfterSeek bool) {
 	e.mu.Lock()
 	e.stats.GPU.ProbeAttempts++
 	e.mu.Unlock()
-	desc := texture2DDesc{Width: 1, Height: 1, MipLevels: 1, ArraySize: 1, Format: 87, SampleCount: 1, Usage: 3, CPUAccessFlags: 0x20000}
-	var stage uintptr
-	if failed(call(e.dev, devCreateTexture2D, uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&stage)))) {
+	pixel, ok := e.fixturePixel(f)
+	if !ok {
 		return
 	}
-	defer free(&stage)
-	box := [6]uint32{8, 8, 0, 9, 9, 1}
-	const copySubresourceRegion = 46
-	call(e.ctx, copySubresourceRegion, stage, 0, 0, 0, 0, f.tex, 0, uintptr(unsafe.Pointer(&box)))
-	var mapped struct {
-		data                 uintptr
-		rowPitch, depthPitch uint32
-	}
-	if failed(call(e.ctx, ctxMap, stage, 0, 1, 0, uintptr(unsafe.Pointer(&mapped)))) {
-		return
-	}
-	defer call(e.ctx, ctxUnmap, stage, 0)
-	if mapped.data == 0 || mapped.rowPitch < 4 {
-		return
-	}
-	pixel := *(*[4]byte)(cptr(mapped.data))
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.stats.GPU.ProbeReadBytes += 4
@@ -89,4 +72,60 @@ func (e *mpvEngine) probeFixtureMarker(f *sharedFrame, startedAfterSeek bool) {
 	} else {
 		e.stats.MarkerBlue = pixel[0] > 160 && pixel[2] < 90 && pixel[1] < 90
 	}
+}
+
+// fixturePixel copies one generated texel while the producer holds the slot.
+func (e *mpvEngine) fixturePixel(f *sharedFrame) ([4]byte, bool) {
+	desc := texture2DDesc{Width: 1, Height: 1, MipLevels: 1, ArraySize: 1, Format: 87, SampleCount: 1, Usage: 3, CPUAccessFlags: 0x20000}
+	var stage uintptr
+	if failed(call(e.dev, devCreateTexture2D, uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&stage)))) {
+		return [4]byte{}, false
+	}
+	defer free(&stage)
+	box := [6]uint32{8, 8, 0, 9, 9, 1}
+	const copySubresourceRegion = 46
+	call(e.ctx, copySubresourceRegion, stage, 0, 0, 0, 0, f.tex, 0, uintptr(unsafe.Pointer(&box)))
+	var mapped struct {
+		data                 uintptr
+		rowPitch, depthPitch uint32
+	}
+	if failed(call(e.ctx, ctxMap, stage, 0, 1, 0, uintptr(unsafe.Pointer(&mapped)))) {
+		return [4]byte{}, false
+	}
+	defer call(e.ctx, ctxUnmap, stage, 0)
+	if mapped.data == 0 || mapped.rowPitch < 4 {
+		return [4]byte{}, false
+	}
+	return *(*[4]byte)(cptr(mapped.data)), true
+}
+
+// Wall-time sampling remains active if the demux cursor rewinds or sticks.
+// A missed phase remains unobserved. Never use this probe on service media.
+func (e *mpvEngine) probeEpoch(f *sharedFrame) int {
+	if f.w != 1280 || f.h != 720 {
+		return -1
+	}
+	now := time.Now()
+	if e.epochStart.IsZero() {
+		e.epochStart = now
+	}
+	if now.Sub(e.epochLast) < 250*time.Millisecond {
+		return -1
+	}
+	e.mu.Lock()
+	if e.stats.Epochs.Attempts >= 64 {
+		e.mu.Unlock()
+		return -1
+	}
+	e.stats.Epochs.Attempts++
+	e.mu.Unlock()
+	e.epochLast = now
+	p, ok := e.fixturePixel(f)
+	if !ok {
+		return -1
+	}
+	e.mu.Lock()
+	e.stats.Epochs.ReadBytes += 4
+	e.mu.Unlock()
+	return MPVEpochColor(p)
 }

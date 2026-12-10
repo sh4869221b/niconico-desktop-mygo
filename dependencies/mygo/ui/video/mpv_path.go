@@ -73,3 +73,28 @@ func (p MPVFixturePath) CommonClass() string {
 	}
 	return pre
 }
+
+// MPVEpochEvidence belongs exclusively to the generated discontinuity diagnostic.
+type MPVEpochEvidence struct {
+	Attempts, ReadBytes int
+	Phases              [4]struct {
+		Seen, PositionKnown bool
+		WallMS, PositionMS  int64
+		Decode              MPVDecodeSample
+	}
+}
+
+func MPVEpochColor(bgra [4]byte) int {
+	b, g, r := bgra[0], bgra[1], bgra[2]
+	switch {
+	case r > 160 && g < 90 && b < 90:
+		return 0
+	case b > 160 && g < 90 && r < 90:
+		return 1
+	case g > 160 && r < 90 && b < 90:
+		return 2
+	case r > 160 && g > 160 && b < 90:
+		return 3
+	}
+	return -1
+}

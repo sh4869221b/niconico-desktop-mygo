@@ -16,12 +16,25 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: go.mod
-      - name: Install test tools in the runner
+      - name: Prepare portable tools in the temporary runner directory
         shell: pwsh
         run: |
-          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
-            choco install ffmpeg --no-progress -y
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue) -or -not (Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+            $tools = Join-Path $env:RUNNER_TEMP 'eos-portable'
+            New-Item -ItemType Directory $tools | Out-Null
+            $archive = Join-Path $tools 'encoder.zip'
+            Invoke-WebRequest 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip' -OutFile $archive
+            if ((Get-FileHash $archive).Hash -ne 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd') { throw 'Unexpected portable tool hash' }
+            $zip = [IO.Compression.ZipFile]::OpenRead($archive)
+            try {
+              foreach ($exe in 'ffmpeg.exe','ffprobe.exe') {
+                $entries = @($zip.Entries | Where-Object { $_.FullName -like "*/bin/$exe" })
+                if ($entries.Count -ne 1) { throw 'Missing portable tool' }
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($entries[0], (Join-Path $tools $exe))
+              }
+            } finally { $zip.Dispose() }
+            $tools >> $env:GITHUB_PATH
+            $env:Path = "$tools;$env:Path"
           }
           ffmpeg -version | Select-Object -First 1
           $dir = Join-Path $env:RUNNER_TEMP 'mpv042'
@@ -96,3 +109,42 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: pwsh
         run: ./internal/mpvfixture/run_gpu_checks.ps1 -Executable "$env:RUNNER_TEMP/fixture.exe"
+
+      - name: Compare identical packets through the relay and the exact Windows DLL
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          go test -mod=readonly -count=1 -tags mygo_experiment_mpv -v -run '^TestEOS' .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Exercise pinned EOS entry point with bounded synthetic input
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'eos-kit'
+          New-Item -ItemType Directory $dir | Out-Null
+          $hash = python internal/mpvfixture/eos_generate.py "$dir/MyGo-eos-controls.zip"
+          if ($LASTEXITCODE -or $hash -notmatch '^[a-f0-9]{64}$') { throw 'Fixture generation failed' }
+          go build -mod=readonly -trimpath -tags mygo_experiment_mpv -ldflags "-X main.eosFixtureSHA=$hash" -o "$dir/MyGo-eos.exe" .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$dir/MyGo-eos.exe" --libmpv-eos-fixture invalid
+          if ($LASTEXITCODE -ne 2) { throw 'Accepted invalid scenario' }
+          foreach ($arm in 'control', 'rewind') {
+            $out=Join-Path $dir "$arm.json"
+            $proc=Start-Process "$dir/MyGo-eos.exe" -ArgumentList '--libmpv-eos-fixture',$arm -NoNewWindow -PassThru -RedirectStandardOutput $out
+            if (-not $proc.WaitForExit(40000)) { $proc.Kill(); throw 'Unbounded EOS trial' }
+            $r=Get-Content -LiteralPath $out -Raw | ConvertFrom-Json
+            if ($r.Case -ne $arm -or $r.GPU.AssetSHA256 -ne $hash) { throw 'Wrong input receipt' }
+            $r | ConvertTo-Json -Compress -Depth 8
+            if ($r.Stop -eq 'backend-setup' -and $r.GPU.SetupStage) {
+              if ($proc.ExitCode -ne 1 -or $r.NativeGPUAndOverlay) { throw 'Unqualified adapter accepted' }
+              continue
+            }
+            $expected=if ($arm -eq 'rewind') {'six-second-cursor'} else {'twelve-second-cursor'}
+            if ($r.EOFCursor -ne $expected -or -not $r.Released) { throw 'Unexpected native window terminal observation' }
+            if ($r.PlaybackGate -eq 'unknown') {
+              if ($proc.ExitCode -ne 1) { throw 'Incomplete run accepted' }
+            } elseif ($arm -eq 'rewind') {
+              if ($proc.ExitCode -ne 3 -or $r.PlaybackGate -ne 'early-cursor-reproduced') { throw 'Short cursor misclassified' }
+            } elseif ($proc.ExitCode -ne 0 -or $r.PlaybackGate -ne 'twelve-second-media-observed') { throw 'Control misclassified' }
+          }
+          exit 0

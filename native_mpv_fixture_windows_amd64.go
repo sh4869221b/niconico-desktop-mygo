@@ -22,6 +22,24 @@ import (
 const mpvFixtureBuilt = true
 
 func runMPVFixture(args []string) bool {
+	if len(args) > 0 && (args[0] == "--libmpv-eos-fixture" || strings.HasPrefix(args[0], "--libmpv-eos-fixture=")) {
+		if len(args) != 2 || args[0] != "--libmpv-eos-fixture" || !eosCase(args[1]) {
+			fmt.Fprintln(os.Stderr, "--libmpv-eos-fixture control|rewind|offset|declaration")
+			os.Exit(2)
+		}
+		var r eosReceipt
+		r.Result = runMPVFixtureWindow(args[1], "", &r)
+		r.classify()
+		_ = json.NewEncoder(os.Stdout).Encode(r)
+		// A reproduced short cursor is a diagnostic finding, never playback success.
+		if r.PlaybackGate == "early-cursor-reproduced" {
+			os.Exit(3)
+		}
+		if r.PlaybackGate != "twelve-second-media-observed" {
+			os.Exit(1)
+		}
+		return true
+	}
 	if len(args) > 0 && (args[0] == "--libmpv-gpu-fixture" || strings.HasPrefix(args[0], "--libmpv-gpu-fixture=")) {
 		if len(args) != 2 || args[0] != "--libmpv-gpu-fixture" {
 			invalidGPUArgs()
@@ -29,7 +47,7 @@ func runMPVFixture(args []string) bool {
 		if _, ok := mpvfixture.GPUOption(args[1]); !ok {
 			invalidGPUArgs()
 		}
-		r := runMPVFixtureWindow(mpvfixture.CommonGPU, args[1])
+		r := runMPVFixtureWindow(mpvfixture.CommonGPU, args[1], nil)
 		qualification := r.QualifyGPU()
 		_ = json.NewEncoder(os.Stdout).Encode(struct {
 			mpvfixture.Result
@@ -48,7 +66,7 @@ func runMPVFixture(args []string) bool {
 		fmt.Fprintln(os.Stderr, "--libmpv-fixture balanced|timestamp-reset")
 		os.Exit(2)
 	}
-	report := runMPVFixtureWindow(args[1], "")
+	report := runMPVFixtureWindow(args[1], "", nil)
 	_ = json.NewEncoder(os.Stdout).Encode(struct {
 		mpvfixture.Result
 		PictureOK, WASAPIClockOK bool
@@ -66,14 +84,24 @@ func invalidGPUArgs() {
 	os.Exit(2)
 }
 
-func runMPVFixtureWindow(scenario, mode string) mpvfixture.Result {
+func runMPVFixtureWindow(scenario, mode string, evidence *eosReceipt) mpvfixture.Result {
 	r := mpvfixture.Result{Case: scenario, Stop: "fixture-setup"}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var hls *mpvfixture.Server
 	var err error
 	option, gpu := mpvfixture.GPUOption(mode)
-	if gpu {
+	var port uint16
+	if evidence != nil {
+		s, err := openPinnedEOS(scenario)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "pinned fixture unavailable")
+			return r
+		}
+		defer s.server.Close()
+		port = s.port
+		r.GPU.Requested, r.GPU.AssetSHA256 = "native", eosFixtureSHA
+	} else if gpu {
 		r.GPU.Requested = mode
 		hls, err = mpvfixture.OpenCommon(ctx)
 	} else {
@@ -83,12 +111,16 @@ func runMPVFixtureWindow(scenario, mode string) mpvfixture.Result {
 		fmt.Fprintln(os.Stderr, err)
 		return r
 	}
-	defer hls.Close()
-	r.GPU.AssetSHA256 = hls.Digest
+	if hls != nil {
+		defer hls.Close()
+		r.GPU.AssetSHA256 = hls.Digest
+		port = hls.Port
+	}
 
 	var playback *video.MPVFixturePlayback
 	var timer *time.Timer
 	var finished bool
+	var firstPicture time.Time
 	finish := func(reason string) {
 		if finished {
 			return
@@ -103,6 +135,9 @@ func runMPVFixtureWindow(scenario, mode string) mpvfixture.Result {
 		}
 		d, t := playback.Stats(), playback.Terminal()
 		r.GPU.Path = d.GPU
+		if evidence != nil {
+			evidence.Epochs = d.Epochs
+		}
 		r.SourceWidth, r.SourceHeight = d.SourceWidth, d.SourceHeight
 		r.Width, r.Height, r.RenderWrites, r.RasterRequests = d.Width, d.Height, d.Rendered, d.RasterRequests
 		r.FirstImagePresented, r.MarkerRed, r.MarkerBlue = d.FirstPresented, d.MarkerRed, d.MarkerBlue
@@ -115,10 +150,12 @@ func runMPVFixtureWindow(scenario, mode string) mpvfixture.Result {
 	}
 	mygo.App.SetName("MyGo libmpv synthetic fixture")
 	mygo.App.WhenReady(func() {
-		if gpu {
-			playback, err = video.OpenD3D11MPVGPUFixture(hls.Port, os.Getenv("MYGO_LIBMPV_DLL"), option)
+		if evidence != nil {
+			playback, err = video.OpenD3D11MPVEOSFixture(port, os.Getenv("MYGO_LIBMPV_DLL"))
+		} else if gpu {
+			playback, err = video.OpenD3D11MPVGPUFixture(port, os.Getenv("MYGO_LIBMPV_DLL"), option)
 		} else {
-			playback, err = video.OpenD3D11MPVFixture(hls.Port, os.Getenv("MYGO_LIBMPV_DLL"))
+			playback, err = video.OpenD3D11MPVFixture(port, os.Getenv("MYGO_LIBMPV_DLL"))
 		}
 		if err != nil {
 			var setup *video.MPVFixtureSetupError
@@ -151,6 +188,9 @@ func runMPVFixtureWindow(scenario, mode string) mpvfixture.Result {
 					return
 				}
 				pos := s.Position()
+				if evidence != nil && firstPicture.IsZero() && playback.Stats().FirstPresented {
+					firstPicture = time.Now()
+				}
 				if drawSyntheticMPV(c, n, pos) {
 					r.OverlayBuilds++
 					if gpu && resumed && pos >= 13*time.Second {
@@ -181,6 +221,10 @@ func runMPVFixtureWindow(scenario, mode string) mpvfixture.Result {
 					// read a zero END_FILE reason as an event that has not arrived.
 					if terminalAt.IsZero() {
 						terminalAt = time.Now()
+						if evidence != nil && !firstPicture.IsZero() {
+							evidence.StartToTerminalKnown = true
+							evidence.FirstPictureToTerminalMS = terminalAt.Sub(firstPicture).Milliseconds()
+						}
 					}
 					if time.Since(terminalAt) >= 250*time.Millisecond {
 						finish("terminal")

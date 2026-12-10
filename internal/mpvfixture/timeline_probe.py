@@ -53,13 +53,29 @@ def probe(path, port):
         end_reason = end_error = None
         audio_min = audio_max = None
         last_audio = position_with_audio = None
+        first_restart = None
+        first_pos = last_pos = max_pos = None
+        backward = 0
+        start_offset = None
         audio_samples = 0
         deadline = time.monotonic() + 22
         while time.monotonic() < deadline:
             ev = event(h, 0.02).contents
+            if ev.event_id == 21 and first_restart is None:  # MPV_EVENT_PLAYBACK_RESTART
+                first_restart = time.monotonic()
             if ev.event_id == 7 and ev.data:
                 end = c.cast(ev.data, c.POINTER(EndFile)).contents
                 end_reason, end_error = end.reason, end.error
+            pos = prop("time-pos", 5, real)
+            if pos is not None:
+                if first_pos is None:
+                    first_pos = pos
+                if last_pos is not None and last_pos - pos > 0.25:
+                    backward += 1
+                max_pos = max(pos, max_pos) if max_pos is not None else pos
+                last_pos = pos
+            if start_offset is None:
+                start_offset = prop("demuxer-start-time", 5, real)
             audio = prop("audio-pts", 5, real)
             if audio is not None:
                 audio_samples += 1
@@ -70,6 +86,8 @@ def probe(path, port):
             eof = prop("eof-reached", 3, flag)
             if eof == 1 or end_reason is not None:
                 return dict(eof=eof, end_reason=end_reason, end_error=end_error,
+                            restart_to_eof_s=None if first_restart is None else time.monotonic()-first_restart,
+                            demux_start=start_offset, first_pos=first_pos, max_pos=max_pos, position_rewinds=backward,
                             position=prop("time-pos", 5, real), duration=prop("duration", 5, real),
                             audio_min=audio_min, audio_max=audio_max, audio_samples=audio_samples,
                             last_audio=last_audio, position_with_audio=position_with_audio)
