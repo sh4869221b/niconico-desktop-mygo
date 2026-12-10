@@ -13,11 +13,15 @@ type avTimeMark struct {
 	spanMS  float64
 }
 
-type avPair struct{ mediaMS, deltaMS, spanMS float64 }
+type avPair struct {
+	mediaMS, deltaMS, spanMS float64
+	presentQPC, toneQPC      int64
+}
 
 // A tone is assigned only if both sides have exactly one eligible partner
 // within the sub-second search window. Missing/duplicate observations remain
-// visible. Delays outside the matching window are unverified, not clamped.
+// visible. A periodic marker measures phase around the declared fixture offset;
+// it cannot distinguish a shift by a whole marker period.
 func pairFixtureAV(frames []avTimeMark, tones []int64, expectedMS float64) []avPair {
 	frameChoices := make([]int, len(frames))
 	toneChoices := make([]int, len(tones))
@@ -35,7 +39,7 @@ func pairFixtureAV(frames []avTimeMark, tones []int64, expectedMS float64) []avP
 	var pairs []avPair
 	for i, f := range frames {
 		if j := partners[i]; frameChoices[i] == 1 && toneChoices[j] == 1 {
-			pairs = append(pairs, avPair{f.mediaMS, float64(tones[j]-f.qpc) / 10_000, f.spanMS})
+			pairs = append(pairs, avPair{f.mediaMS, float64(tones[j]-f.qpc) / 10_000, f.spanMS, f.qpc, tones[j]})
 		}
 	}
 	return pairs
@@ -45,11 +49,11 @@ func TestFixtureAVPairsQPCOffsetAndLeavesAmbiguousEventsUnpaired(t *testing.T) {
 	frames := []avTimeMark{{30_000_000, 3000, 4}, {40_000_000, 4000, 2}, {50_000_000, 5000, 0}, {60_000_000, 6000, 0}}
 	tones := []int64{32_510_000, 42_450_000, 52_400_000, 52_700_000}
 	got := pairFixtureAV(frames, tones, 250)
-	if len(got) != 2 || got[0] != (avPair{3000, 251, 4}) || got[1] != (avPair{4000, 245, 2}) {
+	if len(got) != 2 || got[0] != (avPair{3000, 251, 4, 30_000_000, 32_510_000}) || got[1] != (avPair{4000, 245, 2, 40_000_000, 42_450_000}) {
 		t.Fatalf("incorrect QPC pairing: %+v", got)
 	}
 	got = pairFixtureAV([]avTimeMark{{30_000_000, 177000, 0}}, []int64{29_900_000}, 0)
-	if len(got) != 1 || got[0] != (avPair{177000, -10, 0}) {
+	if len(got) != 1 || got[0] != (avPair{177000, -10, 0, 30_000_000, 29_900_000}) {
 		t.Fatalf("lost signed boundary-seek offset: %+v", got)
 	}
 }
@@ -152,8 +156,8 @@ func reportFixturePresents(t *testing.T, frames []avPresent, tones []int64, audi
 		var deltas []float64
 		for _, pair := range pairs {
 			deltas = append(deltas, pair.deltaMS)
-			t.Logf("av-pair phase=%s media_ms=%.3f tone_minus_present_mid_ms=%.3f dxgi_bracket_ms=[%.3f,%.3f] expected_ms=%+.0f residual_ms=%+.3f",
-				phase.name, pair.mediaMS, pair.deltaMS, pair.deltaMS-pair.spanMS/2, pair.deltaMS+pair.spanMS/2, expected, pair.deltaMS-expected)
+			t.Logf("av-pair phase=%s media_ms=%.3f present_mid_qpc_100ns=%d tone_qpc_100ns=%d tone_minus_present_mid_ms=%.3f dxgi_bracket_ms=[%.3f,%.3f] expected_ms=%+.0f residual_ms=%+.3f",
+				phase.name, pair.mediaMS, pair.presentQPC, pair.toneQPC, pair.deltaMS, pair.deltaMS-pair.spanMS/2, pair.deltaMS+pair.spanMS/2, expected, pair.deltaMS-expected)
 		}
 		if len(pairs) < phase.minimum {
 			t.Logf("av-sync phase=%s status=unverified reason=insufficient-unambiguous-tone-pairs pairs=%d flashes=%d", phase.name, len(pairs), len(s.markers))

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"syscall"
@@ -174,7 +175,7 @@ func openFixtureAV(t *testing.T, mode, set string) *fixtureAVSession {
 				return err
 			}
 			mu.Lock()
-			frames := presents
+			frames := slices.Clone(presents)
 			bad := overflow
 			mu.Unlock()
 			if bad {
