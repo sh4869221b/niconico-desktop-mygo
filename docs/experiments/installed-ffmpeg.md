@@ -29,9 +29,9 @@ try {
   $env:APPDATA = $env:LOCALAPPDATA = Join-Path $parent 'isolated-profile'
   New-Item -ItemType Directory $env:APPDATA | Out-Null
   Remove-Item Env:MYGO_FFMPEG_FIXTURE_EXECUTABLE -ErrorAction SilentlyContinue
-  .\mygo-ffmpeg-fixture.test.exe -test.run '^TestFFmpegPlaybackFixture$' -test.v -test.timeout=10m
+  .\mygo-ffmpeg-fixture.test.exe '-test.run=^TestFFmpegPlaybackFixture$' '-test.v' '-test.timeout=10m'
   $env:MYGO_FFMPEG_FIXTURE_EXECUTABLE = $ffmpeg
-  .\mygo-ffmpeg-fixture.test.exe -test.run '^TestFFmpegPlaybackFixture$' -test.v -test.timeout=10m
+  .\mygo-ffmpeg-fixture.test.exe '-test.run=^TestFFmpegPlaybackFixture$' '-test.v' '-test.timeout=10m'
 } finally {
   $env:APPDATA, $env:LOCALAPPDATA = $oldAppData, $oldLocalAppData
   Remove-Item Env:MYGO_FFMPEG_FIXTURE_EXECUTABLE -ErrorAction SilentlyContinue

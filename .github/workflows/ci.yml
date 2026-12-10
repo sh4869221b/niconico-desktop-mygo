@@ -107,25 +107,31 @@ jobs:
           $env:MYGO_FFMPEG_FIXTURE_DIR = Join-Path $root 'media'
           $env:MYGO_FFMPEG_FIXTURE_SET = 'silent'
           $env:MYGO_FFMPEG_FIXTURE_QUALITY = 'high'
-          $env:MYGO_FFMPEG_FIXTURE_MODE = 'end'
           $decoder = Join-Path $bin 'ffmpeg.exe'
           python ./tools/ffmpeg_experiment/fixture.py $env:MYGO_FFMPEG_FIXTURE_DIR --ffmpeg $decoder --video-only
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & ./ffmpeg-fixture/mygo-ffmpeg-fixture.test.exe -test.run '^TestFFmpegPlaybackFixture$' -test.v -test.timeout=90s
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $env:MYGO_FFMPEG_FIXTURE_EXECUTABLE = $decoder
-          & ./ffmpeg-fixture/mygo-ffmpeg-fixture.test.exe -test.run '^TestFFmpegPlaybackFixture$' -test.v -test.timeout=90s
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $env:MYGO_FFMPEG_FIXTURE_MODE = 'paused-close'
-          & ./ffmpeg-fixture/mygo-ffmpeg-fixture.test.exe -test.run '^TestFFmpegPlaybackFixture$' -test.v -test.timeout=90s
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $env:MYGO_FFMPEG_FIXTURE_MODE = 'measure'
-          Remove-Item Env:MYGO_FFMPEG_FIXTURE_EXECUTABLE
-          & ./ffmpeg-fixture/mygo-ffmpeg-fixture.test.exe -test.run '^TestFFmpegPlaybackFixture$' -test.v -test.timeout=90s
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $env:MYGO_FFMPEG_FIXTURE_EXECUTABLE = $decoder
-          & ./ffmpeg-fixture/mygo-ffmpeg-fixture.test.exe -test.run '^TestFFmpegPlaybackFixture$' -test.v -test.timeout=90s
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $testArgs = @('-test.run=^TestFFmpegPlaybackFixture$', '-test.v', '-test.timeout=90s')
+          $cases = @(
+            @{ Mode = 'end'; Backend = 'Media Foundation' },
+            @{ Mode = 'end'; Backend = 'FFmpeg' },
+            @{ Mode = 'paused-close'; Backend = 'FFmpeg' },
+            @{ Mode = 'measure'; Backend = 'Media Foundation' },
+            @{ Mode = 'measure'; Backend = 'FFmpeg' }
+          )
+          $failed = @()
+          foreach ($case in $cases) {
+            $env:MYGO_FFMPEG_FIXTURE_MODE = $case.Mode
+            if ($case.Backend -eq 'FFmpeg') {
+              $env:MYGO_FFMPEG_FIXTURE_EXECUTABLE = $decoder
+            } else {
+              Remove-Item Env:MYGO_FFMPEG_FIXTURE_EXECUTABLE -ErrorAction SilentlyContinue
+            }
+            $label = "$($case.Backend) / $($case.Mode)"
+            Write-Output "Fixture case: $label"
+            & ./ffmpeg-fixture/mygo-ffmpeg-fixture.test.exe @testArgs
+            if ($LASTEXITCODE -ne 0) { $failed += $label }
+          }
+          if ($failed.Count -gt 0) { throw "Fixture failures: $($failed -join ', ')" }
       - name: Build HLS measurement executable
         if: github.event_name == 'pull_request' && github.head_ref == 'codex/issue-58-hls-measurement'
         shell: pwsh
