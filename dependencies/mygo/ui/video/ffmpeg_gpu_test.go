@@ -100,3 +100,15 @@ func TestFFmpegGPUSeekTrimPrecedesProofAndDownload(t *testing.T) {
 		}
 	}
 }
+
+func TestFFmpegGPUTraceRetainsIntegerSeekTimestamp(t *testing.T) {
+	g := &ffmpegGPUDiagnostic{vendor: 0x8086, device: 0x46d4}
+	trace := newFFmpegGPUTrace(g)
+	trace.inspect("[AVHWDeviceContext @ 0x11] Using device 8086:46d4 (Intel Graphics).")
+	trace.inspect("[showinfo@mygo_hw @ 0x12] config in time_base: 1/15360, frame_rate: 60/1")
+	trace.inspect("[showinfo@mygo_hw @ 0x12] n:   0 pts: 2714947 pts_time:176.754 fmt:d3d11")
+	want := time.Duration(2714947 * int64(time.Second) / 15360)
+	if !trace.firstPTSValid || trace.firstPTS != want {
+		t.Fatalf("parsed rounded timestamp instead of original ticks: %s, valid=%t", trace.firstPTS, trace.firstPTSValid)
+	}
+}

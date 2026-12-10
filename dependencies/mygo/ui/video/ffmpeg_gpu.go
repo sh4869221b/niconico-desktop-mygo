@@ -42,12 +42,15 @@ func (g *ffmpegGPUDiagnostic) decoderArgs(args []string, trim, filter string) ([
 }
 
 type ffmpegGPUTrace struct {
-	expected       string
-	firstPTSTime   string
-	adapter, frame bool
-	proven         chan struct{}
-	line           []byte
-	oversize       bool
+	expected                 string
+	firstPTSTime             string
+	firstPTS                 time.Duration
+	firstPTSValid            bool
+	timeBaseNum, timeBaseDen int64
+	adapter, frame           bool
+	proven                   chan struct{}
+	line                     []byte
+	oversize                 bool
 }
 
 func newFFmpegGPUTrace(g *ffmpegGPUDiagnostic) *ffmpegGPUTrace {
@@ -95,7 +98,26 @@ func (s *ffmpegGPUTrace) inspect(line string) {
 	if strings.HasPrefix(prefix, "[AVHWDeviceContext @ ") && strings.HasPrefix(rest, s.expected) {
 		s.adapter = true
 	}
-	if !s.frame && strings.HasPrefix(prefix, "[showinfo@mygo_hw @ ") && strings.HasPrefix(rest, "n:") {
+	if !s.frame && strings.HasPrefix(prefix, "[showinfo@mygo_hw @ ") {
+		s.inspectShowinfo(rest)
+	}
+	if s.adapter && s.frame {
+		close(s.proven)
+	}
+}
+
+func (s *ffmpegGPUTrace) inspectShowinfo(rest string) {
+	if config, ok := strings.CutPrefix(rest, "config in time_base: "); ok {
+		base, _, _ := strings.Cut(config, ",")
+		num, den, slash := strings.Cut(base, "/")
+		n, ne := strconv.ParseInt(num, 10, 32)
+		d, de := strconv.ParseInt(den, 10, 32)
+		if slash && ne == nil && de == nil && n > 0 && d > 0 {
+			s.timeBaseNum, s.timeBaseDen = n, d
+		}
+		return
+	}
+	if strings.HasPrefix(rest, "n:") {
 		var ptsTime string
 		hardware := false
 		for _, field := range strings.Fields(rest) {
@@ -110,10 +132,16 @@ func (s *ffmpegGPUTrace) inspect(line string) {
 		}
 		if hardware {
 			s.frame, s.firstPTSTime = true, ptsTime
+			_, rawPTS, _ := strings.Cut(rest, "pts:")
+			fields := strings.Fields(rawPTS)
+			if len(fields) > 0 && s.timeBaseDen > 0 {
+				ticks, err := strconv.ParseInt(fields[0], 10, 64)
+				seconds := float64(ticks) * float64(s.timeBaseNum) / float64(s.timeBaseDen)
+				if err == nil && seconds >= -86400 && seconds <= 86400 {
+					s.firstPTS, s.firstPTSValid = time.Duration(seconds*float64(time.Second)), true
+				}
+			}
 		}
-	}
-	if s.adapter && s.frame {
-		close(s.proven)
 	}
 }
 

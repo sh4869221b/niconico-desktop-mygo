@@ -216,14 +216,13 @@ func (t ffmpegTools) readAVI(ctx context.Context, input string, at time.Duration
 				return err
 			}
 			if t.seekFirstPTS != 0 {
-				seconds, err := strconv.ParseFloat(trace.firstPTSTime, 64)
-				gap := math.Abs(seconds - t.seekFirstPTS.Seconds())
-				if err != nil || gap > 0.00015 {
+				gap := trace.firstPTS - t.seekFirstPTS
+				if !trace.firstPTSValid || gap < -time.Nanosecond || gap > time.Nanosecond {
 					return errors.New("FFmpeg certified window retained an unexpected source timestamp")
 				}
 			}
 			if trace.firstPTSTime != "" {
-				t.startup.mark("hardware-source-pts", "pts_time_s=%s retained=%t", trace.firstPTSTime, hardwareTrim != "")
+				t.startup.mark("hardware-source-pts", "pts_time_s=%s exact_time=%v retained=%t", trace.firstPTSTime, trace.firstPTS, hardwareTrim != "")
 			}
 			if t.gpu.verified != nil {
 				t.gpu.verified(at)
