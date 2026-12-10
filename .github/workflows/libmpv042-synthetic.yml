@@ -16,36 +16,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: go.mod
-      - name: Prepare portable tools in the temporary runner directory
-        shell: pwsh
-        run: |
-          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue) -or -not (Get-Command ffprobe -ErrorAction SilentlyContinue)) {
-            $tools = Join-Path $env:RUNNER_TEMP 'eos-portable'
-            New-Item -ItemType Directory $tools | Out-Null
-            $archive = Join-Path $tools 'encoder.zip'
-            Invoke-WebRequest 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip' -OutFile $archive
-            if ((Get-FileHash $archive).Hash -ne 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd') { throw 'Unexpected portable tool hash' }
-            $zip = [IO.Compression.ZipFile]::OpenRead($archive)
-            try {
-              foreach ($exe in 'ffmpeg.exe','ffprobe.exe') {
-                $entries = @($zip.Entries | Where-Object { $_.FullName -like "*/bin/$exe" })
-                if ($entries.Count -ne 1) { throw 'Missing portable tool' }
-                [IO.Compression.ZipFileExtensions]::ExtractToFile($entries[0], (Join-Path $tools $exe))
-              }
-            } finally { $zip.Dispose() }
-            $tools >> $env:GITHUB_PATH
-            $env:Path = "$tools;$env:Path"
-          }
-          ffmpeg -version | Select-Object -First 1
-          $dir = Join-Path $env:RUNNER_TEMP 'mpv042'
-          New-Item -ItemType Directory $dir | Out-Null
-          $zip = Join-Path $dir mpv.zip
-          Invoke-WebRequest 'https://github.com/mpv-player/mpv/releases/download/v0.42.0/libmpv-v0.42.0-x86_64-w64-mingw32-lgpl.zip' -OutFile $zip
-          if ((Get-FileHash $zip).Hash -ne '8e5f77430efc53ef175804ba6618527e3af0448a0dcabf04d3cc72659d1a6fce') { throw 'Unexpected upstream archive' }
-          Expand-Archive $zip -DestinationPath $dir
-          $dll = Join-Path $dir libmpv-2.dll
-          if ((Get-FileHash $dll).Hash -ne '94fb87247732c59915cd59808bc582e843a71c22214b7b6c1e5563aa8149cef4') { throw 'Unexpected libmpv DLL' }
-          "MYGO_LIBMPV_DLL=$dll" >> $env:GITHUB_ENV
+      - uses: ./.github/actions/setup-mpv042
       - name: Build the stock and experiment entry points
         id: build
         shell: pwsh

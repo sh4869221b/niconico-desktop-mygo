@@ -1,0 +1,25 @@
+name: libmpv 0.42 mixed track extent
+on:
+  push:
+    branches: [diagnostics/libmpv042-mixed-extent]
+permissions:
+  contents: read
+jobs:
+  synthetic-windows:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    env:
+      CGO_ENABLED: '0'
+      GOARCH: amd64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+      - uses: ./.github/actions/setup-mpv042
+      - name: Compare generated audio and video extents
+        shell: pwsh
+        run: |
+          if (-not (Test-Path -LiteralPath $env:MYGO_LIBMPV_DLL -PathType Leaf)) { throw 'Missing required exact DLL' }
+          go test -mod=readonly -tags mygo_experiment_mpv -count=1 -timeout=4m -v -run '^TestMixedExtent$' .
+          exit $LASTEXITCODE

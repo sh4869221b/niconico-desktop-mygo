@@ -2,6 +2,7 @@
 import ctypes as c
 import hashlib
 import json
+import re
 from pathlib import Path
 import sys
 import time
@@ -15,7 +16,59 @@ class EndFile(c.Structure):
     _fields_ = [("reason", c.c_int), ("error", c.c_int)]
 
 
-def probe(path, port):
+class Node(c.Structure):
+    pass
+
+
+class NodeList(c.Structure):
+    _fields_ = [("count", c.c_int), ("values", c.POINTER(Node)), ("keys", c.POINTER(c.c_char_p))]
+
+
+class Value(c.Union):
+    _fields_ = [("flag", c.c_int), ("seconds", c.c_double), ("text", c.c_char_p), ("items", c.POINTER(NodeList))]
+
+
+Node._fields_ = [("value", Value), ("kind", c.c_int)]
+
+
+def fields(node):
+    if node.kind != 8 or not node.value.items:
+        return {}
+    items = node.value.items.contents
+    if not 0 <= items.count <= 64:
+        raise ValueError("unexpected synthetic node map")
+    return {items.keys[i]: items.values[i] for i in range(items.count)}
+
+
+def mixed_cache(handle, get, release, maxima):
+    node = Node()
+    if get(handle, b"demuxer-cache-state", 6, c.byref(node)) < 0:
+        return False
+    try:
+        values = fields(node)
+        streams = values.get(b"ts-per-stream")
+        if streams is not None and streams.kind == 7 and streams.value.items:
+            items = streams.value.items.contents
+            if not 0 <= items.count <= 3:
+                raise ValueError("unexpected synthetic stream type count")
+            for i in range(items.count):
+                track = fields(items.values[i])
+                kind = track.get(b"type")
+                if kind is None or kind.kind != 1 or kind.value.text not in (b"audio", b"video"):
+                    continue
+                peaks = maxima[kind.value.text.decode()]
+                for key in ("reader-pts", "cache-end"):
+                    item = track.get(key.encode())
+                    if item is not None and item.kind == 5:
+                        v = item.value.seconds
+                        peaks[key] = max(v, peaks.get(key, v))
+        eof = values.get(b"eof")
+        return eof is not None and eof.kind == 3 and eof.value.flag == 1
+    finally:
+        release(c.byref(node))
+
+
+def probe(path, port, mixed=False):
     if not path.is_absolute() or path.name.lower() != "libmpv-2.dll" or not 0 < port < 65536:
         raise ValueError("invalid fixture inputs")
     with path.open("rb") as archive:
@@ -34,6 +87,8 @@ def probe(path, port):
     get = bind("get_property", flag, ptr, string, flag, ptr)
     command = bind("command", flag, ptr, c.POINTER(string))
     event = bind("wait_event", c.POINTER(Event), ptr, real)
+    free_node = bind("free_node_contents", None, c.POINTER(Node))
+    free = bind("free", None, ptr)
     if bind("client_api_version", c.c_ulong)() != 0x20006:
         raise ValueError("unexpected client ABI")
     h = create()
@@ -58,7 +113,20 @@ def probe(path, port):
         backward = 0
         start_offset = None
         audio_samples = 0
-        deadline = time.monotonic() + 22
+        started = time.monotonic()
+        deadline = started + 22
+        next_cache = started
+        maxima = {"audio": {}, "video": {}}
+        first_reader_eof = None
+        ffmpeg_version = None
+        if mixed:
+            value = string()
+            if get(h, b"ffmpeg-version", 1, c.byref(value)) == 0:
+                try:
+                    if value.value and re.fullmatch(rb"[a-zA-Z0-9._+-]{1,80}", value.value):
+                        ffmpeg_version = value.value.decode("ascii")
+                finally:
+                    free(c.cast(value, ptr))
         while time.monotonic() < deadline:
             ev = event(h, 0.02).contents
             if ev.event_id == 21 and first_restart is None:  # MPV_EVENT_PLAYBACK_RESTART
@@ -83,9 +151,16 @@ def probe(path, port):
                 position_with_audio = prop("time-pos", 5, real)
                 audio_min = min(audio_min, audio) if audio_min is not None else audio
                 audio_max = max(audio_max, audio) if audio_max is not None else audio
+            now = time.monotonic()
+            if mixed and now >= next_cache:
+                if mixed_cache(h, get, free_node, maxima) and first_reader_eof is None:
+                    first_reader_eof = now - started
+                next_cache = now + .1
             eof = prop("eof-reached", 3, flag)
             if eof == 1 or end_reason is not None:
-                return dict(eof=eof, end_reason=end_reason, end_error=end_error,
+                extra = (dict(reader_eof_wall=first_reader_eof, terminal_wall=time.monotonic()-started,
+                              cache_max=maxima, ffmpeg_version=ffmpeg_version) if mixed else {})
+                return dict(**extra, eof=eof, end_reason=end_reason, end_error=end_error,
                             restart_to_eof_s=None if first_restart is None else time.monotonic()-first_restart,
                             demux_start=start_offset, first_pos=first_pos, max_pos=max_pos, position_rewinds=backward,
                             position=prop("time-pos", 5, real), duration=prop("duration", 5, real),
@@ -97,4 +172,6 @@ def probe(path, port):
 
 
 if __name__ == "__main__":
-    print(json.dumps(probe(Path(sys.argv[1]), int(sys.argv[2])), allow_nan=False))
+    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] != "mixed"):
+        raise SystemExit(2)
+    print(json.dumps(probe(Path(sys.argv[1]), int(sys.argv[2]), len(sys.argv) == 4), allow_nan=False))
