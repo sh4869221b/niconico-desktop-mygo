@@ -22,6 +22,21 @@ import (
 const mpvFixtureBuilt = true
 
 func runMPVFixture(args []string) bool {
+	if plan, handled, err := parseGuestPlan(args); handled {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "invalid guest diagnostic arguments")
+			os.Exit(2)
+		}
+		r := runGuestWindow(plan)
+		exit := r.classify(plan)
+		if json.NewEncoder(os.Stdout).Encode(r) != nil {
+			os.Exit(1)
+		}
+		if exit != 0 {
+			os.Exit(exit)
+		}
+		return true
+	}
 	if len(args) > 0 && (args[0] == "--libmpv-eos-fixture" || strings.HasPrefix(args[0], "--libmpv-eos-fixture=")) {
 		if len(args) != 2 || args[0] != "--libmpv-eos-fixture" || !eosCase(args[1]) {
 			fmt.Fprintln(os.Stderr, "--libmpv-eos-fixture control|rewind|offset|declaration")

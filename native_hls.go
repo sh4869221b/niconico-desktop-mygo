@@ -36,6 +36,12 @@ type hlsRelay struct {
 }
 
 func startHLS(ctx context.Context, source nativeSource) (string, *hlsRelay, error) {
+	return startHLSWithHandler(ctx, source, nil)
+}
+
+// The diagnostic may wrap the already-authorized loopback handler before it
+// is served. The regular entry point uses the same handler directly.
+func startHLSWithHandler(ctx context.Context, source nativeSource, wrap func(*hlsRelay) http.Handler) (string, *hlsRelay, error) {
 	u, err := url.Parse(source.playlist)
 	if err != nil || !deliveryURL(u) {
 		return "", nil, errors.New("invalid HLS address")
@@ -49,7 +55,11 @@ func startHLS(ctx context.Context, source nativeSource) (string, *hlsRelay, erro
 		ln.Close()
 		return "", nil, err
 	}
-	p.server = &http.Server{Handler: p, ReadHeaderTimeout: 3 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 20 * time.Second}
+	var handler http.Handler = p
+	if wrap != nil {
+		handler = wrap(p)
+	}
+	p.server = &http.Server{Handler: handler, ReadHeaderTimeout: 3 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 20 * time.Second}
 	go p.server.Serve(ln)
 	context.AfterFunc(ctx, func() { p.server.Close() })
 	return p.local(u), p, nil

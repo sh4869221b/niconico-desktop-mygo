@@ -57,6 +57,7 @@ type mpvEventProperty struct {
 type mpvEndFile struct{ reason, status int32 }
 
 type mpvAPI struct {
+	getPropertyAsync, renderInfo                                                           uintptr
 	dll                                                                                    syscall.Handle
 	create, initialize, terminate, version, setOption, command, observe, wakeup, waitEvent uintptr
 	renderCreate, renderFree, renderWakeup, renderUpdate, render                           uintptr
@@ -108,6 +109,8 @@ func loadMPV(path string) (*mpvAPI, error) {
 			return nil, fmt.Errorf("libmpv: %s がありません", sym.name)
 		}
 	}
+	a.getPropertyAsync, _ = syscall.GetProcAddress(a.dll, "mpv_get_property_async")
+	a.renderInfo, _ = syscall.GetProcAddress(a.dll, "mpv_render_context_get_info")
 	if v := mpvCall(a.version); v>>16 != 2 || v&0xffff < 6 {
 		syscall.FreeLibrary(a.dll)
 		return nil, fmt.Errorf("libmpv: Client API %d.%d (2.6 以上の 2.x が必要)", v>>16, v&0xffff)

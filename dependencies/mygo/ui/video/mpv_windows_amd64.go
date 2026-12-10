@@ -72,7 +72,7 @@ func openMPVFixture(port uint16, dll, policy string, epochs bool) (*MPVFixturePl
 		return nil, errors.New("libmpv: invalid fixture port")
 	}
 	url := fmt.Sprintf("http://127.0.0.1:%d/master.m3u8", port)
-	e, err := newMPVEngine(url, dll, policy, epochs)
+	e, err := newMPVEngine(url, dll, policy, epochs, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -91,6 +91,7 @@ type mpvEngine struct {
 	renderWake, stopRender chan struct{}
 
 	// Only the render worker accesses the immediate context and unpublished slot.
+	guest                 *guestMPV
 	epochFixture          bool
 	epochStart, epochLast time.Time // render worker only
 	markerAttempts        [3]uint8
@@ -149,7 +150,7 @@ type MPVFixtureSetupError struct {
 
 func (f *MPVFixtureSetupError) Error() string { return "libmpv fixture setup: " + f.Stage }
 
-func newMPVEngine(url, dll, policy string, epochs bool) (engine *mpvEngine, setupErr error) {
+func newMPVEngine(url, dll, policy string, epochs bool, guest *guestMPV) (engine *mpvEngine, setupErr error) {
 	stage := "pinned-library"
 	var e *mpvEngine
 	if policy != "" {
@@ -183,6 +184,7 @@ func newMPVEngine(url, dll, policy string, epochs bool) (engine *mpvEngine, setu
 	}()
 	e.gpuFixture = policy != ""
 	e.epochFixture = epochs
+	e.guest = guest
 	if policy == "" {
 		policy = "d3d11va"
 	}
@@ -312,6 +314,9 @@ func (e *mpvEngine) PrepareStart(d time.Duration) { e.startAt = d }
 func (e *mpvEngine) PresentStart() {
 	e.mu.Lock()
 	e.stats.FirstPresented = true
+	if g := e.guest; g != nil {
+		g.First(&g.Data.FirstPicture, g.now())
+	}
 	e.mu.Unlock()
 }
 
@@ -327,6 +332,9 @@ func (e *mpvEngine) Frame(time.Time) (media.Picture, bool, bool) {
 	changed := e.started && !e.closed && e.stats.Rendered != e.shownSerial
 	if changed {
 		e.shown, e.shownSerial = e.latest, e.stats.Rendered
+		if g := e.guest; g != nil {
+			g.Handoff(g.now())
+		}
 	}
 	if e.shown < 0 || e.closed {
 		return media.Picture{}, false, false
@@ -408,9 +416,14 @@ func (e *mpvEngine) draw(i, w, h int) {
 		startedAfterSeek = e.stats.GPU.SeekIssued
 		e.mu.Unlock()
 	}
+	var offer uint64
+	var offerKnown bool
+	if e.guest != nil {
+		offer, offerKnown = e.guestFrameOffer()
+	}
 	status := e.renderTarget(f.tex)
 	phase := -1
-	if status >= 0 {
+	if status >= 0 && e.guest == nil {
 		if e.epochFixture {
 			phase = e.probeEpoch(f)
 		} else {
@@ -430,6 +443,9 @@ func (e *mpvEngine) draw(i, w, h int) {
 	e.mu.Lock()
 	e.latest = i
 	e.stats.Rendered++
+	if g := e.guest; g != nil {
+		g.Write(g.now(), offer, offerKnown, e.decode.Class())
+	}
 	if phase >= 0 && e.started {
 		p := &e.stats.Epochs.Phases[phase]
 		if !p.Seen {
@@ -441,7 +457,7 @@ func (e *mpvEngine) draw(i, w, h int) {
 			p.Decode = e.decode
 		}
 	}
-	if e.gpuFixture && !e.epochFixture && e.started {
+	if e.gpuFixture && !e.epochFixture && e.guest == nil && e.started {
 		// Sample only after a verified marker and a released GPU write in
 		// the corresponding playback phase. Missing property evidence
 		// leaves decode unknown independently of the picture check.
@@ -570,6 +586,9 @@ func (e *mpvEngine) Close() error {
 		e.mu.Unlock()
 		return nil
 	}
+	if g := e.guest; g != nil {
+		g.First(&g.Data.Close, g.now())
+	}
 	e.closed, e.wake = true, nil
 	e.mu.Unlock()
 	e.Pause()
@@ -607,11 +626,19 @@ func (e *mpvEngine) readEvents(handle uintptr) {
 	defer mpvClients.Delete(e.id)
 	defer mpvCall(e.api.terminate, handle)
 	defer mpvCall(e.api.wakeup, handle, 0, 0)
+	var cacheTick <-chan time.Time
+	if e.guest != nil && e.api.getPropertyAsync != 0 {
+		t := time.NewTicker(time.Second)
+		defer t.Stop()
+		cacheTick = t.C
+	}
 	for {
 		select {
 		case <-e.stop:
 			return
 		case <-e.clientWake:
+		case <-cacheTick:
+			e.requestGuestCache(handle)
 		}
 		wake := false
 		for {
@@ -641,11 +668,17 @@ func (e *mpvEngine) handleEvent(ev *mpvEvent) bool {
 	defer e.mu.Unlock()
 	switch ev.id {
 	case mpvEventPlaybackRestart:
+		if g := e.guest; g != nil {
+			g.First(&g.Data.FirstRestart, g.now())
+		}
 		e.started, e.restarted = true, true
 		e.confirmSeek()
 		return true
 	case mpvEventPropertyChange:
 		return e.property(ev.userdata, (*mpvEventProperty)(ev.data))
+	case mpvEventGetPropertyReply:
+		e.readGuestCache(ev)
+		return false
 	case mpvEventEndFile:
 		end := (*mpvEndFile)(ev.data)
 		if end == nil {
@@ -653,8 +686,29 @@ func (e *mpvEngine) handleEvent(ev *mpvEvent) bool {
 		} else {
 			e.terminal.endFile(true, end.reason, end.status)
 		}
+		if g := e.guest; g != nil {
+			now := g.now()
+			if !g.Data.FirstEndFile.Known {
+				g.First(&g.Data.FirstEndFile, now)
+				m := g.Data.Now
+				m.WallMS = now
+				g.Data.AtEndFile = &m
+				if end != nil {
+					g.Data.FirstEndReason, g.Data.FirstEndError = new(end.reason), new(end.status)
+				}
+			}
+			g.Data.EndEvents++
+			g.Data.AnyUncleanEnd = g.Data.AnyUncleanEnd || end == nil || end.reason != 0 || end.status != 0
+			g.Data.EndReason, g.Data.EndError = nil, nil
+			if end != nil {
+				g.Data.EndReason, g.Data.EndError = new(end.reason), new(end.status)
+			}
+		}
 		if end != nil && end.reason == mpvEndFileError {
 			e.err = fmt.Errorf("libmpv: 再生エラー (%d)", end.status)
+			return true
+		}
+		if e.guest != nil {
 			return true
 		}
 	case mpvEventCommandReply:
@@ -663,6 +717,9 @@ func (e *mpvEngine) handleEvent(ev *mpvEvent) bool {
 			return true
 		}
 	case mpvEventQueueOverflow, mpvEventShutdown:
+		if e.guest != nil && ev.id == mpvEventQueueOverflow {
+			e.guest.Data.QueueLost = true
+		}
 		e.err = fmt.Errorf("libmpv: イベント処理が終了しました (%d)", ev.id)
 		return true
 	}

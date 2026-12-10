@@ -115,6 +115,9 @@ func (e *mpvEngine) property(id uint64, p *mpvEventProperty) bool {
 		}
 	case mpvPropPosition:
 		value, ok := p.doubleValue()
+		if g := e.guest; g != nil {
+			g.Clock(GuestCursor, g.now(), int64(math.Round(value*1000)), ok)
+		}
 		if ok {
 			e.stats.Position = mpvDuration(max(0, value))
 		}
@@ -122,6 +125,9 @@ func (e *mpvEngine) property(id uint64, p *mpvEventProperty) bool {
 		return e.confirmSeek()
 	case mpvPropAudioPTS:
 		value, ok := p.doubleValue()
+		if g := e.guest; g != nil {
+			g.Clock(GuestAudio, g.now(), int64(math.Round(value*1000)), ok)
+		}
 		e.stats.AudioPTS, e.stats.AudioClock = mpvDuration(value), ok
 		if ok {
 			pts := e.stats.AudioPTS
@@ -140,12 +146,25 @@ func (e *mpvEngine) property(id uint64, p *mpvEventProperty) bool {
 		return false
 	case mpvPropBuffering:
 		e.buffering = p.flagValue()
+		if e.guest != nil {
+			e.guest.Data.Now.Buffering = e.buffering
+		}
 	case mpvPropSeeking:
 		e.seeking = p.flagValue()
+		if e.guest != nil {
+			e.guest.Data.Now.Seeking = e.seeking
+		}
 		e.confirmSeek()
 	case mpvPropEOF:
 		e.terminal.EOFKnown = p != nil && p.format == mpvFormatFlag && p.data != nil
 		e.eof = p.flagValue()
+		if g := e.guest; g != nil && e.eof && !g.Data.FirstEOF.Known {
+			now := g.now()
+			g.First(&g.Data.FirstEOF, now)
+			m := g.Data.Now
+			m.WallMS = now
+			g.Data.AtEOF = &m
+		}
 		e.confirmSeek()
 	case mpvPropVolume:
 		e.stats.Volume, _ = p.doubleValue()
