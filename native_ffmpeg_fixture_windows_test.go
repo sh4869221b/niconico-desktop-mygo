@@ -54,8 +54,11 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 		}
 	}
 	mode := os.Getenv("MYGO_FFMPEG_FIXTURE_MODE")
-	if mode != "" && mode != "end" && mode != "paused-close" && mode != "measure" && mode != "gpu-reject" && mode != "gpu-seek" && mode != "transport-seek" && mode != "transport-quality" && !fixtureAVMode(mode) {
-		t.Fatal("fixture mode must be unset, end, paused-close, measure, gpu-reject, gpu-seek, transport-seek, transport-quality, avsync, or present-only")
+	if mode != "" && mode != "end" && mode != "paused-close" && mode != "measure" && mode != "gpu-reject" && mode != "gpu-seek" && mode != "transport-seek" && mode != "boundary-seek" && mode != "transport-quality" && !fixtureAVMode(mode) {
+		t.Fatal("fixture mode must be unset, end, paused-close, measure, gpu-reject, gpu-seek, transport-seek, boundary-seek, transport-quality, avsync, or present-only")
+	}
+	if mode == "boundary-seek" && !fixtureLongSet(set) {
+		t.Fatal("boundary-seek requires the 180 s synthetic set")
 	}
 	quality := qualityEconomy
 	switch os.Getenv("MYGO_FFMPEG_FIXTURE_QUALITY") {
@@ -227,12 +230,16 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 						if reachedPlayback {
 							requestClose(errors.New("GPU requirement was not enforced"))
 						}
-					case "gpu-seek", "transport-seek":
-						const target = 11250 * time.Millisecond
+					case "gpu-seek", "transport-seek", "boundary-seek":
+						target := 11250 * time.Millisecond
+						if mode == "boundary-seek" {
+							target = fixtureAVSeekTarget
+						}
+						verifyReplacement := gpu.split || mode == "boundary-seek"
 						if !seekRequested && reachedPlayback && at >= 2*time.Second {
 							seekRequested = true
 							s.Pause()
-							if gpu.split {
+							if verifyReplacement {
 								var err error
 								originalChildren, err = fixtureChildren()
 								if err != nil {
@@ -250,9 +257,9 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 								t.Logf("stage=fixture-seek-landed position=%v comment_cues=%d", position, len(n.comments))
 								if len(n.comments) == 0 {
 									requestClose(errors.New("synthetic comment cues were not installed"))
-								} else if !gpu.split {
+								} else if !verifyReplacement {
 									requestClose(nil)
-								} else if err := verifySplitReplacement(originalChildren); err != nil {
+								} else if err := verifyFixtureReplacement(originalChildren, fixtureSeekChildren(gpu)); err != nil {
 									requestClose(err)
 								} else {
 									resumePCMFrames = gpu.audioSubmitted()
@@ -260,7 +267,7 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 								}
 							}
 						}
-						if seekLanded && gpu.split && !s.Paused() && at >= target+250*time.Millisecond {
+						if seekLanded && verifyReplacement && !s.Paused() && at >= target+250*time.Millisecond {
 							submitted := gpu.audioSubmitted() - resumePCMFrames
 							t.Logf("stage=fixture-seek-resumed position=%v audio_submitted_frames=%d", at, submitted)
 							requestClose(fixtureAudioSupply(submitted, 200*time.Millisecond))
@@ -474,10 +481,10 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 	if gpu != nil && gpu.required && gpu.proven.Load() == 0 {
 		t.Fatal("no D3D11 hardware frame was verified")
 	}
-	if (mode == "gpu-seek" || mode == "transport-seek") && !seekLanded {
+	if (mode == "gpu-seek" || mode == "transport-seek" || mode == "boundary-seek") && !seekLanded {
 		t.Fatal("the paused seek did not land in the replacement generation")
 	}
-	if mode == "gpu-seek" && gpu.proven.Load() < 2 {
+	if (mode == "gpu-seek" || mode == "boundary-seek" && gpu.required) && gpu.proven.Load() < 2 {
 		t.Fatal("the initial and seek generations did not both verify D3D11VA")
 	}
 	if mode == "transport-quality" && (!qualityLanded || (gpu.required && gpu.proven.Load() < 2)) {
@@ -491,6 +498,13 @@ func fixtureAudioSupply(submitted int64, minimum time.Duration) error {
 		return fmt.Errorf("audio sink accepted %d frames, expected at least %d", submitted, want)
 	}
 	return nil
+}
+
+func fixtureSeekChildren(gpu *gpuFixture) int {
+	if gpu.split {
+		return 2
+	}
+	return 1
 }
 
 func verifySplitReplacement(previous map[uint32]string) error {

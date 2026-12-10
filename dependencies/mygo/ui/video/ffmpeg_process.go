@@ -168,18 +168,26 @@ func (t ffmpegTools) readAVI(ctx context.Context, input string, at time.Duration
 		pix = "nv12"
 	}
 	videoFilter := "fps=" + fps + ":start_time=0,format=" + pix
+	var hardwareTrim string
 	if at > 0 {
 		// The HLS demuxer in FFmpeg 7.1 can skip a segment's initial
 		// picture or produce no frames after an input seek on fMP4.
 		// Trim decoded input on the original common timestamp instead.
 		sec := strconv.FormatFloat(at.Seconds(), 'f', 6, 64)
-		videoFilter = fmt.Sprintf("trim=start=%s,setpts=(PTS-%s/TB)/%.8f,%s", sec, sec, rate, videoFilter)
+		trim := "trim=start=" + sec
+		videoFilter = fmt.Sprintf("setpts=(PTS-%s/TB)/%.8f,%s", sec, rate, videoFilter)
+		if t.gpu != nil && t.gpu.trimBeforeReadback {
+			hardwareTrim = trim
+		} else {
+			videoFilter = trim + "," + videoFilter
+		}
 	} else if rate != 1 {
 		videoFilter = fmt.Sprintf("setpts=PTS/%.8f,%s", rate, videoFilter)
 	}
 	var trace *ffmpegGPUTrace
 	if t.gpu != nil {
-		args, videoFilter = t.gpu.decoderArgs(args, videoFilter)
+		t.startup.mark("video-seek-filter", "at=%v scan_from_start=true trim_before_readback=%t", at, hardwareTrim != "")
+		args, videoFilter = t.gpu.decoderArgs(args, hardwareTrim, videoFilter)
 		trace = newFFmpegGPUTrace(t.gpu)
 	}
 	if origin != "" {

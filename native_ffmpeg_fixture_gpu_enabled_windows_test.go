@@ -32,6 +32,10 @@ func configureGPUFixture(t *testing.T, backend *nativeBackendSettings, mode stri
 	if sink != "" && sink != "simulated" {
 		t.Fatal("fixture audio clock must be unset or simulated")
 	}
+	seekTrim := os.Getenv("MYGO_FFMPEG_FIXTURE_TRIM_BEFORE_READBACK")
+	if seekTrim != "" && (seekTrim != "1" || index == "") {
+		t.Fatal("trim-before-readback requires an explicit D3D11VA adapter")
+	}
 	f := &gpuFixture{required: index != "", split: pipe == "split"}
 	if mode == "transport-quality" && !f.split {
 		t.Fatal("transport-quality requires MYGO_FFMPEG_FIXTURE_AUDIO_PIPE=split")
@@ -46,14 +50,14 @@ func configureGPUFixture(t *testing.T, backend *nativeBackendSettings, mode stri
 		t.Fatal("set MYGO_FFMPEG_FIXTURE_GPU_ADAPTER")
 	}
 	if backend.kind != nativeBackendFFmpeg {
-		if f.required || f.split || sink != "" || pixels != "" || mode == "transport-seek" || mode == "transport-quality" || fixtureAVMode(mode) {
+		if f.required || f.split || sink != "" || pixels != "" || mode == "transport-seek" || mode == "boundary-seek" || mode == "transport-quality" || fixtureAVMode(mode) {
 			t.Fatal("set MYGO_FFMPEG_FIXTURE_EXECUTABLE for an FFmpeg transport")
 		}
 		return f
 	}
 
 	options := video.FFmpegFixtureOptions{NV12: pixels == "nv12", ProofAll: proof == "all", Stats: new(video.FFmpegFixtureCounters),
-		SplitAudio: f.split, SimulatedAudio: sink == "simulated"}
+		SplitAudio: f.split, SimulatedAudio: sink == "simulated", TrimBeforeReadback: seekTrim == "1"}
 	name := ffmpegBackendName
 	if f.required {
 		n, err := strconv.ParseUint(index, 10, 32)
