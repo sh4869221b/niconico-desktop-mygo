@@ -8,7 +8,7 @@
 | FFmpeg D3D11VA 必須 | H.264 復号の `d3d11` 面を確認して受理 | `hwdownload` 後の CPU NV12 から変換した AVI の CPU BGRA | あり。その後の描画先は別途記録 |
 | Media Foundation 比較 | この試験枝の描画診断だけでは復号器のハードウェア利用を断定しない | `d3d11-shared-texture` または CPU 側の画像を実行時に記録 | D3D11 ハードウェア描画で共有面を読む経路と、ソフトウェア描画経路を分けて判断 |
 
-FFmpeg の `stage=hardware-decode` は DXGI の指定アダプターを事前確認し、CLI の使用アダプター ID と、`hwdownload` 前の `showinfo@mygo_hw` による実フレームの `fmt:d3d11` を照合し、AVI ヘッダーに到達してから出ます。アダプター番号・PCI ベンダー／デバイス ID、DXGI が返す名前と LUID、復号器、転送境界を単独で記録します。`stage=render-path` は描画側の別イベントで、`d3d11-hardware`、`d3d11-warp`、`cpu-raster` と描画入力メモリ種別を区別します。復号用アダプターと描画用アダプターが違う場合は、両方の情報を残します。
+FFmpeg の `stage=hardware-decode` は DXGI の指定アダプターを事前確認し、CLI の使用アダプター ID と、`hwdownload` 前の `showinfo@mygo_hw` による実フレームの `fmt:d3d11` を照合し、AVI ヘッダーに到達してから出ます。アダプター番号・PCI ベンダー／デバイス ID、DXGI が返す名前と LUID、復号器、転送境界を単独で記録します。`stage=render-path` は描画側の別イベントで、`d3d11-hardware`、明示的な `d3d11-warp`、`d3d11-software-adapter`、`cpu-raster` と描画入力メモリ種別を区別します。Microsoft Basic Render Driver は、DXGI のソフトウェアフラグがなくても PCI ID からソフトウェアと判定します。アダプターを読めない場合は未確認扱いです。復号用アダプターと描画用アダプターが違う場合は、両方の情報を残します。 [DXGI のアダプター列挙](https://learn.microsoft.com/windows/desktop/direct3ddxgi/d3d10-graphics-programming-guide-dxgi)
 
 `ffmpeg -hwaccels` はビルドが持つ実装の一覧です。指定アダプターの不在、ソフトウェアアダプター、D3D11 面を確認できない場合は、独自プレーヤーに `D3D11VA 必須` のエラーを表示します。NV12 に転送できる H.264 8-bit 素材を対象にしています。`hwdownload` はハードウェア入力を要求し、ソフトウェア形式の入力から AVI を開始しません。DXVA2 は今回の比較対象に含めていません。 [FFmpeg の CLI・ハードウェア指定](https://ffmpeg.org/ffmpeg.html) · [hwdownload の実装](https://github.com/FFmpeg/FFmpeg/blob/n7.1.1/libavfilter/vf_hwdownload.c) · [D3D11VA のデバイス選択と転送](https://github.com/FFmpeg/FFmpeg/blob/n7.1.1/libavutil/hwcontext_d3d11va.c)
 

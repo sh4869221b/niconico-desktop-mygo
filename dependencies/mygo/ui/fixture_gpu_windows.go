@@ -53,8 +53,9 @@ func observeFFmpegFixtureRenderer(h *windowHost, s *scene.Scene) {
 		path := "cpu-raster"
 		deviceInfo := ""
 		if h.gpu != nil {
-			path = "d3d11-hardware"
-			if software(h.gpu) {
+			warp := software(h.gpu)
+			path = "d3d11-adapter-unverified"
+			if warp {
 				path = "d3d11-warp"
 			}
 			if r, ok := h.gpu.(interface {
@@ -62,8 +63,12 @@ func observeFFmpegFixtureRenderer(h *windowHost, s *scene.Scene) {
 			}); ok {
 				if a, err := r.FixtureAdapter(); err == nil {
 					deviceInfo = fmt.Sprintf(" render_vendor_device=%04x:%04x render_luid=%016x render_name=%q", a.Vendor, a.Device, a.LUID, a.Name)
-				} else {
-					deviceInfo = " render_adapter=unverified"
+					if !warp {
+						path = "d3d11-hardware"
+						if a.Software {
+							path = "d3d11-software-adapter"
+						}
+					}
 				}
 			}
 		}

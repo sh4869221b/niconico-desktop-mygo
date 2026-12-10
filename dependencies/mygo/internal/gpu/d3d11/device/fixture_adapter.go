@@ -78,6 +78,10 @@ func fixtureAdapterDesc(adapter uintptr) (FixtureAdapter, error) {
 	if int32(hr) < 0 {
 		return FixtureAdapter{}, fmt.Errorf("IDXGIAdapter1::GetDesc1: 0x%08X", uint32(hr))
 	}
+	// DXGI can expose Basic Render Driver as the primary adapter with
+	// DXGI_ADAPTER_FLAG_SOFTWARE unset if the display driver is unavailable.
+	const softwareFlag, microsoftVendor, basicRenderDevice = 2, 0x1414, 0x008c
+	software := desc.flags&softwareFlag != 0 || (desc.vendor == microsoftVendor && desc.device == basicRenderDevice)
 	return FixtureAdapter{syscall.UTF16ToString(desc.name[:]), desc.vendor, desc.device,
-		uint64(desc.luidHigh)<<32 | uint64(desc.luidLow), desc.flags&2 != 0}, nil
+		uint64(desc.luidHigh)<<32 | uint64(desc.luidLow), software}, nil
 }
