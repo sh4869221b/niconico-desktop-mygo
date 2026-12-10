@@ -11,6 +11,7 @@ import (
 )
 
 type mfFrameExperiment struct {
+	mfGPUExperiment
 	independent bool
 	delay       time.Duration
 	stop        <-chan struct{}

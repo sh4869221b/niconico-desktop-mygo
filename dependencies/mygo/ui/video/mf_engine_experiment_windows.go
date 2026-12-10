@@ -28,6 +28,7 @@ type FrameServerEvent struct {
 	StartupStage string
 	StartupValue uint32
 	StartupCount uint32 // Number of observations represented by a startup event.
+	GPU          *FrameServerGPUTrace
 }
 
 var frameServerTrace atomic.Pointer[func(FrameServerEvent)]
@@ -52,11 +53,25 @@ func SetFrameServerTrace(trace func(FrameServerEvent)) {
 func newEngine(s source) (media.Engine, error) {
 	mode := os.Getenv("MYGO_FRAME_SERVER")
 	delay := time.Duration(0)
+	gpuMode := os.Getenv("MYGO_FRAME_GPU")
+	gpuProbe := os.Getenv("MYGO_FRAME_GPU_PROBE")
 	if mode != "" && mode != "independent" && mode != "baseline" {
 		return nil, fmt.Errorf("video: MYGO_FRAME_SERVER must be baseline or independent")
 	}
 	if mode == "" {
+		if gpuMode != "" || gpuProbe != "" {
+			return nil, errors.New("video: MYGO_FRAME_GPU needs an explicit Frame Server mode")
+		}
 		return newDefaultMFEngine(s, nil)
+	}
+	if gpuMode != "" && gpuMode != "observe" && gpuMode != "required" {
+		return nil, errors.New("video: MYGO_FRAME_GPU must be observe or required")
+	}
+	if gpuProbe != "" && (gpuMode != "observe" || gpuProbe != "first-readback") {
+		return nil, errors.New("video: MYGO_FRAME_GPU_PROBE=first-readback requires MYGO_FRAME_GPU=observe")
+	}
+	if gpuProbe != "" && frameServerTrace.Load() == nil {
+		return nil, errors.New("video: first-readback requires the Frame Server measurement fixture")
 	}
 	if raw := os.Getenv("MYGO_FRAME_DELAY_MS"); raw != "" {
 		ms, err := strconv.Atoi(raw)
@@ -79,6 +94,8 @@ func newEngine(s source) (media.Engine, error) {
 			(*trace)(FrameServerEvent{EngineID: id, At: time.Now(), StartupStage: stage, StartupValue: value, StartupCount: count})
 		}
 	}}
+	x.gpuMode = gpuMode
+	x.gpuProbe = gpuProbe != ""
 	if frameServerTrace.Load() != nil {
 		x.clockProbe = &mfStartClockProbe{}
 	}

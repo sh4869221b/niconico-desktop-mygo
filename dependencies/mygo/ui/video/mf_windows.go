@@ -320,7 +320,7 @@ func openMFEngine(s source, experiment *mfFrameExperiment) (*mfEngine, error) {
 		}
 	}()
 	var err error
-	if e.dev, e.ctx, _, err = device.NewForVideo(); err != nil {
+	if e.dev, e.ctx, err = experiment.openVideoDevice(e.id); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnsupported, err)
 	}
 	// The engine decodes on the device from threads of its own.
@@ -602,6 +602,7 @@ func (e *mfEngine) captureFrame(pts int64) bool {
 	}
 	e.shown, e.w, e.h = i, int(w), int(h)
 	if x != nil {
+		x.observeGPUStart(gpuStartPicture)
 		e.traceStartup("first_transfer", 0)
 		x.firstFrame.Store(true)
 	}
@@ -722,6 +723,7 @@ func (e *mfEngine) newShared(f *sharedFrame, w, h int) bool {
 	}
 	f.w, f.h = w, h
 	f.surface = &scene.Surface{Format: scene.SurfaceBGRA, Native: handle, NativeID: lastShared.Add(1)}
+	e.experiment.observeDelivery(f.surface)
 	// The handle stays open while anything shows the surface: a renderer
 	// opens it as it first draws it.
 	runtime.AddCleanup(f.surface, func(h uintptr) { syscall.CloseHandle(syscall.Handle(h)) }, handle)
@@ -736,7 +738,25 @@ func (e *mfEngine) freeFrame(f *sharedFrame) {
 
 // readBack copies texture i of the ring into premultiplied RGBA, for the
 // CPU renderer, through a staging texture.
+type mfReadbackStage int
+
+const (
+	readbackRequested mfReadbackStage = iota
+	readbackCopied
+	readbackRGBA
+	readbackStages
+)
+
+type mfGPUStartStage int
+
+const (
+	gpuStartPicture mfGPUStartStage = iota
+	gpuStartReleased
+	gpuStartStages
+)
+
 func (e *mfEngine) readBack(i int, dst []byte) []byte {
+	e.experiment.observeReadback(readbackRequested)
 	f := &e.ring[i]
 	if e.closed || f.tex == 0 {
 		return nil
@@ -757,6 +777,7 @@ func (e *mfEngine) readBack(i int, dst []byte) []byte {
 		return nil
 	}
 	call(e.ctx, ctxCopyResource, e.staging, f.tex)
+	e.experiment.observeReadback(readbackCopied)
 	call(f.mutex, keyedReleaseSync, 0)
 	var mapped struct {
 		data               uintptr
@@ -779,6 +800,7 @@ func (e *mfEngine) readBack(i int, dst []byte) []byte {
 			out[x], out[x+1], out[x+2], out[x+3] = row[x+2], row[x+1], row[x], 255
 		}
 	}
+	e.experiment.observeReadback(readbackRGBA)
 	return dst
 }
 

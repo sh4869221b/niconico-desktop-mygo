@@ -44,7 +44,6 @@ func NewOnGPU() (device, context uintptr, err error) {
 // Media Foundation's: one that supports Direct3D's video API where the
 // GPU has it, else as New.
 func NewForVideo() (device, context uintptr, software bool, err error) {
-	const videoSupport = 0x800
 	if d, c, sw, err := create(videoSupport, hardware, warp); err == nil {
 		return d, c, sw, nil
 	}
@@ -53,6 +52,7 @@ func NewForVideo() (device, context uintptr, software bool, err error) {
 
 // The drivers create tries, in order.
 const hardware, warp = 1, 5
+const videoSupport = 0x800
 
 func create(flags uintptr, drivers ...uintptr) (device, context uintptr, software bool, err error) {
 	if err := procD3D11CreateDevice.Find(); err != nil {

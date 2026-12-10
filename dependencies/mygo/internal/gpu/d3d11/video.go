@@ -51,7 +51,9 @@ type videoState struct {
 // luma, for NV12 in memory, whose chroma chromaView returns.
 func (r *Renderer) surfaceView(img *scene.Image, s *scene.Surface) uintptr {
 	if s.Native != 0 {
-		return r.sharedView(s)
+		view := r.sharedView(s)
+		noteSharedVideoView(s, view != 0)
+		return view
 	}
 	t := r.images[img.ID()]
 	cw, ch := (img.W+1)/2, (img.H+1)/2
@@ -123,6 +125,7 @@ func (r *Renderer) sharedView(s *scene.Surface) uintptr {
 			v.shared = map[uint64]*sharedTexture{}
 		}
 		v.shared[s.NativeID] = t
+		r.noteSharedVideoOpen(s)
 	}
 	if t.lastFrame != r.frame || !v.holds(t.mutex) {
 		hr := call(t.mutex, keyedAcquireSync, 0, acquireTimeout)

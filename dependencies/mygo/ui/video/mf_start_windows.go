@@ -23,6 +23,7 @@ func (e *mfEngine) PresentStart() {
 	if e.start == nil || e.start.phase != startReady {
 		return
 	}
+	e.experiment.observeGPUStart(gpuStartReleased)
 	e.flushStartClock()
 	e.start = nil
 	e.SetMuted(e.userMuted)

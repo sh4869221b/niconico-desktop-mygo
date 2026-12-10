@@ -3,6 +3,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -55,6 +56,7 @@ type frameServerMetrics struct {
 	mu         sync.Mutex
 	transfers  []video.FrameServerEvent
 	startup    map[uint64]map[string]map[uint32]int
+	gpu        map[uint64]*video.FrameServerGPUTrace
 	viewStarts []time.Time
 	viewCosts  []time.Duration
 	attempts   []*frameServerAttempt
@@ -65,6 +67,10 @@ type frameServerMetrics struct {
 func (m *frameServerMetrics) trace(e video.FrameServerEvent) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if e.GPU != nil {
+		m.gpu[e.EngineID] = e.GPU
+		return
+	}
 	if e.StartupStage == "" {
 		m.transfers = append(m.transfers, e)
 		return
@@ -80,6 +86,16 @@ func (m *frameServerMetrics) trace(e video.FrameServerEvent) {
 		byEngine[e.StartupStage] = byValue
 	}
 	byValue[e.StartupValue] += int(e.StartupCount)
+}
+
+func (m *frameServerMetrics) gpuSummary() map[uint64]video.FrameServerGPUSummary {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make(map[uint64]video.FrameServerGPUSummary, len(m.gpu))
+	for id, trace := range m.gpu {
+		out[id] = trace.Summary()
+	}
+	return out
 }
 
 func frameServerMS(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
@@ -169,8 +185,19 @@ func (m *frameServerMetrics) summary(mode, delay string, startupOnly bool) map[s
 }
 
 func TestFrameServerNativePlayer(t *testing.T) {
+	gpuMode := os.Getenv("MYGO_FRAME_GPU")
+	gpuProbe := os.Getenv("MYGO_FRAME_GPU_PROBE")
+	if gpuMode != "" && gpuMode != "observe" && gpuMode != "required" {
+		t.Fatal("set MYGO_FRAME_GPU to observe or required")
+	}
+	if gpuProbe != "" && (gpuMode != "observe" || gpuProbe != "first-readback") {
+		t.Fatal("MYGO_FRAME_GPU_PROBE=first-readback requires MYGO_FRAME_GPU=observe")
+	}
 	low, high := os.Getenv("MYGO_FRAME_LOW_URL"), os.Getenv("MYGO_FRAME_HIGH_URL")
 	if low == "" && high == "" {
+		if gpuMode != "" {
+			t.Fatal("GPU diagnostics require the synthetic loopback media URLs")
+		}
 		t.Skip("set MYGO_FRAME_LOW_URL and MYGO_FRAME_HIGH_URL to synthetic loopback media")
 	}
 	for _, raw := range []string{low, high} {
@@ -186,7 +213,10 @@ func TestFrameServerNativePlayer(t *testing.T) {
 	if mode != "baseline" && mode != "independent" {
 		t.Fatal("set MYGO_FRAME_SERVER to baseline or independent")
 	}
-	metrics := frameServerMetrics{startup: make(map[uint64]map[string]map[uint32]int)}
+	metrics := frameServerMetrics{
+		startup: make(map[uint64]map[string]map[uint32]int),
+		gpu:     make(map[uint64]*video.FrameServerGPUTrace),
+	}
 	video.SetFrameServerTrace(metrics.trace)
 	defer video.SetFrameServerTrace(nil)
 	defer func() { frameServerFixture = nil }()
@@ -197,6 +227,11 @@ func TestFrameServerNativePlayer(t *testing.T) {
 		rows = append(rows, timedComment{Body: fmt.Sprintf("合成コメント  %02d:%02d", second/60, second%60), VposMs: int64(second) * 1000})
 	}
 	startupOnly := os.Getenv("MYGO_FRAME_STARTUP_ONLY") == "1"
+	var gpuRun string
+	if gpuMode != "" {
+		gpuRun = rand.Text()
+		fmt.Printf("mf-gpu start run=%s pid=%d mode=%s policy=%s\n", gpuRun, os.Getpid(), mode, gpuMode)
+	}
 	var attempt *frameServerAttempt
 	var startupFinished bool
 	frameServerFixture = func(b *browser, p *playerWindow, n *nativePlayer) {
@@ -283,6 +318,29 @@ func TestFrameServerNativePlayer(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("frame-server summary %s", out)
+	if gpuMode != "" {
+		startupOK := len(metrics.attempts) > 0
+		for _, a := range metrics.attempts {
+			startupOK = startupOK && a.Width > 0 && a.Height > 0 && a.Failure == ""
+		}
+		gpu := metrics.gpuSummary()
+		closed := make(map[uint64]bool, len(gpu))
+		metrics.mu.Lock()
+		for _, e := range metrics.transfers {
+			if e.Closed {
+				closed[e.EngineID] = true
+			}
+		}
+		metrics.mu.Unlock()
+		out, err := json.Marshal(map[string]any{
+			"run": gpuRun, "pid": os.Getpid(), "mode": mode, "policy": gpuMode, "startup_only": startupOnly,
+			"startup_ok": startupOK, "closed_engines": closed, "engines": gpu, "startup_probe": gpuProbe,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Printf("mf-gpu summary %s\n", out)
+	}
 	if len(metrics.attempts) == 0 {
 		t.Fatal("native player did not attempt to start")
 	}

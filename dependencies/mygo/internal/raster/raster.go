@@ -1614,6 +1614,7 @@ func (r *renderer) image(op *scene.Op) {
 	if img == nil || img.W == 0 || img.H == 0 || op.Rect.Empty() || unflipped(op.Src).Empty() || img.Pixels() == nil {
 		return
 	}
+	img.Surface.NoteRasterVideoView()
 	opacity := op.Opacity
 	if opacity == 0 {
 		opacity = 1

@@ -191,6 +191,7 @@ func (r *renderer) transformed(op *scene.Op, px scene.EffectPixels, b *scene.Bac
 			return
 		}
 		image = op.Image
+		image.Surface.NoteRasterVideoView()
 	}
 	radii := scene.Corners(op.Rect, op.Radii, op.Continuous)
 	outer := newShape(op.Rect, radii)
