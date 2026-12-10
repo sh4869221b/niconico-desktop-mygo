@@ -197,6 +197,7 @@ func (v *videoEngine) advance(c *context, p *VideoPlayer) {
 		if changed {
 			p.bitmap.showPicture(pic)
 			observeFFmpegFixturePicture(p.bitmap, pic)
+			inspectFixturePresent(v, p.bitmap, pic)
 		}
 		if v.preparing != nil {
 			v.startImage = p.bitmap.img

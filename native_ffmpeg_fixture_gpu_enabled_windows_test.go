@@ -46,7 +46,7 @@ func configureGPUFixture(t *testing.T, backend *nativeBackendSettings, mode stri
 		t.Fatal("set MYGO_FFMPEG_FIXTURE_GPU_ADAPTER")
 	}
 	if backend.kind != nativeBackendFFmpeg {
-		if f.required || f.split || sink != "" || pixels != "" || mode == "transport-seek" || mode == "transport-quality" {
+		if f.required || f.split || sink != "" || pixels != "" || mode == "transport-seek" || mode == "transport-quality" || fixtureAVMode(mode) {
 			t.Fatal("set MYGO_FFMPEG_FIXTURE_EXECUTABLE for an FFmpeg transport")
 		}
 		return f

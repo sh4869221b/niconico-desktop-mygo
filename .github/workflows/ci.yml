@@ -150,6 +150,20 @@ jobs:
           name: MyGo-HLS-measure58-win-x64
           path: measure58-package/
           if-no-files-found: error
+  avsync-logic:
+    if: github.event_name == 'pull_request' && github.head_ref == 'codex/mygo-ffmpeg-split-audio'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+      - name: Test QPC pairing, presentation intervals and tone detection
+        run: |
+          go test -mod=readonly -run '^TestFixture(AV|Present)' .
+          c++ -std=c++17 -Wall -Wextra -Werror -O2 tools/ffmpeg_experiment/process_tone.cpp -o "$RUNNER_TEMP/mygo-tone-check"
+          "$RUNNER_TEMP/mygo-tone-check"
   ffmpeg-gpu-fixture:
     if: github.event_name == 'pull_request' && (github.head_ref == 'codex/mygo-ffmpeg-nv12' || github.head_ref == 'codex/mygo-ffmpeg-split-audio')
     runs-on: windows-latest
@@ -162,15 +176,33 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: go.mod
-      - name: Build and hash the GPU-only diagnostic fixture
+      - name: Build the FFmpeg diagnostic fixture
         shell: pwsh
+        env:
+          ADD_AVSYNC: ${{ github.head_ref == 'codex/mygo-ffmpeg-split-audio' }}
         run: |
           New-Item -ItemType Directory gpu-fixture | Out-Null
-          go test -mod=readonly -trimpath -tags 'mygo_measure58,mygo_ffmpeg_gpu' -c -o gpu-fixture/mygo-ffmpeg-gpu-fixture.test.exe .
+          $tags = 'mygo_measure58,mygo_ffmpeg_gpu'
+          if ($env:ADD_AVSYNC -eq 'true') { $tags += ',mygo_avsync_fixture' }
+          go test -mod=readonly -trimpath -tags $tags -c -o gpu-fixture/mygo-ffmpeg-gpu-fixture.test.exe .
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item tools/ffmpeg_experiment/fixture.py gpu-fixture
           Copy-Item tools/ffmpeg_experiment/Run-MyGoSplitComparison.ps1 gpu-fixture
           Copy-Item docs/experiments/ffmpeg-split-playback.md gpu-fixture/README.md
+      - name: Build the PID-scoped WASAPI probe and test its detector
+        if: github.head_ref == 'codex/mygo-ffmpeg-split-audio'
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" >nul
+          if errorlevel 1 exit /b 1
+          cl /nologo /W4 /WX /O2 /EHsc /std:c++17 /Fe:gpu-fixture\mygo-process-tone.exe tools\ffmpeg_experiment\process_tone.cpp ole32.lib mmdevapi.lib
+          if errorlevel 1 exit /b 1
+          gpu-fixture\mygo-process-tone.exe --self-test
+      - name: Hash the fixture tools
+        shell: pwsh
+        run: |
           Get-ChildItem gpu-fixture -File | Sort-Object Name | ForEach-Object {
             "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)"
           } | Set-Content gpu-fixture/SHA256SUMS.txt -Encoding ascii
@@ -226,6 +258,17 @@ jobs:
           python ./tools/ffmpeg_experiment/fixture.py $media --ffmpeg $ffmpeg --tone-amplitude 0.36
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & ./gpu-fixture/Run-MyGoSplitComparison.ps1 -FFmpeg $ffmpeg -FixtureDir $media -Cpu -SimulatedAudio -Lifecycle
+      - name: Check actual DXGI Present with short and long synthetic playback
+        if: github.head_ref == 'codex/mygo-ffmpeg-split-audio'
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'mygo-d3d11va'
+          $ffmpeg = Join-Path $root 'ffmpeg-8.0-essentials_build/bin/ffmpeg.exe'
+          $media = Join-Path $root 'audio-media'
+          & ./gpu-fixture/Run-MyGoSplitComparison.ps1 -FFmpeg $ffmpeg -FixtureDir $media -Cpu -SimulatedAudio -Plan AVSyncShort -Transport Joint
+          python ./tools/ffmpeg_experiment/fixture.py $media --ffmpeg $ffmpeg --avsync-long --tone-amplitude 0.36
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & ./gpu-fixture/Run-MyGoSplitComparison.ps1 -FFmpeg $ffmpeg -FixtureDir $media -Cpu -SimulatedAudio -Plan AVSyncLong -Transport Split -OffsetOnly
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ${{ github.head_ref == 'codex/mygo-ffmpeg-split-audio' && 'MyGo-D3D11VA-Split-PCM-fixture-win-x64' || 'MyGo-D3D11VA-NV12-fixture-win-x64' }}

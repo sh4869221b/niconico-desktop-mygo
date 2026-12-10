@@ -284,6 +284,7 @@ type canvasTexture struct {
 
 // Renderer draws scenes into a window.
 type Renderer struct {
+	fixture fixturePresentState
 	// A startup video is silent until the renderer presents this image.
 	startImage                       uint64
 	startImageDrawn, startImageShown bool
@@ -1048,6 +1049,7 @@ func (r *Renderer) Render(s *scene.Scene) error {
 		}
 		return nil
 	}
+	r.fixtureDraw(s)
 	// A frame of a new size is presented at once (sync interval 0), not
 	// after the frame queued before it, which would miss the next
 	// composition, and waits until the compositor shows it: the window
@@ -1927,12 +1929,12 @@ func (r *Renderer) present(sync uintptr) error {
 func (r *Renderer) show(sync uintptr) error {
 	params := r.presentParams()
 	flags := r.presentFlags(sync)
-	hr := presentCall(r.swapChain, sync, flags, params)
+	hr := r.fixture.present(r.swapChain, sync, flags, params)
 	if flags&presentDoNotWait != 0 && uint32(hr) == dxgiErrorInvalidCall {
 		// A swap chain that takes no DXGI_PRESENT_DO_NOT_WAIT presents
 		// as without it, from now on.
 		r.noWaitRefused = true
-		hr = presentCall(r.swapChain, sync, flags&^presentDoNotWait, params)
+		hr = r.fixture.present(r.swapChain, sync, flags&^presentDoNotWait, params)
 	}
 	if uint32(hr) == dxgiErrorWasStillDrawing {
 		return errStillDrawing

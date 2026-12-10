@@ -37,12 +37,15 @@ def main():
     kind = parser.add_mutually_exclusive_group()
     kind.add_argument("--video-only", action="store_true", help="generate the same 20 s pictures without an audio stream")
     kind.add_argument("--long", action="store_true", help="generate a 180 s A/V fixture with a frame change at 177 s")
+    kind.add_argument("--avsync-long", action="store_true", help="generate both 180 s 0 and +250 ms A/V fixtures")
     args = parser.parse_args()
     if not 0 < args.tone_amplitude <= 1:
         parser.error("--tone-amplitude must be positive and at most 1")
     root = args.output.resolve()
     root.mkdir(parents=True, exist_ok=True)
-    if args.long:
+    if args.avsync_long:
+        sets, duration = [(root / "long", 0), (root / "long-offset", 0.25)], 180
+    elif args.long:
         sets, duration = [(root / "long", 0)], 180
     elif args.video_only:
         sets, duration = [(root / "silent", 0)], 20
