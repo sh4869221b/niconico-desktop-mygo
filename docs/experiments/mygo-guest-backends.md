@@ -1,6 +1,6 @@
 # MyGo 公開動画のゲスト比較
 
-ゲスト再生できる約 20〜180 秒の公開動画を 1 本選びます。Windows x64 の試験 ZIP を展開し、PowerShell 7 で起動します。インストール済みの `ffmpeg.exe` の絶対パスと同じディレクトリにある `ffprobe.exe` を使います。試験ウィンドウを表示したまま実行します。
+ゲスト再生できる約 20 秒以上の公開動画を 1 本選びます。初回比較には 3 分以内が目安です。Windows x64 の試験 ZIP を展開し、PowerShell 7 で起動します。インストール済みの `ffmpeg.exe` の絶対パスと同じディレクトリにある `ffprobe.exe` を使います。試験ウィンドウを表示したまま実行します。
 
 ~~~powershell
 & .\Run-MyGoGuestComparison.ps1 -VideoId $id -FFmpeg $ffmpeg -Quality economy -Adapter 0

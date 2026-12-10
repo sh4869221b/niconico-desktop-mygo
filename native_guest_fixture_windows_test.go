@@ -62,9 +62,9 @@ func (g *guestPlaybackFixture) tick(t *testing.T, n *nativePlayer, gpu *gpuFixtu
 		// container duration. Allow the same small tolerance used
 		// when matching the three reported durations.
 		const durationTolerance = 150 * time.Millisecond
-		if duration < 20*time.Second-durationTolerance || duration > 180*time.Second+durationTolerance {
+		if duration < 20*time.Second-durationTolerance {
 			t.Logf("stage=guest-result outcome=duration-out-of-scope duration_ms=%d", duration.Milliseconds())
-			closeFixture(errors.New("guest fixture needs a known duration from 20 to 180 seconds"))
+			closeFixture(errors.New("guest comparison needs about 20 seconds for separate steady and end phases"))
 			return
 		}
 		g.width, g.height = s.Size()
