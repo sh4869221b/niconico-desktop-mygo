@@ -57,11 +57,12 @@ func (s *ffmpegTestAudio) write(pcm []byte, _ float64) error {
 func (s *ffmpegTestAudio) close() { s.closes.Add(1) }
 
 func TestFFmpegHLSFirstPictureLatestSeekAndRelease(t *testing.T) {
-	t.Run("BGRA", func(t *testing.T) { testFFmpegHLSSeekAndRelease(t, false) })
-	t.Run("NV12", func(t *testing.T) { testFFmpegHLSSeekAndRelease(t, true) })
+	t.Run("BGRA", func(t *testing.T) { testFFmpegHLSSeekAndRelease(t, false, false) })
+	t.Run("NV12", func(t *testing.T) { testFFmpegHLSSeekAndRelease(t, true, false) })
+	t.Run("SplitNV12", func(t *testing.T) { testFFmpegHLSSeekAndRelease(t, true, true) })
 }
 
-func testFFmpegHLSSeekAndRelease(t *testing.T, nv12 bool) {
+func testFFmpegHLSSeekAndRelease(t *testing.T, nv12, split bool) {
 	decoder, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		t.Skip("ffmpeg is needed for the synthetic HLS test")
@@ -107,7 +108,7 @@ func testFFmpegHLSSeekAndRelease(t *testing.T, nv12 bool) {
 	}()
 	var starts, closes atomic.Int32
 	firstPCM := make(chan []byte, 4)
-	engine := newFFmpegEngine(t.Context(), server.URL+"/index.m3u8", ffmpegTools{decoder: decoder, probe: probe, nv12: nv12}, func(context.Context) (ffmpegAudio, error) {
+	engine := newFFmpegEngine(t.Context(), server.URL+"/index.m3u8", ffmpegTools{decoder: decoder, probe: probe, nv12: nv12, split: split}, func(context.Context) (ffmpegAudio, error) {
 		return &ffmpegSeekTestAudio{ffmpegTestAudio: ffmpegTestAudio{starts: &starts, closes: &closes}, first: firstPCM}, nil
 	})
 	p := ui.NewEngineVideoPlayer(engine)

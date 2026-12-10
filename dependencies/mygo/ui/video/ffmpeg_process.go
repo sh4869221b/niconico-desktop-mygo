@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"os"
 	"os/exec"
@@ -28,6 +29,8 @@ type ffmpegTools struct {
 	decoder, probe string
 	gpu            *ffmpegGPUDiagnostic
 	nv12           bool
+	split          bool
+	splitGate      chan struct{} // shared by replacements in the Windows fixture
 	matrix         scene.YUVMatrix
 	stats          *FFmpegFixtureCounters
 	startup        *ffmpegStartup
@@ -69,6 +72,7 @@ type ffmpegMediaInfo struct {
 	duration time.Duration
 	fps      string
 	matrix   scene.YUVMatrix
+	origin   string // FFprobe's common start time, negated for -itsoffset
 }
 
 func (t ffmpegTools) mediaInfo(ctx context.Context, input string) (ffmpegMediaInfo, error) {
@@ -76,7 +80,13 @@ func (t ffmpegTools) mediaInfo(ctx context.Context, input string) (ffmpegMediaIn
 	defer cancel()
 	info := ffmpegMediaInfo{fps: "30"}
 	args := append([]string{"-v", "error"}, ffmpegHTTP...)
-	args = append(args, "-select_streams", "v:0", "-show_entries", "format=duration:stream=r_frame_rate,color_space,color_range", "-of", "json", input)
+	entries := "format=duration:stream=r_frame_rate,color_space,color_range"
+	if t.split {
+		entries = "format=duration,start_time:stream=codec_type,codec_name,r_frame_rate,color_space,color_range"
+	} else {
+		args = append(args, "-select_streams", "v:0")
+	}
+	args = append(args, "-show_entries", entries, "-of", "json", input)
 	cmd := ffmpegCommand(ctx, t.probe, args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -92,8 +102,13 @@ func (t ffmpegTools) mediaInfo(ctx context.Context, input string) (ffmpegMediaIn
 	}
 	waitErr := cmd.Wait()
 	var data struct {
-		Format  struct{ Duration string }
+		Format struct {
+			Duration string
+			Start    string `json:"start_time"`
+		}
 		Streams []struct {
+			Kind  string `json:"codec_type"`
+			Codec string `json:"codec_name"`
 			FPS   string `json:"r_frame_rate"`
 			Space string `json:"color_space"`
 			Range string `json:"color_range"`
@@ -105,25 +120,44 @@ func (t ffmpegTools) mediaInfo(ctx context.Context, input string) (ffmpegMediaIn
 	if seconds, err := strconv.ParseFloat(data.Format.Duration, 64); err == nil && seconds > 0 && seconds <= 365*24*60*60 {
 		info.duration = time.Duration(seconds * float64(time.Second))
 	}
-	if len(data.Streams) > 0 {
-		if t.nv12 {
-			var err error
-			info.matrix, err = ffmpegNV12Matrix(data.Streams[0].Space, data.Streams[0].Range)
-			if err != nil {
-				return info, err
+	video := data.Streams[0]
+	if t.split {
+		var videos, audios int
+		for _, stream := range data.Streams {
+			switch {
+			case stream.Kind == "video" && stream.Codec == "h264":
+				videos++
+				video = stream
+			case stream.Kind == "audio" && stream.Codec == "aac":
+				audios++
 			}
 		}
-		numerator, denominator, _ := strings.Cut(data.Streams[0].FPS, "/")
-		n, nErr := strconv.ParseUint(numerator, 10, 31)
-		d, dErr := strconv.ParseUint(denominator, 10, 31)
-		if nErr == nil && dErr == nil && n > 0 && d > 0 && n <= 240*d {
-			info.fps = fmt.Sprintf("%d/%d", n, d)
+		start, err := strconv.ParseFloat(data.Format.Start, 64)
+		if len(data.Streams) != 2 || videos != 1 || audios != 1 || err != nil || !(math.Abs(start) <= 365*24*60*60) {
+			return info, errors.New("FFmpeg split fixture requires one H.264 track, one AAC track, and a common input timestamp")
 		}
+		info.origin = strconv.FormatFloat(-start, 'f', 6, 64)
+	}
+	if t.nv12 {
+		info.matrix, err = ffmpegNV12Matrix(video.Space, video.Range)
+		if err != nil {
+			return info, err
+		}
+	}
+	numerator, denominator, _ := strings.Cut(video.FPS, "/")
+	n, nErr := strconv.ParseUint(numerator, 10, 31)
+	d, dErr := strconv.ParseUint(denominator, 10, 31)
+	if nErr == nil && dErr == nil && n > 0 && d > 0 && n <= 240*d {
+		info.fps = fmt.Sprintf("%d/%d", n, d)
 	}
 	return info, nil
 }
 
 func (t ffmpegTools) read(ctx context.Context, input string, at time.Duration, rate float64, fps string, packets chan<- ffmpegPacket, format chan<- ffmpegOutputFormat) error {
+	return t.readAVI(ctx, input, at, rate, fps, "", packets, format)
+}
+
+func (t ffmpegTools) readAVI(ctx context.Context, input string, at time.Duration, rate float64, fps, origin string, packets chan<- ffmpegPacket, format chan<- ffmpegOutputFormat) error {
 	level := "error"
 	if t.gpu != nil {
 		level = "info"
@@ -134,43 +168,76 @@ func (t ffmpegTools) read(ctx context.Context, input string, at time.Duration, r
 		pix = "nv12"
 	}
 	videoFilter := "fps=" + fps + ":start_time=0,format=" + pix
-	audioFilter := "aresample=async=1000:first_pts=0"
 	if at > 0 {
 		// The HLS demuxer in FFmpeg 7.1 can skip a segment's initial
 		// picture or produce no frames after an input seek on fMP4.
 		// Trim decoded input on the original common timestamp instead.
 		sec := strconv.FormatFloat(at.Seconds(), 'f', 6, 64)
 		videoFilter = fmt.Sprintf("trim=start=%s,setpts=(PTS-%s/TB)/%.8f,%s", sec, sec, rate, videoFilter)
-		audioFilter = fmt.Sprintf("atrim=start=%s,asetpts=PTS-%s/TB,%s", sec, sec, audioFilter)
 	} else if rate != 1 {
 		videoFilter = fmt.Sprintf("setpts=PTS/%.8f,%s", rate, videoFilter)
-	}
-	if rate != 1 {
-		// atempo's range preserving every sample is 0.5..2 per stage.
-		for rate < 0.5 {
-			audioFilter += ",atempo=0.5"
-			rate *= 2
-		}
-		for rate > 2 {
-			audioFilter += ",atempo=2"
-			rate /= 2
-		}
-		audioFilter += fmt.Sprintf(",atempo=%.8f", rate)
 	}
 	var trace *ffmpegGPUTrace
 	if t.gpu != nil {
 		args, videoFilter = t.gpu.decoderArgs(args, videoFilter)
 		trace = newFFmpegGPUTrace(t.gpu)
 	}
-	// The bounded reader needs audio and video in timestamp order. Leave
-	// the muxer waiting for both streams instead of flushing one ahead.
-	args = append(args, "-i", input, "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-map_metadata", "-1",
-		"-vf", videoFilter, "-af", audioFilter, "-c:v", "rawvideo", "-threads:v", "1", "-c:a", "pcm_s16le",
-		"-ac", "2", "-ar", "48000", "-max_interleave_delta", "0", "-flush_packets", "1")
+	if origin != "" {
+		args = append(args, "-copyts", "-itsoffset", origin)
+	}
+	args = append(args, "-i", input, "-map", "0:v:0")
+	if origin == "" {
+		args = append(args, "-map", "0:a:0?")
+	}
+	args = append(args, "-sn", "-dn", "-map_metadata", "-1", "-vf", videoFilter, "-c:v", "rawvideo", "-threads:v", "1")
+	if origin == "" {
+		args = appendFFmpegAudio(args, at, rate)
+	}
+	// Keep DTS-ordered interleave for the combined transport.
+	args = append(args, "-max_interleave_delta", "0", "-flush_packets", "1")
 	if t.nv12 {
 		args = append(args, "-vtag", "NV12")
 	}
 	args = append(args, "-f", "avi", "pipe:1")
+	var confirm func() error
+	if trace != nil {
+		confirm = func() error {
+			if err := trace.confirm(ctx); err != nil {
+				return err
+			}
+			if t.gpu.verified != nil {
+				t.gpu.verified(at)
+			}
+			return nil
+		}
+	}
+	return t.runReader(ctx, args, trace, func(stdout io.Reader) error {
+		return t.readOutput(ctx, stdout, packets, format, confirm)
+	})
+}
+
+func appendFFmpegAudio(args []string, at time.Duration, rate float64) []string {
+	filter := "aresample=async=1000:first_pts=0"
+	if at > 0 {
+		sec := strconv.FormatFloat(at.Seconds(), 'f', 6, 64)
+		filter = fmt.Sprintf("atrim=start=%s,asetpts=PTS-%s/TB,%s", sec, sec, filter)
+	}
+	if rate != 1 {
+		// atempo's range preserving every sample is 0.5..2 per stage.
+		for rate < 0.5 {
+			filter += ",atempo=0.5"
+			rate *= 2
+		}
+		for rate > 2 {
+			filter += ",atempo=2"
+			rate /= 2
+		}
+		filter += fmt.Sprintf(",atempo=%.8f", rate)
+	}
+	return append(args, "-af", filter, "-c:a", "pcm_s16le", "-ac", "2", "-ar", "48000")
+}
+
+func (t ffmpegTools) runReader(ctx context.Context, args []string, trace *ffmpegGPUTrace, consume func(io.Reader) error) error {
 	processCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := ffmpegCommand(processCtx, t.decoder, args...)
@@ -184,19 +251,7 @@ func (t ffmpegTools) read(ctx context.Context, input string, at time.Duration, r
 	if err := cmd.Start(); err != nil {
 		return errors.New("ffmpeg.exe を実行できませんでした。インストールを確認してください。")
 	}
-	var confirm func() error
-	if trace != nil {
-		confirm = func() error {
-			if err := trace.confirm(ctx); err != nil {
-				return err
-			}
-			if t.gpu.verified != nil {
-				t.gpu.verified(at)
-			}
-			return nil
-		}
-	}
-	parseErr := t.readOutput(ctx, stdout, packets, format, confirm)
+	parseErr := consume(stdout)
 	if !errors.Is(parseErr, io.EOF) {
 		cancel()
 	}
@@ -242,6 +297,9 @@ func (t ffmpegTools) readOutput(ctx context.Context, stdout io.Reader, packets c
 		packet, err := a.packet()
 		if err != nil {
 			return err
+		}
+		if t.stats != nil && packet.frame == nil {
+			t.stats.pcmRead.Add(int64(len(packet.pcm) / ffmpegBlockAlign))
 		}
 		if t.startup != nil {
 			t.startup.pipePacket(packet)

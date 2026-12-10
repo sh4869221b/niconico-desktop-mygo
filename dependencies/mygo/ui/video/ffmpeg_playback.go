@@ -22,6 +22,9 @@ var errFFmpegInterleave = errors.New("FFmpeg AVI audio/video interleave exceeded
 type ffmpegPlayback struct {
 	openAudio func() (ffmpegAudio, error)
 	output    <-chan ffmpegPacket
+	pcmOutput <-chan []byte
+	failure   <-chan error
+	split     bool
 	audio     ffmpegAudio
 	stats     *FFmpegFixtureCounters
 	startup   *ffmpegStartup
@@ -48,10 +51,30 @@ func (s *ffmpegPlayback) queueFull() bool {
 }
 
 func (s *ffmpegPlayback) input(playing bool) <-chan ffmpegPacket {
+	if s.split {
+		if s.frameCount < len(s.frames) {
+			return s.output
+		}
+		return nil
+	}
 	if !s.queueFull() || !s.first || (playing && s.hasAudio && !s.audioStarted && len(s.pcm) == 0) {
 		return s.output
 	}
 	return nil
+}
+
+func (s *ffmpegPlayback) pcmInput() <-chan []byte {
+	if len(s.pcm) < ffmpegPCMQueue {
+		return s.pcmOutput
+	}
+	return nil
+}
+
+func (s *ffmpegPlayback) pcmEOF() bool {
+	if s.split {
+		return s.pcmOutput == nil
+	}
+	return s.output == nil
 }
 
 func (s *ffmpegPlayback) accept(packet ffmpegPacket) error {
@@ -96,6 +119,11 @@ func (s *ffmpegPlayback) enqueue(packet ffmpegPacket) {
 		s.videoEnd = packet.frame.at + s.interval
 	} else {
 		s.pcm = append(s.pcm, packet.pcm...)
+		if stats := s.stats; stats != nil {
+			n := int64(len(s.pcm))
+			for old := stats.peakPCM.Load(); n > old && !stats.peakPCM.CompareAndSwap(old, n); old = stats.peakPCM.Load() {
+			}
+		}
 	}
 }
 
@@ -178,7 +206,7 @@ func (s *ffmpegPlayback) advanceAudio(playing bool, gain float64) error {
 	}
 	if s.audio == nil {
 		if len(s.pcm) == 0 {
-			s.hasAudio = s.output != nil
+			s.hasAudio = !s.pcmEOF()
 			return nil
 		}
 		s.startup.mark("audio-open", "pcm_bytes=%d", len(s.pcm))
@@ -209,7 +237,7 @@ func (s *ffmpegPlayback) advanceAudio(playing bool, gain float64) error {
 	}
 	s.updateAudioPosition(played)
 	if pending == 0 && played >= ffmpegPCMTime(s.submitted) {
-		if s.output == nil && len(s.pcm) == 0 {
+		if s.pcmEOF() && len(s.pcm) == 0 {
 			s.closeAudio()
 			s.hasAudio = false
 			return nil
@@ -247,6 +275,9 @@ func (s *ffmpegPlayback) advanceAudio(playing bool, gain float64) error {
 		}
 		s.pcm = s.pcm[n:]
 		s.submitted += int64(frames)
+		if s.stats != nil {
+			s.stats.pcmSubmitted.Add(int64(frames))
+		}
 		pending += frames
 	}
 	if !s.audioStarted && pending > 0 {

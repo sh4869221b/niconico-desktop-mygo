@@ -56,7 +56,11 @@ func TestFFmpegHLSStartupWithDelayedTrack(t *testing.T) {
 					name = "NV12"
 				}
 				t.Run(name, func(t *testing.T) {
-					testFFmpegStartup(t, server.URL+"/index.m3u8", ffmpegTools{decoder: decoder, probe: probe, nv12: nv12})
+					for _, name := range []string{"joint", "split"} {
+						t.Run(name, func(t *testing.T) {
+							testFFmpegStartup(t, server.URL+"/index.m3u8", ffmpegTools{decoder: decoder, probe: probe, nv12: nv12, split: name == "split"})
+						})
+					}
 				})
 			}
 		})
@@ -67,12 +71,17 @@ func testFFmpegStartup(t *testing.T, input string, tools ffmpegTools) {
 	t.Helper()
 	var starts, closes atomic.Int32
 	var stages atomic.Uint32
+	firstPCM := "pipe-first-audio"
+	if tools.split {
+		firstPCM = "split-first-pcm"
+	}
+	tools.stats = new(FFmpegFixtureCounters)
 	engine := newFFmpegEngine(t.Context(), input, tools, func(context.Context) (ffmpegAudio, error) {
 		return &ffmpegTestAudio{starts: &starts, closes: &closes}, nil
 	})
 	engine.startup = func(s string) {
 		t.Log(s)
-		for i, stage := range []string{"pipe-first-audio", "pipe-first-video", "ui-first-picture", "presentation-handoff", "audio-clock-start"} {
+		for i, stage := range []string{firstPCM, "pipe-first-video", "ui-first-picture", "presentation-handoff", "audio-clock-start"} {
 			if strings.HasPrefix(s, "stage="+stage+" ") {
 				stages.Or(1 << i)
 			}
@@ -122,6 +131,15 @@ func testFFmpegStartup(t *testing.T, input string, tools ffmpegTools) {
 		}
 		return p.Ended()
 	})
+	if tools.split {
+		peak := tools.stats.peakPCM.Load()
+		if peak == 0 || peak > ffmpegPCMQueue+ffmpegSampleRate*ffmpegBlockAlign/50 {
+			t.Fatalf("split PCM queue escaped its bound: peak=%d bytes", peak)
+		}
+		if submitted, read := tools.stats.AudioSubmittedFrames(), tools.stats.pcmRead.Load(); read == 0 || submitted != read {
+			t.Fatalf("split audio lost frames: submitted=%d read=%d", submitted, read)
+		}
+	}
 }
 
 func TestFFmpegAudioUnderrunCountersAndRetainedPCM(t *testing.T) {

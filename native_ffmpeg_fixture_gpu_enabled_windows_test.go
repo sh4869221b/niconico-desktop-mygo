@@ -24,7 +24,18 @@ func configureGPUFixture(t *testing.T, backend *nativeBackendSettings, mode stri
 	if proof != "" && proof != "first" && proof != "all" {
 		t.Fatal("fixture GPU proof must be first or all")
 	}
-	f := &gpuFixture{required: index != ""}
+	pipe := os.Getenv("MYGO_FFMPEG_FIXTURE_AUDIO_PIPE")
+	if pipe != "" && pipe != "split" {
+		t.Fatal("fixture audio pipe must be unset or split")
+	}
+	sink := os.Getenv("MYGO_FFMPEG_FIXTURE_AUDIO_CLOCK")
+	if sink != "" && sink != "simulated" {
+		t.Fatal("fixture audio clock must be unset or simulated")
+	}
+	f := &gpuFixture{required: index != "", split: pipe == "split"}
+	if mode == "transport-quality" && !f.split {
+		t.Fatal("transport-quality requires MYGO_FFMPEG_FIXTURE_AUDIO_PIPE=split")
+	}
 	f.arm = func() {
 		ui.ObserveFFmpegFixtureRenderer(func(info string) {
 			t.Logf("stage=render-path %s", info)
@@ -35,13 +46,14 @@ func configureGPUFixture(t *testing.T, backend *nativeBackendSettings, mode stri
 		t.Fatal("set MYGO_FFMPEG_FIXTURE_GPU_ADAPTER")
 	}
 	if backend.kind != nativeBackendFFmpeg {
-		if f.required || pixels != "" || mode == "transport-seek" {
+		if f.required || f.split || sink != "" || pixels != "" || mode == "transport-seek" || mode == "transport-quality" || fixtureAVMode(mode) {
 			t.Fatal("set MYGO_FFMPEG_FIXTURE_EXECUTABLE for an FFmpeg transport")
 		}
 		return f
 	}
 
-	options := video.FFmpegFixtureOptions{NV12: pixels == "nv12", ProofAll: proof == "all", Stats: new(video.FFmpegFixtureCounters)}
+	options := video.FFmpegFixtureOptions{NV12: pixels == "nv12", ProofAll: proof == "all", Stats: new(video.FFmpegFixtureCounters),
+		SplitAudio: f.split, SimulatedAudio: sink == "simulated"}
 	name := ffmpegBackendName
 	if f.required {
 		n, err := strconv.ParseUint(index, 10, 32)
@@ -55,6 +67,16 @@ func configureGPUFixture(t *testing.T, backend *nativeBackendSettings, mode stri
 	if options.NV12 {
 		name += " (NV12)"
 	}
+	if f.split {
+		name += " / split PCM"
+	}
+	if pipe == "" {
+		pipe = "joint"
+	}
+	if sink == "" {
+		sink = "wasapi"
+	}
+	t.Logf("stage=audio-configuration pipe=%s endpoint=%s", pipe, sink)
 	options.ObserveHardware = func(evidence string) {
 		f.proven.Add(1)
 		t.Logf("stage=hardware-decode %s", evidence)
@@ -66,6 +88,7 @@ func configureGPUFixture(t *testing.T, backend *nativeBackendSettings, mode stri
 	default:
 		t.Fatal("fixture trace must be unset or 1")
 	}
+	f.audioSubmitted = options.Stats.AudioSubmittedFrames
 	f.transport = func() string {
 		bytes, calls := ui.FFmpegFixtureVideoUploads()
 		return fmt.Sprintf("%s d3d11_upload_bytes=%d d3d11_upload_calls=%d", options.Stats.Summary(), bytes, calls)

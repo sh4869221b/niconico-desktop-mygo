@@ -266,6 +266,14 @@ func (e *ffmpegEngine) decode(ctx context.Context, run, previous *ffmpegRun, at 
 	if ctx.Err() != nil {
 		return
 	}
+	if gate := e.tools.splitGate; gate != nil {
+		select {
+		case gate <- struct{}{}:
+			defer func() { <-gate }()
+		case <-ctx.Done():
+			return
+		}
+	}
 	run.startup.mark("decode-start", "at=%v", at)
 	e.mu.Lock()
 	info, probed := e.info, e.probed
@@ -290,6 +298,10 @@ func (e *ffmpegEngine) decode(ctx context.Context, run, previous *ffmpegRun, at 
 	}
 	if duration := info.duration; duration > 0 && at >= duration {
 		at = max(0, duration-100*time.Millisecond)
+	}
+	if e.tools.split {
+		e.decodeSplit(ctx, run, at, rate, info)
+		return
 	}
 	packets := make(chan ffmpegPacket, 2)
 	format := make(chan ffmpegOutputFormat, 1)
@@ -332,14 +344,25 @@ func (e *ffmpegEngine) playPackets(ctx context.Context, run *ffmpegRun, session 
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
 	timer.Stop()
+	fail := func(err error) { e.publish(run, at+scaleFFmpegTime(session.pos, rate), media.Failed, nil, err) }
 	var loggedGate, loggedWaitingPicture, loggedWaitingAudio bool
 	for ctx.Err() == nil {
+		select {
+		case err := <-session.failure:
+			fail(err)
+			return
+		default:
+		}
 		playing, gain := e.controls(run)
 		now := time.Now()
 		hadFirst := session.first
 		frame, state, err := session.advance(now, playing, gain)
 		if err != nil {
-			e.publish(run, at+scaleFFmpegTime(session.pos, rate), media.Failed, nil, err)
+			select {
+			case err = <-session.failure:
+			default:
+			}
+			fail(err)
 			return
 		}
 		if session.first {
@@ -349,6 +372,12 @@ func (e *ffmpegEngine) playPackets(ctx context.Context, run *ffmpegRun, session 
 			e.publish(run, at+scaleFFmpegTime(session.pos, rate), state, frame, nil)
 		}
 		if state == media.Ended {
+			select {
+			case err := <-session.failure:
+				fail(err)
+				return
+			default:
+			}
 			e.mu.Lock()
 			if e.run == run && !e.closed && e.loop && e.playing {
 				e.restartLocked(0)
@@ -379,17 +408,30 @@ func (e *ffmpegEngine) playPackets(ctx context.Context, run *ffmpegRun, session 
 		select {
 		case <-ctx.Done():
 			return
+		case err := <-session.failure:
+			fail(err)
+			return
 		case <-run.control:
 		case <-clock:
+		case pcm, ok := <-session.pcmInput():
+			if ok {
+				session.enqueue(ffmpegPacket{pcm: pcm})
+			} else {
+				session.pcmOutput = nil
+			}
 		case packet, ok := <-input:
 			if !ok {
-				if err := readError(); err != nil {
-					e.publish(run, at+scaleFFmpegTime(session.pos, rate), media.Failed, nil, err)
-					return
+				if readError != nil {
+					if err := readError(); err != nil {
+						fail(err)
+						return
+					}
 				}
 				session.output = nil
+			} else if session.split {
+				session.enqueue(packet)
 			} else if err := session.accept(packet); err != nil {
-				e.publish(run, at+scaleFFmpegTime(session.pos, rate), media.Failed, nil, err)
+				fail(err)
 				return
 			}
 		}

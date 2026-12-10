@@ -15,10 +15,16 @@ import (
 type FFmpegFixtureOptions struct {
 	Adapter         *uint32
 	NV12, ProofAll  bool
+	SplitAudio      bool
+	SimulatedAudio  bool
 	Stats           *FFmpegFixtureCounters
 	ObserveHardware func(string)
 	ObserveStartup  func(string)
 }
+
+// A quality replacement creates a new player. Delay its split decoders
+// until both readers from the previous window source have been reaped.
+var ffmpegFixtureSplitGate = make(chan struct{}, 1)
 
 // OpenFFmpegFixture is linked only by the synthetic Windows fixture.
 func OpenFFmpegFixture(ctx context.Context, input, executable string, options FFmpegFixtureOptions) (*ui.VideoPlayer, error) {
@@ -30,6 +36,9 @@ func OpenFFmpegFixture(ctx context.Context, input, executable string, options FF
 		return nil, err
 	}
 	tools.nv12, tools.stats = options.NV12, options.Stats
+	if options.SplitAudio {
+		tools.split, tools.splitGate = true, ffmpegFixtureSplitGate
+	}
 	if options.Adapter != nil {
 		ordinal := *options.Adapter
 		adapter, err := device.FixtureAdapterAt(ordinal)
@@ -56,8 +65,41 @@ func OpenFFmpegFixture(ctx context.Context, input, executable string, options FF
 			},
 		}
 	}
-	e := newFFmpegEngine(ctx, input, tools, openFFmpegWASAPI)
+	open := openFFmpegWASAPI
+	if options.SimulatedAudio {
+		open = func(context.Context) (ffmpegAudio, error) { return &ffmpegFixtureAudio{}, nil }
+	}
+	e := newFFmpegEngine(ctx, input, tools, open)
 	e.startup = options.ObserveStartup
 	e.workers = &ffmpegWindowsWorkers
 	return ui.NewEngineVideoPlayer(e), nil
 }
+
+// The fixture can run on Windows CI without an audio endpoint. The same
+// playback worker still drains PCM through a 40 ms simulated endpoint.
+type ffmpegFixtureAudio struct {
+	started   time.Time
+	elapsed   time.Duration
+	submitted int64
+}
+
+func (a *ffmpegFixtureAudio) start() error { a.started = time.Now(); return nil }
+func (a *ffmpegFixtureAudio) stop() error {
+	_, _, a.elapsed, _ = a.status()
+	a.started = time.Time{}
+	return nil
+}
+func (a *ffmpegFixtureAudio) reset() error { a.elapsed, a.submitted = 0, 0; return nil }
+func (a *ffmpegFixtureAudio) status() (int, int, time.Duration, error) {
+	played := a.elapsed
+	if !a.started.IsZero() {
+		played += time.Since(a.started)
+	}
+	pending := int(max(0, a.submitted-int64(played)*ffmpegSampleRate/int64(time.Second)))
+	return max(0, ffmpegSampleRate/25-pending), pending, played, nil
+}
+func (a *ffmpegFixtureAudio) write(pcm []byte, _ float64) error {
+	a.submitted += int64(len(pcm) / ffmpegBlockAlign)
+	return nil
+}
+func (*ffmpegFixtureAudio) close() {}
