@@ -192,7 +192,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $bin = Join-Path $root 'ffmpeg-8.0-essentials_build/bin'
           $env:Path = "$bin;$env:Path"
-          go test -mod=readonly -count=1 -v github.com/egoist/mygo/ui/video -run '^TestFFmpeg(GPU|HLS|720p60|NV12|AudioUnderrun)'
+          go test -mod=readonly -count=1 -v github.com/egoist/mygo/ui/video -run '^TestFFmpeg(GPU|HLS|720p60|NV12|AudioUnderrun|PacketIntake)'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $env:APPDATA = $env:LOCALAPPDATA = Join-Path $root 'profile'
           New-Item -ItemType Directory $env:APPDATA | Out-Null

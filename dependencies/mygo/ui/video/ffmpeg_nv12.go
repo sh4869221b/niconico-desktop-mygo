@@ -38,11 +38,12 @@ type FFmpegFixtureCounters struct {
 	frames, bytes                      atomic.Int64
 	converts, convertNS, rgbaCopyBytes atomic.Int64
 	late, replaced                     atomic.Int64
+	interleaveSkipped                  atomic.Int64
 	buffering, underruns               atomic.Int64
 }
 
 func (s *FFmpegFixtureCounters) Summary() string {
-	return fmt.Sprintf("pipe_frames=%d pipe_video_bytes=%d cpu_pixel_passes=%d cpu_pixel_ms=%.3f app_rgba_copy_bytes=%d due_frames_skipped=%d unseen_frames_replaced=%d buffering_starts=%d audio_underruns=%d",
+	return fmt.Sprintf("pipe_frames=%d pipe_video_bytes=%d cpu_pixel_passes=%d cpu_pixel_ms=%.3f app_rgba_copy_bytes=%d due_frames_skipped=%d unseen_frames_replaced=%d interleave_video_discarded=%d buffering_starts=%d audio_underruns=%d",
 		s.frames.Load(), s.bytes.Load(), s.converts.Load(), float64(s.convertNS.Load())/1e6, s.rgbaCopyBytes.Load(),
-		s.late.Load(), s.replaced.Load(), s.buffering.Load(), s.underruns.Load())
+		s.late.Load(), s.replaced.Load(), s.interleaveSkipped.Load(), s.buffering.Load(), s.underruns.Load())
 }

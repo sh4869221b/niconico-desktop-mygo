@@ -325,7 +325,10 @@ func (e *ffmpegEngine) decode(ctx context.Context, run, previous *ffmpegRun, at 
 	case <-ctx.Done():
 		return
 	}
+	e.playPackets(ctx, run, &session, at, rate, func() error { return readErr })
+}
 
+func (e *ffmpegEngine) playPackets(ctx context.Context, run *ffmpegRun, session *ffmpegPlayback, at time.Duration, rate float64, readError func() error) {
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
 	timer.Stop()
@@ -359,18 +362,18 @@ func (e *ffmpegEngine) decode(ctx context.Context, run, previous *ffmpegRun, at 
 			timer.Reset(5 * time.Millisecond)
 			clock = timer.C
 		}
-		input := session.input()
-		if run.startup != nil && input == nil && session.output != nil && clock == nil {
+		input := session.input(playing)
+		if run.startup != nil && session.queueFull() && session.output != nil && clock == nil {
 			switch {
 			case !session.first && !loggedWaitingPicture:
 				loggedWaitingPicture = true
-				run.startup.mark("queue-wait-picture", "frames=%d pcm_bytes=%d pipe_pending=%d", session.frameCount, len(session.pcm), len(packets))
+				run.startup.mark("queue-wait-picture", "frames=%d pcm_bytes=%d pipe_pending=%d", session.frameCount, len(session.pcm), len(session.output))
 			case playing && !loggedWaitingAudio:
 				loggedWaitingAudio = true
-				run.startup.mark("queue-wait-audio", "frames=%d pcm_bytes=%d pipe_pending=%d pos=%v", session.frameCount, len(session.pcm), len(packets), session.pos)
+				run.startup.mark("queue-wait-audio", "frames=%d pcm_bytes=%d pipe_pending=%d pos=%v next_video_in=%v", session.frameCount, len(session.pcm), len(session.output), session.pos, session.nextVideoIn())
 			case session.first && !playing && !loggedGate:
 				loggedGate = true
-				run.startup.mark("queue-wait-controls", "frames=%d pcm_bytes=%d pipe_pending=%d", session.frameCount, len(session.pcm), len(packets))
+				run.startup.mark("queue-wait-controls", "frames=%d pcm_bytes=%d pipe_pending=%d", session.frameCount, len(session.pcm), len(session.output))
 			}
 		}
 		select {
@@ -380,13 +383,14 @@ func (e *ffmpegEngine) decode(ctx context.Context, run, previous *ffmpegRun, at 
 		case <-clock:
 		case packet, ok := <-input:
 			if !ok {
-				if readErr != nil {
-					e.publish(run, at+scaleFFmpegTime(session.pos, rate), media.Failed, nil, readErr)
+				if err := readError(); err != nil {
+					e.publish(run, at+scaleFFmpegTime(session.pos, rate), media.Failed, nil, err)
 					return
 				}
 				session.output = nil
-			} else {
-				session.enqueue(packet)
+			} else if err := session.accept(packet); err != nil {
+				e.publish(run, at+scaleFFmpegTime(session.pos, rate), media.Failed, nil, err)
+				return
 			}
 		}
 		timer.Stop()

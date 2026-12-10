@@ -12,7 +12,12 @@ import (
 const (
 	ffmpegFrameQueue = 4
 	ffmpegPCMQueue   = ffmpegSampleRate * ffmpegBlockAlign / 4
+	// An ordinary enqueue could already reach this size if a maximum-sized
+	// AVI PCM chunk arrived when the queue was one sample short of full.
+	ffmpegPCMMaxQueued = ffmpegPCMQueue + ffmpegPCMMaxPacket - ffmpegBlockAlign
 )
+
+var errFFmpegInterleave = errors.New("FFmpeg AVI audio/video interleave exceeded the playback queue limits")
 
 type ffmpegPlayback struct {
 	openAudio func() (ffmpegAudio, error)
@@ -26,6 +31,8 @@ type ffmpegPlayback struct {
 	frameCount              int
 	first                   bool
 	pcm                     []byte
+	recoverySkipped         int
+	tracedIntake            int
 
 	hasAudio, audioStarted bool
 	loggedAudioStart       bool
@@ -37,11 +44,55 @@ type ffmpegPlayback struct {
 	anchorPos              time.Duration
 }
 
-func (s *ffmpegPlayback) input() <-chan ffmpegPacket {
-	if s.frameCount == len(s.frames) || len(s.pcm) >= ffmpegPCMQueue {
+func (s *ffmpegPlayback) queueFull() bool {
+	return s.frameCount == len(s.frames) || len(s.pcm) >= ffmpegPCMQueue
+}
+
+func (s *ffmpegPlayback) input(playing bool) <-chan ffmpegPacket {
+	if !s.queueFull() || !s.first || (playing && s.hasAudio && !s.audioStarted && len(s.pcm) == 0) {
+		return s.output
+	}
+	return nil
+}
+
+func (s *ffmpegPlayback) accept(packet ffmpegPacket) error {
+	if s.startup != nil && s.queueFull() && s.tracedIntake < 16 {
+		s.tracedIntake++
+		kind := "pcm"
+		if packet.frame != nil {
+			kind = "video"
+		}
+		s.startup.mark("queue-recovery-packet", "head=%s pos=%v next_video_in=%v video_frames=%d pcm_bytes=%d discarded_video=%d",
+			kind, s.pos, s.nextVideoIn(), s.frameCount, len(s.pcm), s.recoverySkipped)
+	}
+	if packet.frame != nil && s.frameCount == len(s.frames) {
+		// The audio clock cannot release these earlier pictures. Look past at
+		// most one queue's worth of later pictures without growing the queue.
+		if s.recoverySkipped == len(s.frames) {
+			return errFFmpegInterleave
+		}
+		s.recoverySkipped++
+		s.videoEnd = packet.frame.at + s.interval
+		if s.stats != nil {
+			s.stats.interleaveSkipped.Add(1)
+		}
 		return nil
 	}
-	return s.output
+	if packet.frame == nil {
+		if len(s.pcm)+len(packet.pcm) > ffmpegPCMMaxQueued {
+			return errFFmpegInterleave
+		}
+		s.recoverySkipped = 0
+	}
+	s.enqueue(packet)
+	return nil
+}
+
+func (s *ffmpegPlayback) nextVideoIn() time.Duration {
+	if s.frameCount == 0 {
+		return 0
+	}
+	return s.frames[0].at - s.pos
 }
 
 func (s *ffmpegPlayback) enqueue(packet ffmpegPacket) {
@@ -176,8 +227,8 @@ func (s *ffmpegPlayback) advanceAudio(playing bool, gain float64) error {
 			if s.startup != nil && s.tracedUnderruns < 16 {
 				s.tracedUnderruns++
 				s.underrunAt = s.audioPoll
-				s.startup.mark("audio-underrun", "event=%d pos=%v sink_played=%v submitted=%d sink_pending=%d sink_space=%d poll_gap=%v status_time=%v pcm_bytes=%d video_frames=%d pipe_pending=%d %s",
-					s.tracedUnderruns, s.pos, played, s.submitted, pending, space, pollGap, statusTime, len(s.pcm), s.frameCount, len(s.output), s.startup.pipeSummary())
+				s.startup.mark("audio-underrun", "event=%d pos=%v sink_played=%v submitted=%d sink_pending=%d sink_space=%d poll_gap=%v status_time=%v pcm_bytes=%d video_frames=%d next_video_in=%v pipe_pending=%d %s",
+					s.tracedUnderruns, s.pos, played, s.submitted, pending, space, pollGap, statusTime, len(s.pcm), s.frameCount, s.nextVideoIn(), len(s.output), s.startup.pipeSummary())
 			}
 			// WASAPI's clock still runs through silence. Rebase it before
 			// sending the next real sample after an underrun.

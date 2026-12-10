@@ -14,8 +14,9 @@ import (
 )
 
 const (
-	ffmpegSampleRate = 48000
-	ffmpegBlockAlign = 4 // stereo signed 16-bit PCM
+	ffmpegSampleRate   = 48000
+	ffmpegBlockAlign   = 4 // stereo signed 16-bit PCM
+	ffmpegPCMMaxPacket = 65536
 )
 
 var errFFmpegAVI = errors.New("FFmpeg returned an unexpected AVI stream")
@@ -207,7 +208,7 @@ func (a *ffmpegAVI) packet() (ffmpegPacket, error) {
 			a.frame++
 			return ffmpegPacket{frame: frame}, nil
 		case "01wb":
-			if !a.audio || size == 0 || size > 65536 || size%ffmpegBlockAlign != 0 {
+			if !a.audio || size == 0 || size > ffmpegPCMMaxPacket || size%ffmpegBlockAlign != 0 {
 				return ffmpegPacket{}, errFFmpegAVI
 			}
 			pcm, err := a.read(size)
