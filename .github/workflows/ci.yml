@@ -151,7 +151,7 @@ jobs:
           path: measure58-package/
           if-no-files-found: error
   ffmpeg-gpu-fixture:
-    if: github.event_name == 'pull_request' && github.head_ref == 'codex/mygo-ffmpeg-nv12'
+    if: github.event_name == 'pull_request' && (github.head_ref == 'codex/mygo-ffmpeg-nv12' || github.head_ref == 'codex/mygo-ffmpeg-split-audio')
     runs-on: windows-latest
     timeout-minutes: 10
     env:
@@ -169,15 +169,12 @@ jobs:
           go test -mod=readonly -trimpath -tags 'mygo_measure58,mygo_ffmpeg_gpu' -c -o gpu-fixture/mygo-ffmpeg-gpu-fixture.test.exe .
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item tools/ffmpeg_experiment/fixture.py gpu-fixture
+          Copy-Item tools/ffmpeg_experiment/Run-MyGoSplitComparison.ps1 gpu-fixture
+          Copy-Item docs/experiments/ffmpeg-split-playback.md gpu-fixture/README.md
           Get-ChildItem gpu-fixture -File | Sort-Object Name | ForEach-Object {
             "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)"
           } | Set-Content gpu-fixture/SHA256SUMS.txt -Encoding ascii
           Get-Content gpu-fixture/SHA256SUMS.txt
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: MyGo-D3D11VA-NV12-fixture-win-x64
-          path: gpu-fixture/
-          if-no-files-found: error
       - name: Exercise unavailable D3D11VA and the CPU control
         shell: pwsh
         run: |
@@ -219,6 +216,21 @@ jobs:
           $env:MYGO_FFMPEG_FIXTURE_TRACE = '1'
           & ./gpu-fixture/mygo-ffmpeg-gpu-fixture.test.exe @testArgs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Compare audio-fed joint and split windows, then replace generations
+        if: github.head_ref == 'codex/mygo-ffmpeg-split-audio'
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'mygo-d3d11va'
+          $ffmpeg = Join-Path $root 'ffmpeg-8.0-essentials_build/bin/ffmpeg.exe'
+          $media = Join-Path $root 'audio-media'
+          python ./tools/ffmpeg_experiment/fixture.py $media --ffmpeg $ffmpeg --tone-amplitude 0.36
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & ./gpu-fixture/Run-MyGoSplitComparison.ps1 -FFmpeg $ffmpeg -FixtureDir $media -Cpu -SimulatedAudio -Lifecycle
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ github.head_ref == 'codex/mygo-ffmpeg-split-audio' && 'MyGo-D3D11VA-Split-PCM-fixture-win-x64' || 'MyGo-D3D11VA-NV12-fixture-win-x64' }}
+          path: gpu-fixture/
+          if-no-files-found: error
   release:
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.tag != '')
     needs: windows
