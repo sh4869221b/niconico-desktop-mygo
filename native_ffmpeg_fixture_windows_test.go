@@ -53,8 +53,8 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 		}
 	}
 	mode := os.Getenv("MYGO_FFMPEG_FIXTURE_MODE")
-	if mode != "" && mode != "end" && mode != "paused-close" && mode != "measure" {
-		t.Fatal("fixture mode must be unset, end, paused-close, or measure")
+	if mode != "" && mode != "end" && mode != "paused-close" && mode != "measure" && mode != "avsync" && mode != "avsync-video" {
+		t.Fatal("fixture mode must be unset, end, paused-close, measure, avsync, or avsync-video")
 	}
 	quality := qualityEconomy
 	switch os.Getenv("MYGO_FFMPEG_FIXTURE_QUALITY") {
@@ -64,6 +64,11 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 	default:
 		t.Fatal("fixture quality must be economy or high")
 	}
+	probe := openFixtureAV(t, mode, set)
+	if probe != nil {
+		defer probe.stop()
+	}
+	var avSeeked bool
 	var relaysMu sync.Mutex
 	var relays []string
 	var reachedPlayback, ended, requestedClose, closeSeen bool
@@ -73,6 +78,9 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 	observerDone := make(chan struct{})
 	mygo.App.SetName("Niconico Desktop MyGo - synthetic FFmpeg fixture")
 	mygo.App.WhenReady(func() {
+		if probe != nil {
+			probe.arm()
+		}
 		files := http.NewFileTransport(http.Dir(root))
 		b := &browser{
 			playMode: nativePlayback, nativeQuality: quality, nativeBackend: backend,
@@ -200,6 +208,17 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 							t.Logf("stage=paused-for-close position=%v children=%d", at, fixtureFFmpegChildren(children))
 							requestClose(nil)
 						}
+					case "avsync", "avsync-video":
+						if set == "long" && !avSeeked && at >= 2400*time.Millisecond {
+							const target = 176750 * time.Millisecond
+							probe.seek(target)
+							avSeeked = true
+							t.Logf("stage=av-boundary-seek target=%v", target)
+							n.seek(target, "fixture-avsync")
+						}
+						if (set == "long" && ended && avSeeked) || (set != "long" && at >= 10600*time.Millisecond) {
+							requestClose(nil)
+						}
 					case "measure":
 						if at >= 5*time.Second {
 							children, err := fixtureChildren()
@@ -267,6 +286,11 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 	}
 	if mode != "" && (!requestedClose || !closeSeen || (mode == "end" && !ended) || (mode == "measure" && !measurement.written)) {
 		t.Fatal("automatic fixture did not reach its expected close phase")
+	}
+	if probe != nil {
+		if err := probe.report(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if !reachedPlayback {
 		t.Fatal("the fixture window closed before playback advanced")
