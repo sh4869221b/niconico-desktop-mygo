@@ -116,6 +116,10 @@ type browser struct {
 	nativeQuality                streamQuality
 	nativeQualityNotice          string
 	nativeQualitySaves           *nativeQualitySaver
+	nativeBackend                nativeBackendSettings
+	nativeBackendNotice          string
+	choosingNativeFFmpeg         bool
+	nativeRelayResolver          nativeRelayResolver
 
 	searchFocus, libraryFocus, contentFocus ui.Handle
 	libraryRegion, contentRegion            ui.Handle
@@ -133,7 +137,9 @@ func main() {
 		initial = os.Args[1]
 	}
 	mygo.App.WhenReady(func() { b.start(initial) })
-	if err := mygo.App.Run(); err != nil {
+	err := mygo.App.Run()
+	waitNativeFFmpegCleanup()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -165,6 +171,7 @@ func (b *browser) start(initial string) {
 		b.searchDefault = loadSearchSort(b.searchSortPath)
 		if prefs, err := loadPlayback(b.playbackPath); err == nil {
 			b.playMode, b.nativeQuality = prefs.Player, prefs.streamQuality()
+			b.nativeBackend = nativeBackendSettings{kind: prefs.Backend, executable: prefs.FFmpegExecutable}
 		} else {
 			b.playbackNotice = "再生設定を読み込めませんでした。既定の公式プレーヤーを使います。"
 			b.playbackBlocked = true

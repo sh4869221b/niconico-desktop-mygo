@@ -154,8 +154,13 @@ func (b *browser) captureNativeQuality(n *nativePlayer, route screenRoute) *nati
 
 func (b *browser) drawNativeQuality(c *ui.Context, p *playerWindow, n *nativePlayer, change func(*playerWindow, *nativePlayer, streamQuality)) {
 	names := []string{"自動", "通信量を抑える", "高画質"}
+	tip := "自動は利用可能な画質からHLSプレーヤーが選択します"
+	if n.backend.kind == nativeBackendFFmpeg {
+		names[0] = "自動（低画質固定）"
+		tip = "FFmpeg 試験版の自動は、利用可能な最も低い画質に固定します"
+	}
 	current := names[n.quality]
-	if ui.Select(c, &current, names).Label("配信画質").Tooltip("自動は利用可能な画質からHLSプレーヤーが選択します").Width(156).Disabled(n.loadingStream).Changed() &&
+	if ui.Select(c, &current, names).Label("配信画質").Tooltip(tip).Width(156).Disabled(n.loadingStream).Changed() &&
 		!b.closed && b.player == p && p.native == n {
 		if index := slices.Index(names, current); index >= 0 {
 			quality := streamQuality(index)

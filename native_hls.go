@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -33,9 +34,18 @@ type hlsRelay struct {
 	cookies     []*http.Cookie
 	client      *http.Client
 	lastFailure atomic.Pointer[string]
+	// FFmpeg sees only opaque URLs, including in nested playlists. The stock
+	// backend continues to use the stateless relay URL format.
+	opaqueMu    sync.RWMutex
+	opaque      map[string]string
+	opaqueBytes int
 }
 
 func startHLS(ctx context.Context, source nativeSource) (string, *hlsRelay, error) {
+	return startHLSRelay(ctx, source, false)
+}
+
+func startHLSRelay(ctx context.Context, source nativeSource, opaque bool) (string, *hlsRelay, error) {
 	u, err := url.Parse(source.playlist)
 	if err != nil || !deliveryURL(u) {
 		return "", nil, errors.New("invalid HLS address")
@@ -45,14 +55,22 @@ func startHLS(ctx context.Context, source nativeSource) (string, *hlsRelay, erro
 		return "", nil, err
 	}
 	p := &hlsRelay{host: ln.Addr().String(), playlist: u.String(), cookies: source.delivery, client: streamClient(nil)}
+	if opaque {
+		p.opaque = make(map[string]string)
+	}
 	if _, err := rand.Read(p.key[:]); err != nil {
 		ln.Close()
 		return "", nil, err
 	}
+	local := p.local(u)
+	if local == "" {
+		ln.Close()
+		return "", nil, errors.New("HLS address exceeds relay limits")
+	}
 	p.server = &http.Server{Handler: p, ReadHeaderTimeout: 3 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 20 * time.Second}
 	go p.server.Serve(ln)
 	context.AfterFunc(ctx, func() { p.server.Close() })
-	return p.local(u), p, nil
+	return local, p, nil
 }
 
 func (p *hlsRelay) token(raw string) string {
@@ -74,6 +92,20 @@ func (p *hlsRelay) local(u *url.URL) string {
 	default:
 		ext = ".bin"
 	}
+	if p.opaque != nil {
+		key := "/" + p.token(raw) + ext
+		p.opaqueMu.Lock()
+		defer p.opaqueMu.Unlock()
+		if p.opaque[key] != "" {
+			return "http://" + p.host + key
+		}
+		if len(raw) > 8192 || len(p.opaque) == 32768 || p.opaqueBytes+len(raw) > 8<<20 {
+			return ""
+		}
+		p.opaque[key] = raw
+		p.opaqueBytes += len(raw)
+		return "http://" + p.host + key
+	}
 	return "http://" + p.host + "/" + p.token(raw) + "/" + base64.RawURLEncoding.EncodeToString([]byte(raw)) + ext
 }
 
@@ -86,18 +118,26 @@ func (p *hlsRelay) fail(w http.ResponseWriter, status int, reason string) {
 	w.WriteHeader(status)
 }
 
+func (p *hlsRelay) upstream(localPath string) string {
+	if p.opaque != nil {
+		p.opaqueMu.RLock()
+		defer p.opaqueMu.RUnlock()
+		return p.opaque[localPath]
+	}
+	token, encoded, ok := strings.Cut(strings.TrimPrefix(localPath, "/"), "/")
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSuffix(encoded, path.Ext(encoded)))
+	if !ok || err != nil || !hmac.Equal([]byte(token), []byte(p.token(string(raw)))) {
+		return ""
+	}
+	return string(raw)
+}
+
 func (p *hlsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Host != p.host || (r.Method != http.MethodGet && r.Method != http.MethodHead) || r.URL.RawQuery != "" || len(r.URL.Path) > 16000 {
 		http.NotFound(w, r)
 		return
 	}
-	token, encoded, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
-	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSuffix(encoded, path.Ext(encoded)))
-	if !ok || err != nil || !hmac.Equal([]byte(token), []byte(p.token(string(raw)))) {
-		http.NotFound(w, r)
-		return
-	}
-	target, err := url.Parse(string(raw))
+	target, err := url.Parse(p.upstream(r.URL.Path))
 	if err != nil || !deliveryURL(target) {
 		http.NotFound(w, r)
 		return
@@ -150,7 +190,11 @@ func (p *hlsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			p.fail(w, http.StatusBadGateway, "プレイリストを読み取れませんでした")
 			return
 		}
-		modified, err := rewriteHLS(string(body), target, p.local)
+		rewrite := rewriteHLS
+		if p.opaque != nil {
+			rewrite = rewriteFFmpegHLS
+		}
+		modified, err := rewrite(string(body), target, p.local)
 		if err != nil {
 			p.fail(w, http.StatusBadGateway, "配信プレイリストの形式に対応していません")
 			return
