@@ -36,8 +36,10 @@ func TestFFmpegHLSStartupWithDelayedTrack(t *testing.T) {
 			dir := t.TempDir()
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
+			// Keep the timing at 60 fps and the pixel count low for the race
+			// detector. The separate transport fixture exercises 720p60.
 			cmd := exec.CommandContext(ctx, decoder, "-v", "error", "-itsoffset", test.videoDelay,
-				"-f", "lavfi", "-i", "color=white:s=1280x720:r=60:d=1.25",
+				"-f", "lavfi", "-i", "color=white:s=320x180:r=60:d=1.25",
 				"-itsoffset", test.audioDelay, "-f", "lavfi", "-i", `aevalsrc=0.36*sin(2*PI*880*t):s=48000:d=1.25`,
 				"-c:v", "libx264", "-preset", "veryfast", "-threads:v", "2", "-g", "60", "-sc_threshold", "0",
 				"-pix_fmt", "yuv420p", "-c:a", "aac", "-f", "hls", "-hls_segment_type", "fmp4",
