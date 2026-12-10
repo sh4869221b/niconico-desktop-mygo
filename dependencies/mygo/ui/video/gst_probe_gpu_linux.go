@@ -2,4 +2,8 @@
 
 package video
 
-func makeGStreamerProbeVideo(string) *gstProbeVideo { return nil }
+func makeGStreamerProbeVideo(string, GStreamerProbeDecoder) *gstProbeVideo { return nil }
+
+func configureGStreamerProbeDecoder(string) (GStreamerProbeDecoder, error) {
+	return GStreamerProbeDecoder{}, nil
+}

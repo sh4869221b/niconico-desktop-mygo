@@ -91,7 +91,13 @@ decoder throughput. The shared path has a GPU copy per accepted frame.
 ## Evidence and failures
 
 * Check registry entry, plugin load, and factory availability separately.
-  Both required GPU lanes fail if the exact `d3d11h264dec` factory is absent.
+  The probe lists both `d3d11h264dec` and registered
+  `d3d11h264device{index}dec` factories. It reads their `adapter-luid`
+  properties and ranks only a factory on the MyGo hardware renderer's
+  adapter for each GPU lane. Unknown LUIDs and a missing match fail
+  before playback. The actual factory and LUID are checked again on
+  the running graph. A missing primary factory alone proves nothing
+  about alternate adapters.
 * The test checks the active decode graph after startup and the seek, the
   decoder's current source caps, decoder/producer/renderer adapter LUID,
   renderer identity, app surface type, and CPU/GPU frame-copy counts.
@@ -109,11 +115,11 @@ decoder throughput. The shared path has a GPU copy per accepted frame.
   the seek. The new sample's segment start and actual PTS guard against
   a stale sample. Repeated same-target seeks and arbitrary live HLS
   discontinuities require separate native coverage.
-* The prior Windows Server 2025 Hyper-V run loaded the D3D11 plugin but
-  lacked its H.264 factory. A hardware pass requires a different Windows
-  environment reporting the factory and completing the shared lane
-  with real D3D11 evidence. An emulated or cross-built result cannot
-  establish that capability.
+* The prior Windows Server 2025 Hyper-V run loaded the D3D11 plugin
+  and lacked the primary H.264 factory. The current software comparison
+  reports the complete registered H.264 factory list. Hardware acceptance
+  requires matching adapter evidence and a completed shared lane on a
+  supported Windows GPU. Cross-builds establish compilation.
 
 ## 720p60 race observation control
 
@@ -132,5 +138,6 @@ local race run to exercise the original observation cadence. The log
 reports first decoded PTS and first qualifying observation separately.
 
 [D3D11 decoder caps and adapter identity](https://gstreamer.freedesktop.org/documentation/d3d11/d3d11h264dec.html) ·
+[D3D11 multi-adapter naming](https://gstreamer.freedesktop.org/documentation/d3d11/index.html) ·
 [D3D11 conversion caps](https://gstreamer.freedesktop.org/documentation/d3d11/d3d11convert.html) ·
 [Shared texture flags](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ne-d3d11-d3d11_resource_misc_flag)

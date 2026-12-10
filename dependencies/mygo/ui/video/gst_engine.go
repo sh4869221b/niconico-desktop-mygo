@@ -285,6 +285,7 @@ type gstEngine struct {
 	probeGPUCopies     uint64
 	probeBusyFrames    uint64
 	probeProducerLUID  int64
+	probeDecoder       string
 	probeFirstVideoPTS time.Duration
 	probeFirstVideoOK  bool
 	// memfd holds the bytes of OpenData, which the playbin reads as a
@@ -351,6 +352,7 @@ type gstOpenProbe struct {
 	observe func(uintptr) (time.Duration, bool)
 	segment func(uintptr) time.Duration
 	video   *gstProbeVideo
+	decoder string
 }
 
 type gstProbeVideo struct {
@@ -379,6 +381,7 @@ func newGStreamerEngine(s source, probe *gstOpenProbe) (*gstEngine, error) {
 		e.observeSample = probe.observe
 		e.observeSegment = probe.segment
 		e.configureVideo = probe.video
+		e.probeDecoder = probe.decoder
 	}
 	e.pipe = gstElementFactoryMake(factory, "")
 	if e.pipe == 0 {

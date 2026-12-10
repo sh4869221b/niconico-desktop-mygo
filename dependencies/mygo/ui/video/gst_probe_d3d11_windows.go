@@ -79,14 +79,59 @@ type gstProbeD3D11 struct {
 	ring                      [3]sharedFrame
 	pipe                      uintptr
 	adapterLUID               int64
+	decoder                   string
 	provenSource              bool
 }
 
-func makeGStreamerProbeVideo(mode string) *gstProbeVideo {
+func configureGStreamerProbeDecoder(mode string) (GStreamerProbeDecoder, error) {
+	candidates, err := InspectGStreamerH264Adapters()
+	if err != nil {
+		return GStreamerProbeDecoder{}, err
+	}
+	var selected GStreamerProbeDecoder
+	if mode == "" || mode == "native" || mode == "gpu-shared" {
+		if len(candidates) == 0 {
+			return selected, errors.New("GStreamer D3D11 plugin has no registered H.264 factories")
+		}
+		renderer, err := device.AcquireOnGPU()
+		if err != nil {
+			return selected, fmt.Errorf("GStreamer probe requires a hardware renderer: %w", err)
+		}
+		defer renderer.Release()
+		adapter, err := device.IdentifyProbeAdapter(renderer.Device)
+		if err != nil {
+			return selected, err
+		}
+		if adapter.Software || adapter.LUID == 0 {
+			return selected, errors.New("GStreamer probe cannot identify a hardware renderer adapter")
+		}
+		selected = selectGStreamerProbeDecoder(candidates, adapter.LUID)
+		if selected.Factory == "" {
+			return selected, fmt.Errorf("GStreamer D3D11 H.264 has no factory on the renderer adapter %#x (candidates=%v)", adapter.LUID, candidates)
+		}
+	}
+	// The synthetic probe runs in a dedicated process with its own
+	// registry. Suppress the other adapters before playbin autoplugs.
+	for _, candidate := range candidates {
+		factory := gstFactoryFind(candidate.Factory)
+		if factory == 0 {
+			return GStreamerProbeDecoder{}, fmt.Errorf("GStreamer D3D11 factory became unavailable: %s", candidate.Factory)
+		}
+		var rank uint32
+		if candidate == selected {
+			rank = 1024
+		}
+		gstProbeSetFeatureRank(factory, rank)
+		gstObjectUnref(factory)
+	}
+	return selected, nil
+}
+
+func makeGStreamerProbeVideo(mode string, decoder GStreamerProbeDecoder) *gstProbeVideo {
 	if mode != "gpu-shared" {
 		return nil
 	}
-	d := new(gstProbeD3D11)
+	d := &gstProbeD3D11{decoder: decoder.Factory, adapterLUID: decoder.AdapterLUID}
 	return &gstProbeVideo{setup: d.setup, close: d.close, copy: d.copy}
 }
 
@@ -100,7 +145,7 @@ func (d *gstProbeD3D11) setup(e *gstEngine) error {
 	}
 	d.reader = reader
 	adapter, err := device.IdentifyProbeAdapter(reader.Device)
-	if err != nil || adapter.Software || adapter.LUID == 0 {
+	if err != nil || adapter.Software || adapter.LUID == 0 || adapter.LUID != d.adapterLUID {
 		return fmt.Errorf("GStreamer probe cannot identify a hardware reader adapter: %v", err)
 	}
 	const bgraSupport, videoSupport = 0x20, 0x800
@@ -155,16 +200,16 @@ func (d *gstProbeD3D11) setup(e *gstEngine) error {
 	gValueUnset(&flags)
 	setProperty(e.pipe, "video-sink", gTypeObject, func(v *gValue) { gValueSetObject(v, bin) })
 	e.sink, e.probeProducerLUID = d.appSink, producer.LUID
-	d.pipe, d.adapterLUID = e.pipe, producer.LUID
+	d.pipe = e.pipe
 	return nil
 }
 
 func (d *gstProbeD3D11) copy(slot int, buf, caps uintptr, w, h int) (*scene.Surface, error) {
 	if !d.provenSource {
-		factories, luid, memory := gstPipelineFactories(d.pipe)
-		if luid != d.adapterLUID || memory != "D3D11Memory" || !slices.Contains(factories, "d3d11h264dec") ||
+		factories, decoder, luid, memory := gstPipelineFactories(d.pipe)
+		if luid != d.adapterLUID || memory != "D3D11Memory" || decoder != d.decoder ||
 			slices.Contains(factories, "d3d11upload") || slices.Contains(factories, "d3d11download") {
-			return nil, fmt.Errorf("GStreamer shared BGRA requires the selected adapter's D3D11 H.264 decoder without a system-memory intermediary (decoder LUID=%#x, expected=%#x, source memory=%q, factories=%v)", luid, d.adapterLUID, memory, factories)
+			return nil, fmt.Errorf("GStreamer shared BGRA requires %q on adapter %#x without a system-memory intermediary (got decoder=%q LUID=%#x memory=%q factories=%v)", d.decoder, d.adapterLUID, decoder, luid, memory, factories)
 		}
 		d.provenSource = true
 	}

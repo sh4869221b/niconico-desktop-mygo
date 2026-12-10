@@ -152,7 +152,7 @@ func runGStreamerFixtureChild(t *testing.T, ffmpeg string) {
 		if !filepath.IsAbs(root) {
 			t.Fatal("set NICONICO_MYGO_GST_ROOT to an existing Windows x64 GStreamer installation")
 		}
-		ranks := "d3d11h264dec:512,mfaacdec:512"
+		ranks := "mfaacdec:512"
 		mode := os.Getenv("NICONICO_MYGO_GST_TEST_DECODERS")
 		const softwareVideo = "avdec_h264:512,openh264dec:500,d3d11h264dec:0,d3d12h264dec:0,mfh264dec:0,nvh264dec:0,qsvh264dec:0"
 		switch mode {
@@ -197,6 +197,14 @@ func TestGStreamerSyntheticHLSNativeView(t *testing.T) {
 	for _, p := range plugins {
 		t.Logf("plugin=%s registered=%t loaded=%t factory=%s present=%t",
 			p.Plugin, p.Registered, p.Loaded, p.Factory, p.FactoryPresent)
+	}
+	adapters, err := video.InspectGStreamerH264Adapters()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("registered D3D11 H.264 factories=%d", len(adapters))
+	for _, adapter := range adapters {
+		t.Logf("D3D11 H.264 candidate=%s adapter-luid=%#x", adapter.Factory, adapter.AdapterLUID)
 	}
 	files := gstreamerFixture(t, ffmpeg)
 	var masterRequests, videoSegments, audioSegments atomic.Int32
@@ -370,8 +378,8 @@ func TestGStreamerSyntheticHLSNativeView(t *testing.T) {
 	}
 	t.Logf("separate HLS fragments video=%d audio=%d; appsink max=%d; decoded seek difference=%v; pipeline=%s",
 		videoSegments.Load(), audioSegments.Load(), initial.VideoMaxBuffers, delta, strings.Join(initial.Factories, ","))
-	t.Logf("video path size=%dx%d decoder-memory=%q decoder-luid=%#x producer-luid=%#x renderer=%q renderer-luid=%#x surface=%q CPU-frame-copies=%d GPU-BGRA-copies=%d GPU-writer-busy=%d seek-segment=%v",
-		w, h, sought.DecoderD3D11Memory, sought.DecoderLUID, sought.ProducerLUID, readerName, readerLUID,
+	t.Logf("video path size=%dx%d decoder=%q required-decoder=%q decoder-memory=%q decoder-luid=%#x producer-luid=%#x renderer=%q renderer-luid=%#x surface=%q CPU-frame-copies=%d GPU-BGRA-copies=%d GPU-writer-busy=%d seek-segment=%v",
+		w, h, sought.DecoderFactory, sought.RequiredDecoder, sought.DecoderD3D11Memory, sought.DecoderLUID, sought.ProducerLUID, readerName, readerLUID,
 		sought.SurfaceMemory, sought.CPUCopies, sought.GPUCopies, sought.GPUContention, sought.VideoSegmentStart)
 }
 
@@ -379,7 +387,8 @@ func verifyGStreamerProbePath(mode string, q video.GStreamerProbeSnapshot, reade
 	has := func(name string) bool { return slices.Contains(q.Factories, name) }
 	softwareVideo := has("avdec_h264") || has("openh264dec")
 	softwareAudio := has("avdec_aac") || has("faad")
-	d3d, mf := has("d3d11h264dec"), has("mfaacdec")
+	hasD3D11, mf := q.DecoderFactory != "", has("mfaacdec")
+	d3d := hasD3D11 && q.RequiredDecoder != "" && q.DecoderFactory == q.RequiredDecoder && has(q.DecoderFactory)
 	cpu := q.SurfaceMemory == "CPU-NV12" && q.CPUCopies > 0 && q.GPUCopies == 0
 	var ok bool
 	switch mode {
@@ -388,9 +397,9 @@ func verifyGStreamerProbePath(mode string, q video.GStreamerProbeSnapshot, reade
 			q.DecoderLUID != 0 && q.DecoderLUID == readerLUID &&
 			(q.DecoderD3D11Memory == "SystemMemory" || q.DecoderD3D11Memory == "D3D11Memory")
 	case "software":
-		ok = softwareVideo && softwareAudio && !d3d && !mf && cpu
+		ok = softwareVideo && softwareAudio && !hasD3D11 && !mf && cpu
 	case "mf-aac":
-		ok = softwareVideo && mf && !d3d && !softwareAudio && cpu
+		ok = softwareVideo && mf && !hasD3D11 && !softwareAudio && cpu
 	case "gpu-shared":
 		ok = d3d && mf && !softwareVideo && !softwareAudio && has("d3d11convert") &&
 			!has("d3d11upload") && !has("d3d11download") &&
@@ -406,7 +415,8 @@ func verifyGStreamerProbePath(mode string, q video.GStreamerProbeSnapshot, reade
 
 func TestGStreamerGPUPathRejectsFallbackAndReadback(t *testing.T) {
 	shared := video.GStreamerProbeSnapshot{
-		Factories:   []string{"d3d11h264dec", "d3d11convert", "mfaacdec"},
+		Factories:      []string{"d3d11h264device2dec", "d3d11convert", "mfaacdec"},
+		DecoderFactory: "d3d11h264device2dec", RequiredDecoder: "d3d11h264device2dec",
 		DecoderLUID: 17, ProducerLUID: 17, DecoderD3D11Memory: "D3D11Memory",
 		SurfaceMemory: "D3D11-shared-BGRA", GPUCopies: 4,
 	}
@@ -426,6 +436,11 @@ func TestGStreamerGPUPathRejectsFallbackAndReadback(t *testing.T) {
 		{"no delivered GPU copy", func(q *video.GStreamerProbeSnapshot) { q.GPUCopies = 0 }},
 		{"other producer adapter", func(q *video.GStreamerProbeSnapshot) { q.ProducerLUID = 19 }},
 		{"unknown decoder adapter", func(q *video.GStreamerProbeSnapshot) { q.DecoderLUID = 0 }},
+		{"different factory selected on the same adapter", func(q *video.GStreamerProbeSnapshot) {
+			q.Factories = []string{"d3d11h264dec", "d3d11convert", "mfaacdec"}
+			q.DecoderFactory = "d3d11h264dec"
+		}},
+		{"multiple live decoder instances", func(q *video.GStreamerProbeSnapshot) { q.DecoderFactory = "ambiguous" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			q := shared

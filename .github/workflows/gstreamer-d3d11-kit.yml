@@ -34,6 +34,8 @@ jobs:
       - name: Vet and fail-closed synthetic tests
         shell: pwsh
         run: |
+          python -B verification/gstreamer-backend/test-stage-runtime.py
+          if ($LASTEXITCODE) { throw 'GStreamer runtime staging test failed' }
           go vet -mod=readonly -tags mygo_gstreamer_probe ./... github.com/egoist/mygo/ui/video
           if ($LASTEXITCODE) { throw 'GStreamer vet failed' }
           $probeArgs = @('-test.v', '-test.run=^TestGStreamer(ProbeRejectsNonFixtureURLs|GPUPathRejectsFallbackAndReadback)$')

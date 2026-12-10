@@ -31,6 +31,7 @@ type GStreamerProbeSnapshot struct {
 	CPUCopies, GPUCopies, GPUContention uint64
 	DecoderLUID, ProducerLUID           int64
 	DecoderD3D11Memory, SurfaceMemory   string
+	DecoderFactory, RequiredDecoder     string
 }
 
 var (
@@ -90,6 +91,7 @@ func registerGStreamerProbe() error {
 		purego.RegisterLibFunc(&gstCapsFeatures, gstCoreLibrary, "gst_caps_get_features")
 		purego.RegisterLibFunc(&gstFeaturesContain, gstCoreLibrary, "gst_caps_features_contains")
 		purego.RegisterLibFunc(&gstFeaturesAreAny, gstCoreLibrary, "gst_caps_features_is_any")
+		registerProbeDecoderFeatures()
 	})
 	return gstProbeErr
 }
@@ -162,10 +164,15 @@ func OpenGStreamerHLSProbe(address string) (*ui.VideoPlayer, func() GStreamerPro
 		}
 		gstObjectUnref(factory)
 	}
+	decoder, err := configureGStreamerProbeDecoder(mode)
+	if err != nil {
+		return nil, nil, err
+	}
 	e, err := newGStreamerEngine(source{url: address}, &gstOpenProbe{
 		observe: gstSampleTime,
 		segment: gstProbeSampleSegmentTime,
-		video:   makeGStreamerProbeVideo(mode),
+		video:   makeGStreamerProbeVideo(mode, decoder),
+		decoder: decoder.Factory,
 		prepare: func(e *gstEngine) error {
 			e.audioProbe = gstElementFactoryMake("fakesink", "probe-audio")
 			if e.audioProbe == 0 {
@@ -192,9 +199,9 @@ func gstProbeRequiredFactories(platform, mode string) ([]string, error) {
 	}
 	switch mode {
 	case "", "native":
-		return append(required, "d3d11h264dec", "mfaacdec"), nil
+		return append(required, "mfaacdec"), nil
 	case "gpu-shared":
-		return append(required, "d3d11h264dec", "mfaacdec", "d3d11convert", "capsfilter"), nil
+		return append(required, "mfaacdec", "d3d11convert", "capsfilter"), nil
 	case "mf-aac":
 		return append(required, "mfaacdec"), nil
 	case "software":
@@ -256,7 +263,8 @@ func (e *gstEngine) probeSnapshot() GStreamerProbeSnapshot {
 	}
 	var s GStreamerProbeSnapshot
 	s.VideoMaxBuffers = gstProbeGetMaxBuffers(e.sink)
-	s.Factories, s.DecoderLUID, s.DecoderD3D11Memory = gstPipelineFactories(e.pipe)
+	s.Factories, s.DecoderFactory, s.DecoderLUID, s.DecoderD3D11Memory = gstPipelineFactories(e.pipe)
+	s.RequiredDecoder = e.probeDecoder
 	s.CPUCopies, s.GPUCopies, s.GPUContention = e.probeCPUCopies, e.probeGPUCopies, e.probeBusyFrames
 	s.ProducerLUID = e.probeProducerLUID
 	s.FirstVideoPTS, s.FirstVideoOK = e.probeFirstVideoPTS, e.probeFirstVideoOK
@@ -277,52 +285,50 @@ func (e *gstEngine) probeSnapshot() GStreamerProbeSnapshot {
 	return s
 }
 
-func gstPipelineFactories(pipe uintptr) ([]string, int64, string) {
+func gstPipelineFactories(pipe uintptr) ([]string, string, int64, string) {
 	it := gstBinIterateRecurse(pipe)
 	if it == 0 {
-		return nil, 0, ""
+		return nil, "", 0, ""
 	}
 	defer gstIteratorFree(it)
 	var v gValue
 	var result []string
 	var luid int64
-	var decoderMemory string
+	var decoder, decoderMemory string
 	for range 4096 {
 		switch gstIteratorNext(it, &v) {
 		case 1: // GST_ITERATOR_OK
 			element := gstValueGetObject(&v)
 			if f := gstElementGetFactory(element); f != 0 {
-				if name := gstObjectGetName(f); name != 0 {
-					s := goString((*byte)(gstCPtr(name)))
-					gFree(name)
+				if s := gstProbeObjectName(f); s != "" {
 					if !slices.Contains(result, s) {
 						result = append(result, s)
 					}
-					if s == "d3d11h264dec" {
-						luid, decoderMemory = gstProbeDecoderMemory(element)
+					if isGStreamerProbeD3D11H264(s) {
+						if decoder == "" {
+							decoder = s
+							luid, decoderMemory = gstProbeDecoderMemory(element)
+						} else {
+							decoder, luid, decoderMemory = "ambiguous", 0, ""
+						}
 					}
 				}
 			}
 			gValueUnset(&v)
 		case 2: // GST_ITERATOR_RESYNC
 			result = result[:0]
-			luid, decoderMemory = 0, ""
+			decoder, luid, decoderMemory = "", 0, ""
 			gstIteratorResync(it)
 		default:
 			sort.Strings(result)
-			return result, luid, decoderMemory
+			return result, decoder, luid, decoderMemory
 		}
 	}
-	return nil, 0, ""
+	return nil, "", 0, ""
 }
 
 func gstProbeDecoderMemory(element uintptr) (int64, string) {
-	const gTypeInt64 = 10 << 2
-	var v gValue
-	gValueInit(&v, gTypeInt64)
-	gObjectGetProperty(element, "adapter-luid", &v)
-	luid := gstValueGetInt64(&v)
-	gValueUnset(&v)
+	luid := gstProbeAdapterLUID(element)
 	pad := gstElementStaticPad(element, "src")
 	if pad == 0 {
 		return luid, ""

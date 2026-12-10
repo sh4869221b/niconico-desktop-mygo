@@ -13,13 +13,38 @@ func TestGStreamerSharedProbeRequiresNativeFactories(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, required := range []string{"d3d11h264dec", "d3d11convert"} {
+	for _, required := range []string{"mfaacdec", "d3d11convert"} {
 		if !slices.Contains(factories, required) {
 			t.Fatalf("shared GPU mode does not require %s", required)
 		}
 	}
 	if _, err := gstProbeRequiredFactories("linux", "gpu-shared"); err == nil {
 		t.Fatal("shared GPU request on a non-Windows host would run the CPU path")
+	}
+}
+
+func TestGStreamerSelectsOnlyMatchingH264Adapter(t *testing.T) {
+	candidates := []GStreamerProbeDecoder{
+		{"d3d11h264dec", 22},
+		{"d3d11h264device2dec", 17},
+		{"d3d11h264device3dec", 0},
+		{"d3d11h264device0dec", 14},
+		{"d3d11h265device9dec", 19},
+	}
+	for _, want := range []struct {
+		luid    int64
+		factory string
+	}{
+		{17, "d3d11h264device2dec"},
+		{22, "d3d11h264dec"},
+		{0, ""},
+		{14, ""},
+		{19, ""},
+		{33, ""},
+	} {
+		if got := selectGStreamerProbeDecoder(candidates, want.luid); got.Factory != want.factory {
+			t.Fatalf("renderer adapter %#x selected %q, want %q", want.luid, got.Factory, want.factory)
+		}
 	}
 }
 

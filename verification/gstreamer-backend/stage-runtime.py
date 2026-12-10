@@ -31,9 +31,13 @@ def main(site, root):
         "gstreamer_plugins", "gstreamer_plugins_restricted", "gstreamer_plugins_gpl_restricted",
     )
     for module in modules:
-        source = site / module
-        if not source.is_dir():
-            raise ValueError(f"verified package missing: {module}")
+        # An uninstalled wheel can place its module under a .data install
+        # scheme. Locate the exact DLL payload directory without moving
+        # or importing any Python package.
+        candidates = [path for path in site.rglob(module) if path.is_dir()]
+        if len(candidates) != 1:
+            raise ValueError(f"expected one verified module payload for {module}; found {len(candidates)}")
+        source = candidates[0]
         for sub in ("bin", "lib/gstreamer-1.0"):
             dst = root / sub
             dst.mkdir(parents=True, exist_ok=True)
