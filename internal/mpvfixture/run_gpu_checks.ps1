@@ -20,7 +20,7 @@ try {
         $p = $r.GPU.Path
         if ($r.GPU.Requested -ne $mode -or $r.Case -ne 'common-720p60-seek' -or
             -not $r.PictureOK -or -not $r.EndOK -or $r.GPU.AssetSHA256 -notmatch '^[0-9a-f]{64}$' -or
-            -not $p.Selected.LUID -or $p.Producer.LUID -ne $p.Selected.LUID -or $p.Consumer.LUID -ne $p.Selected.LUID) {
+            -not $r.SameAdapterLUID -or -not $p.Selected.LUID -or $p.Producer.LUID -ne $p.Selected.LUID -or $p.Consumer.LUID -ne $p.Selected.LUID) {
             $issues += "$mode did not establish matching input, adapters, picture, seek, overlay, and end"
         }
         if ($hash -and ($hash -ne $r.GPU.AssetSHA256 -or $adapter -ne $p.Consumer.LUID)) { $issues += "$mode changed fixture or adapter" }
@@ -35,9 +35,9 @@ try {
             # Absence of the required decoder is a negative result for that
             # run. Unexplained missing evidence on a capable runner fails CI.
             if ($code -ne 1 -or $r.NativeGPUOK -or $r.ObservedClass -ne 'software') { $issues += "$mode rejection missing or ambiguous" }
-            if ($mode -eq 'native' -and ($RequireNative -or (-not $p.Selected.Software -and $p.H264NV12Capability -notin 'no-video-interface','unsupported'))) { $issues += 'required native decoder did not qualify' }
+            if ($mode -eq 'native' -and ($RequireNative -or ($r.SelectedAdapterKind -eq 'driver-hardware-adapter' -and $p.H264NV12Capability -notin 'no-video-interface','unsupported'))) { $issues += 'required native decoder did not qualify' }
         }
-        $line = "$mode - actual $($r.ObservedClass), native qualified $($r.NativeGPUOK), capability $($p.H264NV12Capability), exit $code"
+        $line = "$mode - actual $($r.ObservedClass), native qualified $($r.NativeGPUOK), adapter $($r.SelectedAdapterKind), capability $($p.H264NV12Capability), exit $code"
         Write-Host $line
         if ($env:GITHUB_STEP_SUMMARY) { Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $line }
     }

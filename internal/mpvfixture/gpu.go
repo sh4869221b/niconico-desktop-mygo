@@ -49,33 +49,46 @@ func (r Result) CommonEndOK() bool {
 // reached libmpv. Native decode adapter provenance is guaranteed by the pinned
 // render API for d3d11va only. Copyback's decoding adapter is not reported.
 type PathQualification struct {
-	ObservedClass, RenderInput, FullFrameCPUPath, DecodeAdapterLUID                     string
-	SameHardwareAdapter, NativeGPUOK, HardwareDecodeObserved, ModePassed, WASAPIClockOK bool
+	SelectedAdapterKind                                                     string
+	SameAdapterLUID                                                         bool
+	ObservedClass, RenderInput, FullFrameCPUPath, DecodeAdapterLUID         string
+	SameHardwareAdapter, HardwareDecoderReported, SelectedGPUDecodeVerified bool
+	NativeGPUOK, ModePassed, WASAPIClockOK                                  bool
 }
 
 func (r Result) QualifyGPU() PathQualification {
 	p := r.GPU.Path
-	q := PathQualification{ObservedClass: p.CommonClass(), RenderInput: "unknown", FullFrameCPUPath: "unknown", SameHardwareAdapter: p.HardwareAdaptersMatch(), WASAPIClockOK: r.ClockOK()}
+	q := PathQualification{
+		ObservedClass:       p.CommonClass(),
+		RenderInput:         "unknown",
+		FullFrameCPUPath:    "unknown",
+		SameAdapterLUID:     p.SameAdapterLUID(),
+		SelectedAdapterKind: p.AdapterKind(),
+		WASAPIClockOK:       r.ClockOK(),
+	}
+	q.SameHardwareAdapter = q.SameAdapterLUID && p.Selected == p.Producer && p.Producer == p.Consumer &&
+		q.SelectedAdapterKind == "driver-hardware-adapter"
 	if p.Consumer.LUID != "" && !p.ConsumerConflict && r.RenderWrites > 0 {
 		q.RenderInput = "shared-D3D11-BGRA8-texture"
 	}
 	switch q.ObservedClass {
 	case "native-d3d11va":
+		q.HardwareDecoderReported = true
 		if q.SameHardwareAdapter && p.H264NV12Capability == "supported" && q.RenderInput != "unknown" && r.RasterRequests == 0 {
 			q.FullFrameCPUPath = "no-host-frame-on-observed-path"
 			q.DecodeAdapterLUID = p.Producer.LUID
-			q.HardwareDecodeObserved = true
+			q.SelectedGPUDecodeVerified = true
 		}
 	case "d3d11va-copyback":
 		q.FullFrameCPUPath = "download-and-upload"
 		// The driver selected by mpv's copyback device is not identified.
 		// hwdec-current is recorded, but never attests native device identity.
-		q.HardwareDecodeObserved = true
+		q.HardwareDecoderReported = true
 	case "software":
 		q.FullFrameCPUPath = "system-memory-decode-and-upload"
 	}
 	play := r.CommonPictureOK() && r.CommonEndOK()
-	q.NativeGPUOK = play && q.ObservedClass == "native-d3d11va" && q.HardwareDecodeObserved
+	q.NativeGPUOK = play && q.SelectedGPUDecodeVerified
 	switch r.GPU.Requested {
 	case "native":
 		q.ModePassed = q.NativeGPUOK

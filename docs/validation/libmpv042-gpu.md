@@ -28,11 +28,13 @@ GPU 必須の一回は上のコマンドで完了する。`ModePassed`、`Native
 | 選択・生成・描画 GPU | MyGo のウィンドウ用ハードウェアデバイスから DXGI アダプターを取得し、同じアダプターを明示して libmpv 専用の D3D11 デバイスを作る。選択時、生成したデバイス、窓側が共有テクスチャを実際に開いて SRV とキー付き排他を取得した時点のそれぞれで LUID・ベンダー・デバイス ID・software フラグを記録する。 |
 | 実復号・出力形式 | シーク前後の映像で `hwdec-current`、実コーデックとデコーダー名、`video-dec-params/pixelformat` と `hw-pixelformat`、`video-out-params/pixelformat` を記録する。既知の値が途中で変われば方式の判定は unknown。 |
 | native | 実際に `d3d11va`、デコーダー出力と VO 入力が共に `d3d11`、基底 NV12、選択した非ソフトアダプターで H.264 VLD/NV12 対応、三者同一 LUID を要求する。公式 API の契約により復号デバイス LUID を生成側から特定する。通常の映像は GPU 内で BGRA8 の共有テクスチャへ描画される。ドライバー内部のコピー回数や物理スキャンアウトは観測対象外。 |
-| copyback | `d3d11va-copy` と CPU メモリのデコーダー出力・VO 入力を確認する。復号フレームを CPU に戻し、描画用に再アップロードする。libmpv が別に作る復号デバイスの LUID は取得できず空欄となる。 |
+| copyback | `d3d11va-copy` と CPU メモリのデコーダー出力・VO 入力を確認する。復号フレームを CPU に戻し、描画用に再アップロードする。libmpv が別に作る復号デバイスの LUID は取得できず空欄となる。実際にこの方式を観測した場合は `HardwareDecoderReported=true`、`SelectedGPUDecodeVerified=false` と区別する。 |
 | software | `hwdec-current=no` と CPU メモリの画素形式を確認する。共有テクスチャへの描画が成功しても、native / copyback 指定の結果は失格、終了コード1。software 指定の終了コード0は陰性対照の成功を表す。 |
 | CPU 転送の計測範囲 | `RasterRequests` は MyGo のフルフレーム CPU フォールバックを要求した回数。方式に伴うフルフレーム転送は入出力画素形式と実装で分類する。合成画素の読取は各相で最大16回、既知の1画素のみ。実際に読んだバイト数を `ProbeReadBytes` に分離する。 |
 
 [mpv の D3D11 API 契約](https://github.com/mpv-player/mpv/blob/v0.42.0/include/mpv/render_d3d11.h#L53-L86) と [D3D11VA のフレーム受け渡し実装](https://github.com/mpv-player/mpv/blob/v0.42.0/video/out/d3d11/hwdec_d3d11va.c) を参照。既定の native 経路には GPU 内コピーがある。`CheckVideoDecoderFormat` はドライバーの対応宣言で、実復号の条件と別に記録する。[Microsoft の API 仕様](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11videodevice-checkvideodecoderformat)
+
+Windows のプライマリアダプターが Microsoft Basic Render Driver の場合、software フラグが立たないことがある。診断では `1414:008c` も明示的にソフトウェアアダプターとして分類し、LUID の一致を独立に報告する。このアダプター上で D3D11 のテクスチャを描けても、ハードウェア描画・復号の根拠にはならない。[Microsoft の DXGI 解説](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/d3d10-graphics-programming-guide-dxgi#new-info-about-enumerating-adapters-for-windows-8)
 
 ### 素材の照合と独立の採用条件
 

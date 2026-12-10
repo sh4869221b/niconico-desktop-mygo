@@ -49,13 +49,22 @@ func TestGPUModesAndEvidence(t *testing.T) {
 		v.GPU.Path.BeforeSeek, v.GPU.Path.AfterSeek = s, s
 		v.GPU.Requested = tt.mode
 		q := v.QualifyGPU()
-		if !q.ModePassed || q.NativeGPUOK || q.ObservedClass != tt.class || q.FullFrameCPUPath != tt.host || q.DecodeAdapterLUID != "" {
+		if !q.ModePassed || q.NativeGPUOK || q.ObservedClass != tt.class || q.FullFrameCPUPath != tt.host || q.DecodeAdapterLUID != "" || q.SelectedGPUDecodeVerified || q.HardwareDecoderReported != (tt.mode == "copyback") {
 			t.Fatalf("%s %+v", tt.mode, q)
 		}
 		v.GPU.Requested = "native"
 		if v.QualifyGPU().ModePassed {
 			t.Fatal("native accepted fallback", tt.mode)
 		}
+	}
+	// Windows may expose its primary Microsoft Basic adapter with Flags=0.
+	// Its three logical LUIDs can match without establishing a hardware GPU.
+	basic := r
+	a := video.MPVFixtureAdapter{LUID: "0000000000000001", Vendor: 0x1414, Device: 0x008c}
+	basic.GPU.Path.Selected, basic.GPU.Path.Producer, basic.GPU.Path.Consumer = a, a, a
+	basicReport := basic.QualifyGPU()
+	if !basicReport.SameAdapterLUID || basicReport.SelectedAdapterKind != "microsoft-basic-render" || basicReport.SameHardwareAdapter || basicReport.NativeGPUOK || basicReport.ModePassed || basicReport.DecodeAdapterLUID != "" {
+		t.Fatalf("basic renderer falsely qualified: %+v", basicReport)
 	}
 	for label, edit := range map[string]func(*Result){
 		"unverified H264 profile":           func(r *Result) { r.GPU.Path.H264NV12Capability = "unknown" },
@@ -66,6 +75,7 @@ func TestGPUModesAndEvidence(t *testing.T) {
 		"decoder unknown":                   func(r *Result) { r.GPU.Path.AfterSeek.DecoderName = "" },
 		"momentary fallback":                func(r *Result) { r.GPU.Path.DecodeChanged = true },
 		"changed consumer":                  func(r *Result) { r.GPU.Path.ConsumerConflict = true },
+		"inconsistent adapter flags":        func(r *Result) { r.GPU.Path.Producer.Software = true },
 		"producer drift":                    func(r *Result) { r.GPU.Path.Producer.LUID = "02" },
 		"consumer drift":                    func(r *Result) { r.GPU.Path.Consumer.LUID = "02" },
 		"unseen consumer":                   func(r *Result) { r.GPU.Path.Consumer.LUID = "" },

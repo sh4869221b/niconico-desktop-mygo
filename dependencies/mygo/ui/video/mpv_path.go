@@ -45,9 +45,25 @@ type MPVFixturePath struct {
 	ContainerFPS                                  float64
 }
 
-func (p MPVFixturePath) HardwareAdaptersMatch() bool {
-	return !p.ConsumerConflict && p.Selected.LUID != "" && !p.Selected.Software &&
-		p.Selected == p.Producer && p.Producer == p.Consumer
+func (p MPVFixturePath) SameAdapterLUID() bool {
+	return !p.ConsumerConflict && p.Selected.LUID != "" &&
+		p.Selected.LUID == p.Producer.LUID && p.Producer.LUID == p.Consumer.LUID
+}
+
+func (p MPVFixturePath) AdapterKind() string {
+	a := p.Selected
+	switch {
+	case a.LUID == "":
+		return "unknown"
+	case a.Vendor == 0x1414 && a.Device == 0x008c:
+		// Microsoft's Basic Render Driver can be the primary adapter
+		// without DXGI_ADAPTER_FLAG_SOFTWARE set.
+		return "microsoft-basic-render"
+	case a.Software:
+		return "dxgi-software"
+	default:
+		return "driver-hardware-adapter"
+	}
 }
 
 func (p MPVFixturePath) CommonClass() string {
