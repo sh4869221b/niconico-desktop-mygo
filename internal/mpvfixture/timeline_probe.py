@@ -2,7 +2,6 @@
 import ctypes as c
 import hashlib
 import json
-import re
 from pathlib import Path
 import sys
 import time
@@ -97,6 +96,15 @@ def probe(path, port, mixed=False):
     def prop(name, kind, dtype):
         v = dtype()
         return v.value if get(h, name.encode(), kind, c.byref(v)) == 0 else None
+    def text_equals(name, expected):
+        value = string()
+        if get(h, name, 1, c.byref(value)) < 0:
+            return None
+        try:
+            return value.value == expected
+        finally:
+            free(c.cast(value, ptr))
+
     try:
         for name, value in {"config":"no", "load-scripts":"no", "ytdl":"no", "terminal":"no",
                             "ao":"null", "vo":"null", "hwdec":"no", "speed":"1", "keep-open":"yes"}.items():
@@ -118,15 +126,10 @@ def probe(path, port, mixed=False):
         next_cache = started
         maxima = {"audio": {}, "video": {}}
         first_reader_eof = None
-        ffmpeg_version = None
-        if mixed:
-            value = string()
-            if get(h, b"ffmpeg-version", 1, c.byref(value)) == 0:
-                try:
-                    if value.value and re.fullmatch(rb"[a-zA-Z0-9._+-]{1,80}", value.value):
-                        ffmpeg_version = value.value.decode("ascii")
-                finally:
-                    free(c.cast(value, ptr))
+        first_audio_absent_pos = None
+        audio_returned = False
+        lavf_hls = None
+        ffmpeg_pinned = text_equals(b"ffmpeg-version", b"git-2026-11-04-baa68e6") if mixed else None
         while time.monotonic() < deadline:
             ev = event(h, 0.02).contents
             if ev.event_id == 21 and first_restart is None:  # MPV_EVENT_PLAYBACK_RESTART
@@ -146,12 +149,18 @@ def probe(path, port, mixed=False):
                 start_offset = prop("demuxer-start-time", 5, real)
             audio = prop("audio-pts", 5, real)
             if audio is not None:
+                if first_audio_absent_pos is not None:
+                    audio_returned = True
                 audio_samples += 1
                 last_audio = audio
                 position_with_audio = prop("time-pos", 5, real)
                 audio_min = min(audio_min, audio) if audio_min is not None else audio
                 audio_max = max(audio_max, audio) if audio_max is not None else audio
+            elif mixed and last_audio is not None and first_audio_absent_pos is None and pos is not None:
+                first_audio_absent_pos = pos
             now = time.monotonic()
+            if mixed and lavf_hls is None and first_restart is not None:
+                lavf_hls = text_equals(b"current-demuxer", b"lavf") and text_equals(b"file-format", b"hls")
             if mixed and now >= next_cache:
                 if mixed_cache(h, get, free_node, maxima) and first_reader_eof is None:
                     first_reader_eof = now - started
@@ -159,7 +168,8 @@ def probe(path, port, mixed=False):
             eof = prop("eof-reached", 3, flag)
             if eof == 1 or end_reason is not None:
                 extra = (dict(reader_eof_wall=first_reader_eof, terminal_wall=time.monotonic()-started,
-                              cache_max=maxima, ffmpeg_version=ffmpeg_version) if mixed else {})
+                              cache_max=maxima, ffmpeg_pinned=ffmpeg_pinned, lavf_hls=lavf_hls,
+                              first_audio_absent_pos=first_audio_absent_pos, audio_returned=audio_returned) if mixed else {})
                 return dict(**extra, eof=eof, end_reason=end_reason, end_error=end_error,
                             restart_to_eof_s=None if first_restart is None else time.monotonic()-first_restart,
                             demux_start=start_offset, first_pos=first_pos, max_pos=max_pos, position_rewinds=backward,

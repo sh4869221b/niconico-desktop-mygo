@@ -15,7 +15,7 @@ Both playlists always declare six two-second segments, media sequence 1 and ENDL
 
 For the last case the test registers the generated video playlist in the normal relay, starts an open-range GET for the first video fragment and cancels after the downstream writer accepts 32 bytes. A separate reader then opens the complete asset from the start. The observer must record exactly one canceled, incomplete response, six distinct completed resources per playlist, and a false strict transfer verdict. This controls a preceding abandoned attempt. A persistent error or a partial response consumed by a decoder would be a different experiment.
 
-FFprobe compares packet count, order, payload hash, timestamps and durations directly and through the actual relay, in memory. It independently verifies increasing packet times and the expected track extents. Each Windows case starts a fresh relay and counter set for libmpv. The mixed case also opens the direct origin with the same DLL. The test requires a separately observed reader EOF before player EOF, usable per-type queue observations, a cursor near the video end, and an audio clock near the audio end. An END_FILE reason is available only if an event actually arrived. The 22-second DLL deadline applies per opening.
+FFprobe compares packet count, order, payload hash, timestamps and durations directly and through the actual relay, in memory. It independently verifies increasing packet times and the expected track extents. Each Windows case starts a fresh relay and counter set for libmpv. The mixed case also opens the direct origin with the same DLL. The test requires a separately observed reader EOF before player EOF, usable per-type queue observations, per-type cache endpoints within 2 ms of the independent packet table’s last DTS, and a cursor within one frame of the last video PTS. The audio-output clock must advance alongside video. In the short-audio cases it must become unavailable while video continues at least three seconds. An END_FILE reason is available only if an event actually arrived. The 22-second DLL deadline applies per opening.
 
 ## Run
 
@@ -28,6 +28,8 @@ go test -mod=readonly -tags mygo_experiment_mpv -count=1 -timeout=4m -v -run '^T
 On Linux the same command runs the FFprobe and relay tests. The four pinned-DLL subtests explicitly skip. The [official release](https://github.com/mpv-player/mpv/releases/tag/v0.42.0) and [runner setup](../.github/actions/setup-mpv042/action.yml) identify both binary pins.
 
 ## Meaning of the observations
+
+The DLL reports FFmpeg version `git-2026-11-04-baa68e6`. The probe requires the corresponding revision and the selected lavf/HLS path. FFmpeg reads from each needed child playlist and emits global EOF when none can return a packet. Reaching the final media sequence, and the child MOV reader finding no next indexed sample or root atom, are separate boundaries. A playlist declaration alone supplies neither packet timing nor proof of parser consumption. [HLS child read](https://github.com/FFmpeg/FFmpeg/blob/baa68e68b34e2de912eb7e94342cebd2545f05ed/libavformat/hls.c#L3106-L3126), [HLS return](https://github.com/FFmpeg/FFmpeg/blob/baa68e68b34e2de912eb7e94342cebd2545f05ed/libavformat/hls.c#L3316-L3338), [MOV sample selection](https://github.com/FFmpeg/FFmpeg/blob/baa68e68b34e2de912eb7e94342cebd2545f05ed/libavformat/mov.c#L12894-L12901).
 
 The upstream tag resolves to mpv commit `b0841e8c4d156b8403dc1876c4cbd9011eb583f3`.
 

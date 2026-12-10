@@ -245,17 +245,17 @@ func TestMixedExtent(t *testing.T) {
 					mpvRelay.cancelOne206(t)
 				}
 				base, _ := url.Parse(mpvRelay.url)
-				t.Run("relay", func(t *testing.T) { mixedDLL(t, dll, base.Port(), tc.audioEnd, tc.videoEnd) })
+				t.Run("relay", func(t *testing.T) { mixedDLL(t, dll, base.Port(), control) })
 				mpvRelay.checkCoverage(t, tc.abort)
 				if tc.name == "mixed" {
-					t.Run("direct", func(t *testing.T) { mixedDLL(t, dll, strconv.Itoa(int(direct.port)), tc.audioEnd, tc.videoEnd) })
+					t.Run("direct", func(t *testing.T) { mixedDLL(t, dll, strconv.Itoa(int(direct.port)), control) })
 				}
 			})
 		})
 	}
 }
 
-func mixedDLL(t *testing.T, dll, port string, wantAudio, wantVideo int) {
+func mixedDLL(t *testing.T, dll, port string, packets eosPackets) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -266,7 +266,14 @@ func mixedDLL(t *testing.T, dll, port string, wantAudio, wantVideo int) {
 	var s struct {
 		EOF                int
 		Position, Duration *float64
-		Audio              *float64                      `json:"audio_max"`
+		AudioMin           *float64                      `json:"audio_min"`
+		AudioMax           *float64                      `json:"audio_max"`
+		AudioSamples       int                           `json:"audio_samples"`
+		LastAudioPos       *float64                      `json:"position_with_audio"`
+		AudioUnavailableAt *float64                      `json:"first_audio_absent_pos"`
+		AudioReturned      bool                          `json:"audio_returned"`
+		LavfHLS            bool                          `json:"lavf_hls"`
+		FFmpegPinned       bool                          `json:"ffmpeg_pinned"`
 		Back               int                           `json:"position_rewinds"`
 		ReaderWall         *float64                      `json:"reader_eof_wall"`
 		PlayerWall         *float64                      `json:"terminal_wall"`
@@ -278,17 +285,38 @@ func mixedDLL(t *testing.T, dll, port string, wantAudio, wantVideo int) {
 		t.Fatal(err)
 	}
 	t.Logf("raw DLL %s", strings.TrimSpace(string(raw)))
-	if s.EOF != 1 || s.Position == nil || s.Duration == nil || s.Audio == nil || s.ReaderWall == nil || s.PlayerWall == nil ||
-		*s.ReaderWall >= *s.PlayerWall || s.Back != 0 || math.Abs(*s.Duration-12) > .12 ||
-		math.Abs(*s.Position-float64(wantVideo)) > .35 || math.Abs(*s.Audio-float64(wantAudio)) > .35 ||
-		(s.EndReason != nil && (*s.EndReason != 0 || s.EndError == nil || *s.EndError != 0)) {
-		t.Fatal("missing or contradictory independent terminal/clock observations")
+	if !s.LavfHLS || !s.FFmpegPinned {
+		t.Fatal("unexpected demuxer or FFmpeg revision")
 	}
-	for kind, want := range map[string]int{"audio": wantAudio, "video": wantVideo} {
-		last, ok := s.Cache[kind]["cache-end"]
+	if s.EOF != 1 || s.Position == nil || s.Duration == nil || s.ReaderWall == nil || s.PlayerWall == nil ||
+		*s.ReaderWall >= *s.PlayerWall || s.Back != 0 || math.Abs(*s.Duration-packets.duration) > .12 ||
+		(s.EndReason == nil) != (s.EndError == nil) || s.EndReason != nil && (*s.EndReason != 0 || *s.EndError != 0) {
+		t.Fatal("missing or contradictory independent terminal observations")
+	}
+	last := func(kind string) eosPacket { stream := packets.tracks[kind].packets; return stream[len(stream)-1] }
+	for _, kind := range []string{"audio", "video"} {
+		end, ok := s.Cache[kind]["cache-end"]
 		reader, seen := s.Cache[kind]["reader-pts"]
-		if !ok || !seen || reader > last+.001 || math.Abs(last-float64(want)) > .15 {
-			t.Fatal("missing or contradictory per-type queue observation", kind)
+		if !ok || !seen || reader > end+.001 || math.Abs(end-last(kind).DTS) > .002 {
+			t.Fatal("per-type queue end disagrees with independent packet DTS", kind)
+		}
+	}
+	audio, vid := last("audio"), last("video")
+	if math.Abs(*s.Position-vid.PTS) > vid.Duration+.001 {
+		t.Fatal("player cursor outside final video frame")
+	}
+	// audio-pts subtracts output delay and disappears once the audio state
+	// reaches EOF. It can qualify progress, not the final packet timestamp.
+	if s.AudioMin == nil || s.AudioMax == nil || s.LastAudioPos == nil || s.AudioSamples < 2 ||
+		*s.AudioMax-*s.AudioMin < 1 || *s.AudioMax > audio.PTS+audio.Duration+.002 ||
+		math.Abs(*s.LastAudioPos-*s.AudioMax) > 2*vid.Duration+.002 {
+		t.Fatal("missing measured audio clock progress alongside video")
+	}
+	if audio.PTS+audio.Duration < vid.PTS {
+		if s.AudioUnavailableAt == nil || s.AudioReturned || *s.AudioUnavailableAt < *s.LastAudioPos ||
+			*s.AudioUnavailableAt > audio.PTS+audio.Duration+2*vid.Duration ||
+			*s.Position-*s.AudioUnavailableAt < 3 {
+			t.Fatal("short audio did not become unavailable while video continued")
 		}
 	}
 }
