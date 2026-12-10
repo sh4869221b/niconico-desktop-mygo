@@ -47,7 +47,12 @@ jobs:
       - name: Software decode and CPU NV12 A/V fixture
         if: steps.runtime.outcome == 'success'
         env:
-          NICONICO_MYGO_GST_TEST_SOFTWARE: '1'
+          NICONICO_MYGO_GST_TEST_DECODERS: software
+        run: go test -mod=readonly -tags mygo_gstreamer_probe -count=1 -timeout 90s -run '^TestGStreamer' -v .
+      - name: Software H.264 and required Media Foundation AAC with CPU NV12
+        if: always() && steps.runtime.outcome == 'success'
+        env:
+          NICONICO_MYGO_GST_TEST_DECODERS: mf-aac
         run: go test -mod=readonly -tags mygo_gstreamer_probe -count=1 -timeout 90s -run '^TestGStreamer' -v .
       - name: Required D3D11 H.264 and Media Foundation AAC with CPU NV12
         if: always() && steps.runtime.outcome == 'success'

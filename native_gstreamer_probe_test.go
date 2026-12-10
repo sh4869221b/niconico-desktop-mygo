@@ -110,13 +110,21 @@ func runGStreamerFixtureChild(t *testing.T, ffmpeg string) {
 			t.Fatal("set NICONICO_MYGO_GST_ROOT to an existing Windows x64 GStreamer installation")
 		}
 		ranks := "d3d11h264dec:512,mfaacdec:512"
-		if os.Getenv("NICONICO_MYGO_GST_TEST_SOFTWARE") == "1" {
-			cmd.Env = append(cmd.Env, "NICONICO_MYGO_GST_TEST_SOFTWARE=1")
-			ranks = "avdec_h264:512,avdec_aac:512,openh264dec:500,faad:500,d3d11h264dec:0,d3d12h264dec:0,mfh264dec:0,mfaacdec:0,nvh264dec:0,qsvh264dec:0"
+		mode := os.Getenv("NICONICO_MYGO_GST_TEST_DECODERS")
+		const softwareVideo = "avdec_h264:512,openh264dec:500,d3d11h264dec:0,d3d12h264dec:0,mfh264dec:0,nvh264dec:0,qsvh264dec:0"
+		switch mode {
+		case "", "native":
+		case "software":
+			ranks = softwareVideo + ",avdec_aac:512,faad:500,mfaacdec:0"
+		case "mf-aac":
+			ranks = softwareVideo + ",avdec_aac:0,faad:0,mfaacdec:512"
+		default:
+			t.Fatal("unknown Windows GStreamer decoder mode")
 		}
 		cmd.Env = append(cmd.Env,
 			"SystemRoot="+os.Getenv("SystemRoot"), "WINDIR="+os.Getenv("WINDIR"),
 			"NICONICO_MYGO_GST_ROOT="+root,
+			"NICONICO_MYGO_GST_TEST_DECODERS="+mode,
 			"GST_PLUGIN_SYSTEM_PATH_1_0="+filepath.Join(root, "lib", "gstreamer-1.0"),
 			"GST_PLUGIN_FEATURE_RANK="+ranks,
 		)
@@ -211,14 +219,21 @@ func TestGStreamerSyntheticHLSNativeView(t *testing.T) {
 	}
 	if runtime.GOOS == "windows" {
 		has := func(name string) bool { return slices.Contains(initial.Factories, name) }
+		softwareVideo := has("avdec_h264") || has("openh264dec")
+		softwareAudio := has("avdec_aac") || has("faad")
 		t.Logf("actual graph d3d11h264dec=%t mfaacdec=%t", has("d3d11h264dec"), has("mfaacdec"))
-		if os.Getenv("NICONICO_MYGO_GST_TEST_SOFTWARE") == "1" {
-			if !(has("avdec_h264") || has("openh264dec")) || !(has("avdec_aac") || has("faad")) ||
-				has("d3d11h264dec") || has("mfaacdec") {
-				t.Fatalf("the required software decoders were not selected: %v", initial.Factories)
-			}
-		} else if !has("d3d11h264dec") || !has("mfaacdec") {
-			t.Fatalf("the requested Windows video/audio decoders were not selected: %v", initial.Factories)
+		mode := os.Getenv("NICONICO_MYGO_GST_TEST_DECODERS")
+		var expected bool
+		switch mode {
+		case "", "native":
+			expected = has("d3d11h264dec") && has("mfaacdec") && !softwareVideo && !softwareAudio
+		case "software":
+			expected = softwareVideo && softwareAudio && !has("d3d11h264dec") && !has("mfaacdec")
+		case "mf-aac":
+			expected = softwareVideo && has("mfaacdec") && !has("d3d11h264dec") && !softwareAudio
+		}
+		if !expected {
+			t.Fatalf("decoder selection did not match Windows mode %q: %v", mode, initial.Factories)
 		}
 	}
 	if err := view.Click("一時停止"); err != nil {

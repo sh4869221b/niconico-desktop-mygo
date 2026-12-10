@@ -130,8 +130,16 @@ func OpenGStreamerHLSProbe(address string) (*ui.VideoPlayer, func() GStreamerPro
 		return nil, nil, fmt.Errorf("GStreamer %d.%d.%d lacks the required 1.22+ adaptive demux ABI", major, minor, micro)
 	}
 	required := []string{"playbin3", "hlsdemux2", "souphttpsrc", "qtdemux", "h264parse", "aacparse", "appsink", "fakesink"}
-	if runtime.GOOS == "windows" && os.Getenv("NICONICO_MYGO_GST_TEST_SOFTWARE") != "1" {
-		required = append(required, "d3d11h264dec", "mfaacdec")
+	if runtime.GOOS == "windows" {
+		switch os.Getenv("NICONICO_MYGO_GST_TEST_DECODERS") {
+		case "", "native":
+			required = append(required, "d3d11h264dec", "mfaacdec")
+		case "mf-aac":
+			required = append(required, "mfaacdec")
+		case "software":
+		default:
+			return nil, nil, errors.New("unknown GStreamer probe decoder mode")
+		}
 	}
 	for _, name := range required {
 		factory := gstFactoryFind(name)

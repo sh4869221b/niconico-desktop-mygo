@@ -59,6 +59,14 @@ go test -mod=readonly -tags mygo_gstreamer_probe -count=1 -timeout 65s -run '^Te
 
 [Upstream Windows runtime documentation](https://gstreamer.freedesktop.org/documentation/installing/on-windows.html)
 
+The branch's Windows Actions job stages GStreamer 1.28.9 PyPI wheels and the
+fixture encoder under the runner's temporary directory after SHA-256
+verification. It runs the same fixture with software H.264 and AAC, with
+software H.264 and mandatory Media Foundation AAC, and with mandatory D3D11
+H.264 and Media Foundation AAC. Each lane checks actual decoder selection.
+The Media Foundation AAC lane is independent of the runner's D3D11 video
+capabilities. A missing D3D11 H.264 decoder still fails the D3D11 lane.
+
 ## GPU handoff still to verify
 
 An appsink can be constrained to `video/x-raw(memory:D3D11Memory),format=NV12`
