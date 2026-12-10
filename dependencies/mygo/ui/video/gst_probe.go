@@ -21,10 +21,16 @@ import (
 // GStreamerProbeSnapshot describes a synthetic pipeline only. Audio is
 // consumed by a synchronized fakesink so that this probe needs no endpoint.
 type GStreamerProbeSnapshot struct {
-	Factories          []string
-	VideoPTS, AudioPTS time.Duration
-	VideoOK, AudioOK   bool
-	VideoMaxBuffers    uint32
+	Factories                           []string
+	VideoPTS, AudioPTS                  time.Duration
+	VideoSegmentStart                   time.Duration
+	FirstVideoPTS                       time.Duration
+	FirstVideoOK                        bool
+	VideoOK, AudioOK                    bool
+	VideoMaxBuffers                     uint32
+	CPUCopies, GPUCopies, GPUContention uint64
+	DecoderLUID, ProducerLUID           int64
+	DecoderD3D11Memory, SurfaceMemory   string
 }
 
 var (
@@ -45,6 +51,12 @@ var (
 	gstElementGetFactory   func(uintptr) uintptr
 	gstObjectGetName       func(uintptr) uintptr
 	gstValueGetObject      func(*gValue) uintptr
+	gstValueGetInt64       func(*gValue) int64
+	gstElementStaticPad    func(uintptr, string) uintptr
+	gstPadCurrentCaps      func(uintptr) uintptr
+	gstCapsFeatures        func(uintptr, uint32) uintptr
+	gstFeaturesContain     func(uintptr, string) int32
+	gstFeaturesAreAny      func(uintptr) int32
 )
 
 func registerGStreamerProbe() error {
@@ -72,6 +84,12 @@ func registerGStreamerProbe() error {
 		purego.RegisterLibFunc(&gstElementGetFactory, gstCoreLibrary, "gst_element_get_factory")
 		purego.RegisterLibFunc(&gstObjectGetName, gstCoreLibrary, "gst_object_get_name")
 		purego.RegisterLibFunc(&gstValueGetObject, gstGObjectLibrary, "g_value_get_object")
+		purego.RegisterLibFunc(&gstValueGetInt64, gstGObjectLibrary, "g_value_get_int64")
+		purego.RegisterLibFunc(&gstElementStaticPad, gstCoreLibrary, "gst_element_get_static_pad")
+		purego.RegisterLibFunc(&gstPadCurrentCaps, gstCoreLibrary, "gst_pad_get_current_caps")
+		purego.RegisterLibFunc(&gstCapsFeatures, gstCoreLibrary, "gst_caps_get_features")
+		purego.RegisterLibFunc(&gstFeaturesContain, gstCoreLibrary, "gst_caps_features_contains")
+		purego.RegisterLibFunc(&gstFeaturesAreAny, gstCoreLibrary, "gst_caps_features_is_any")
 	})
 	return gstProbeErr
 }
@@ -121,6 +139,11 @@ func OpenGStreamerHLSProbe(address string) (*ui.VideoPlayer, func() GStreamerPro
 		u.User != nil || u.Path != "/master.m3u8" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return nil, nil, errors.New("GStreamer probe requires a synthetic loopback master playlist")
 	}
+	mode := os.Getenv("NICONICO_MYGO_GST_TEST_DECODERS")
+	required, err := gstProbeRequiredFactories(runtime.GOOS, mode)
+	if err != nil {
+		return nil, nil, err
+	}
 	if err := registerGStreamerProbe(); err != nil {
 		return nil, nil, err
 	}
@@ -129,17 +152,8 @@ func OpenGStreamerHLSProbe(address string) (*ui.VideoPlayer, func() GStreamerPro
 	if major != 1 || minor < 22 {
 		return nil, nil, fmt.Errorf("GStreamer %d.%d.%d lacks the required 1.22+ adaptive demux ABI", major, minor, micro)
 	}
-	required := []string{"playbin3", "hlsdemux2", "souphttpsrc", "qtdemux", "h264parse", "aacparse", "appsink", "fakesink"}
-	if runtime.GOOS == "windows" {
-		switch os.Getenv("NICONICO_MYGO_GST_TEST_DECODERS") {
-		case "", "native":
-			required = append(required, "d3d11h264dec", "mfaacdec")
-		case "mf-aac":
-			required = append(required, "mfaacdec")
-		case "software":
-		default:
-			return nil, nil, errors.New("unknown GStreamer probe decoder mode")
-		}
+	if mode == "gpu-shared" && (minor != 28 || micro != 9) {
+		return nil, nil, fmt.Errorf("GStreamer shared-D3D11 probe requires 1.28.9, got %d.%d.%d", major, minor, micro)
 	}
 	for _, name := range required {
 		factory := gstFactoryFind(name)
@@ -150,6 +164,8 @@ func OpenGStreamerHLSProbe(address string) (*ui.VideoPlayer, func() GStreamerPro
 	}
 	e, err := newGStreamerEngine(source{url: address}, &gstOpenProbe{
 		observe: gstSampleTime,
+		segment: gstProbeSampleSegmentTime,
+		video:   makeGStreamerProbeVideo(mode),
 		prepare: func(e *gstEngine) error {
 			e.audioProbe = gstElementFactoryMake("fakesink", "probe-audio")
 			if e.audioProbe == 0 {
@@ -164,6 +180,33 @@ func OpenGStreamerHLSProbe(address string) (*ui.VideoPlayer, func() GStreamerPro
 		return nil, nil, err
 	}
 	return ui.NewEngineVideoPlayer(e), e.probeSnapshot, nil
+}
+
+func gstProbeRequiredFactories(platform, mode string) ([]string, error) {
+	required := []string{"playbin3", "hlsdemux2", "souphttpsrc", "qtdemux", "h264parse", "aacparse", "appsink", "fakesink"}
+	if platform != "windows" {
+		if mode == "" || mode == "software" {
+			return required, nil
+		}
+		return nil, errors.New("requested GStreamer probe mode requires Windows")
+	}
+	switch mode {
+	case "", "native":
+		return append(required, "d3d11h264dec", "mfaacdec"), nil
+	case "gpu-shared":
+		return append(required, "d3d11h264dec", "mfaacdec", "d3d11convert", "capsfilter"), nil
+	case "mf-aac":
+		return append(required, "mfaacdec"), nil
+	case "software":
+		return required, nil
+	default:
+		return nil, errors.New("unknown GStreamer probe decoder mode")
+	}
+}
+
+func gstProbeCapsMemory(caps uintptr, feature string) bool {
+	features := gstCapsFeatures(caps, 0)
+	return features != 0 && gstFeaturesAreAny(features) == 0 && gstFeaturesContain(features, feature) != 0
 }
 
 func gstSampleTime(sample uintptr) (time.Duration, bool) {
@@ -185,16 +228,47 @@ func gstSampleTime(sample uintptr) (time.Duration, bool) {
 	return time.Duration(position), true
 }
 
+func gstProbeSampleSegmentTime(sample uintptr) time.Duration {
+	// Public GstSegment ABI on 64-bit targets. time is the stream time
+	// corresponding to start in an accurate, rate-one seek segment.
+	type segmentHeader struct {
+		flags                                 uint32
+		rate, appliedRate                     float64
+		format                                int32
+		base, offset, start, stop, streamTime uint64
+	}
+	p := gstSampleGetSegment(sample)
+	if p == 0 {
+		return -1
+	}
+	s := (*segmentHeader)(gstCPtr(p))
+	if s.format != gstFormatTime || s.streamTime > uint64(1<<63-1) {
+		return -1
+	}
+	return time.Duration(s.streamTime)
+}
+
 func (e *gstEngine) probeSnapshot() GStreamerProbeSnapshot {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {
 		return GStreamerProbeSnapshot{}
 	}
-	s := GStreamerProbeSnapshot{Factories: gstPipelineFactories(e.pipe), VideoMaxBuffers: gstProbeGetMaxBuffers(e.sink)}
+	var s GStreamerProbeSnapshot
+	s.VideoMaxBuffers = gstProbeGetMaxBuffers(e.sink)
+	s.Factories, s.DecoderLUID, s.DecoderD3D11Memory = gstPipelineFactories(e.pipe)
+	s.CPUCopies, s.GPUCopies, s.GPUContention = e.probeCPUCopies, e.probeGPUCopies, e.probeBusyFrames
+	s.ProducerLUID = e.probeProducerLUID
+	s.FirstVideoPTS, s.FirstVideoOK = e.probeFirstVideoPTS, e.probeFirstVideoOK
 	if e.latest >= 0 {
 		frame := e.ring[e.latest]
 		s.VideoPTS, s.VideoOK = frame.pts, frame.ptsOK
+		s.VideoSegmentStart = frame.segment
+		if frame.native != nil {
+			s.SurfaceMemory = "D3D11-shared-BGRA"
+		} else {
+			s.SurfaceMemory = "CPU-NV12"
+		}
 	}
 	if sample := lastSample(e.audioProbe); sample != 0 {
 		s.AudioPTS, s.AudioOK = gstSampleTime(sample)
@@ -203,34 +277,68 @@ func (e *gstEngine) probeSnapshot() GStreamerProbeSnapshot {
 	return s
 }
 
-func gstPipelineFactories(pipe uintptr) []string {
+func gstPipelineFactories(pipe uintptr) ([]string, int64, string) {
 	it := gstBinIterateRecurse(pipe)
 	if it == 0 {
-		return nil
+		return nil, 0, ""
 	}
 	defer gstIteratorFree(it)
 	var v gValue
 	var result []string
+	var luid int64
+	var decoderMemory string
 	for range 4096 {
 		switch gstIteratorNext(it, &v) {
 		case 1: // GST_ITERATOR_OK
-			if f := gstElementGetFactory(gstValueGetObject(&v)); f != 0 {
+			element := gstValueGetObject(&v)
+			if f := gstElementGetFactory(element); f != 0 {
 				if name := gstObjectGetName(f); name != 0 {
 					s := goString((*byte)(gstCPtr(name)))
 					gFree(name)
 					if !slices.Contains(result, s) {
 						result = append(result, s)
 					}
+					if s == "d3d11h264dec" {
+						luid, decoderMemory = gstProbeDecoderMemory(element)
+					}
 				}
 			}
 			gValueUnset(&v)
 		case 2: // GST_ITERATOR_RESYNC
 			result = result[:0]
+			luid, decoderMemory = 0, ""
 			gstIteratorResync(it)
 		default:
 			sort.Strings(result)
-			return result
+			return result, luid, decoderMemory
 		}
 	}
-	return nil
+	return nil, 0, ""
+}
+
+func gstProbeDecoderMemory(element uintptr) (int64, string) {
+	const gTypeInt64 = 10 << 2
+	var v gValue
+	gValueInit(&v, gTypeInt64)
+	gObjectGetProperty(element, "adapter-luid", &v)
+	luid := gstValueGetInt64(&v)
+	gValueUnset(&v)
+	pad := gstElementStaticPad(element, "src")
+	if pad == 0 {
+		return luid, ""
+	}
+	defer gstObjectUnref(pad)
+	caps := gstPadCurrentCaps(pad)
+	if caps == 0 {
+		return luid, ""
+	}
+	defer gstMiniObjectUnref(caps)
+	switch {
+	case gstProbeCapsMemory(caps, "memory:D3D11Memory"):
+		return luid, "D3D11Memory"
+	case gstProbeCapsMemory(caps, "memory:SystemMemory"):
+		return luid, "SystemMemory"
+	default:
+		return luid, "other"
+	}
 }

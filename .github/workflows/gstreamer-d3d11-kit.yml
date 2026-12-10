@@ -1,0 +1,59 @@
+name: GStreamer D3D11 verification kit
+on:
+  push:
+    branches: [experiment/gstreamer-d3d11-shared]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      CGO_ENABLED: "0"
+      GOARCH: amd64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Native Windows build and runner-local kit hashes
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ARCH -ne 'X64') { throw 'x64 runner required' }
+          if ((git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'Incorrect source commit' }
+          $exe = Join-Path $env:RUNNER_TEMP 'MyGo-GStreamer-D3D11.test.exe'
+          go test -mod=readonly -tags mygo_gstreamer_probe -trimpath -buildvcs=false -c -o $exe .
+          if ($LASTEXITCODE) { throw 'Windows test build failed' }
+          $zip = Join-Path $env:RUNNER_TEMP 'MyGo-GStreamer-D3D11-ci.zip'
+          python verification/gstreamer-backend/build-d3d11-kit.py $exe $zip
+          if ($LASTEXITCODE) { throw 'Windows kit packaging failed' }
+          "GSTREAMER_TEST_EXE=$exe" >> $env:GITHUB_ENV
+      - name: Vet and fail-closed synthetic tests
+        shell: pwsh
+        run: |
+          go vet -mod=readonly -tags mygo_gstreamer_probe ./... github.com/egoist/mygo/ui/video
+          if ($LASTEXITCODE) { throw 'GStreamer vet failed' }
+          & $env:GSTREAMER_TEST_EXE -test.v -test.run '^TestGStreamer(ProbeRejectsNonFixtureURLs|GPUPathRejectsFallbackAndReadback)$'
+          if ($LASTEXITCODE) { throw 'GStreamer path rejection tests failed' }
+          go test -mod=readonly -tags mygo_gstreamer_probe -run '^TestGStreamer' -v github.com/egoist/mygo/ui/video
+          if ($LASTEXITCODE) { throw 'GStreamer video package regression tests failed' }
+      - name: Stage checksum-pinned runtime on the disposable runner
+        shell: pwsh
+        run: |
+          & ./verification/gstreamer-backend/prepare-windows-runtime.ps1 (Join-Path $env:RUNNER_TEMP 'mygo-gstreamer-runtime')
+          "NICONICO_MYGO_GST_ROOT=$env:NICONICO_MYGO_GST_ROOT" >> $env:GITHUB_ENV
+          "NICONICO_MYGO_GST_TEST_FFMPEG=$env:NICONICO_MYGO_GST_TEST_FFMPEG" >> $env:GITHUB_ENV
+      - name: 720p60 MyGo software playback and AAC comparison
+        shell: pwsh
+        env:
+          NICONICO_MYGO_GST_TEST_720P60: "1"
+        run: |
+          foreach ($mode in 'software', 'mf-aac') {
+            $env:NICONICO_MYGO_GST_TEST_DECODERS = $mode
+            Write-Host "Running Windows CPU NV12 comparison $mode"
+            & $env:GSTREAMER_TEST_EXE -test.v -test.timeout=90s -test.run '^TestGStreamerSyntheticHLSNativeView$'
+            if ($LASTEXITCODE) { throw "Windows control failed in $mode" }
+          }

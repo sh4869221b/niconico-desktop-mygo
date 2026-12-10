@@ -42,20 +42,29 @@ func gstLibraries() ([5]uintptr, error) {
 		kernel.NewProc("RemoveDllDirectory").Call(cookie)
 		return libs, fmt.Errorf("select safe probe DLL search directories: %w", err)
 	}
-	load := kernel.NewProc("LoadLibraryExW")
 	for i, name := range []string{"gstreamer-1.0-0.dll", "gstapp-1.0-0.dll", "gstvideo-1.0-0.dll", "gobject-2.0-0.dll", "glib-2.0-0.dll"} {
-		path, err := syscall.UTF16PtrFromString(filepath.Join(bin, name))
+		h, err := gstLoadWindowsLibrary(name)
 		if err != nil {
-			return libs, errors.New("invalid GStreamer runtime root")
-		}
-		const loadDirAndDefaults = 0x0100 | defaultDirs
-		h, _, err := load.Call(uintptr(unsafe.Pointer(path)), 0, loadDirAndDefaults)
-		if h == 0 {
-			return libs, fmt.Errorf("load GStreamer probe library %s: %w", name, err)
+			return libs, err
 		}
 		libs[i] = h
 	}
 	return libs, nil
+}
+
+func gstLoadWindowsLibrary(name string) (uintptr, error) {
+	bin := filepath.Join(os.Getenv("NICONICO_MYGO_GST_ROOT"), "bin")
+	path, err := syscall.UTF16PtrFromString(filepath.Join(bin, name))
+	if err != nil {
+		return 0, errors.New("invalid GStreamer runtime root")
+	}
+	load := syscall.NewLazyDLL("kernel32.dll").NewProc("LoadLibraryExW")
+	const loadDirAndDefaults = 0x0100 | 0x1000
+	h, _, err := load.Call(uintptr(unsafe.Pointer(path)), 0, loadDirAndDefaults)
+	if h == 0 {
+		return 0, fmt.Errorf("load GStreamer probe library %s: %w", name, err)
+	}
+	return h, nil
 }
 
 func gstMemorySource([]byte) (int, string, error) {

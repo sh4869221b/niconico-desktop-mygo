@@ -5,6 +5,7 @@ package video
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -273,9 +274,19 @@ func (e *gstEngine) downloads() {
 
 // gstEngine plays a video with a playbin.
 type gstEngine struct {
-	pipe, sink, bus uintptr
-	audioProbe      uintptr
-	observeSample   func(uintptr) (time.Duration, bool)
+	pipe, sink, bus    uintptr
+	audioProbe         uintptr
+	observeSample      func(uintptr) (time.Duration, bool)
+	observeSegment     func(uintptr) time.Duration
+	configureVideo     *gstProbeVideo
+	probeEpoch         uint64
+	probeTarget        time.Duration
+	probeCPUCopies     uint64
+	probeGPUCopies     uint64
+	probeBusyFrames    uint64
+	probeProducerLUID  int64
+	probeFirstVideoPTS time.Duration
+	probeFirstVideoOK  bool
 	// memfd holds the bytes of OpenData, which the playbin reads as a
 	// file of /proc/self/fd; -1 for none.
 	memfd int
@@ -323,12 +334,14 @@ type gstEngine struct {
 	durationNs int64
 }
 
-// gstFrame is a frame of the ring: NV12 planes in Go memory.
+// gstFrame is an NV12 frame, or a shared BGRA surface in the GPU probe.
 type gstFrame struct {
 	surface scene.Surface
+	native  *scene.Surface
 	w, h    int
 	pts     time.Duration
 	ptsOK   bool
+	segment time.Duration
 }
 
 // gstOpenProbe configures the isolated HLS experiment. The regular Linux
@@ -336,6 +349,14 @@ type gstFrame struct {
 type gstOpenProbe struct {
 	prepare func(*gstEngine) error
 	observe func(uintptr) (time.Duration, bool)
+	segment func(uintptr) time.Duration
+	video   *gstProbeVideo
+}
+
+type gstProbeVideo struct {
+	setup func(*gstEngine) error
+	close func()
+	copy  func(int, uintptr, uintptr, int, int) (*scene.Surface, error)
 }
 
 func newGStreamerEngine(s source, probe *gstOpenProbe) (*gstEngine, error) {
@@ -356,19 +377,32 @@ func newGStreamerEngine(s source, probe *gstOpenProbe) (*gstEngine, error) {
 	if probe != nil {
 		factory = "playbin3"
 		e.observeSample = probe.observe
+		e.observeSegment = probe.segment
+		e.configureVideo = probe.video
 	}
 	e.pipe = gstElementFactoryMake(factory, "")
-	e.sink = gstElementFactoryMake("appsink", "")
-	if e.pipe == 0 || e.sink == 0 {
+	if e.pipe == 0 {
 		e.free()
-		return nil, fmt.Errorf("%w: GStreamer has no playbin or appsink (gst-plugins-base)", ErrUnsupported)
+		return nil, fmt.Errorf("%w: GStreamer has no playbin (gst-plugins-base)", ErrUnsupported)
 	}
-	caps := gstCapsFromString("video/x-raw,format=NV12")
-	gstAppSinkSetCaps(e.sink, caps)
-	gstMiniObjectUnref(caps)
+	if e.configureVideo != nil {
+		if err := e.configureVideo.setup(e); err != nil {
+			e.free()
+			return nil, err
+		}
+	} else {
+		e.sink = gstElementFactoryMake("appsink", "")
+		if e.sink == 0 {
+			e.free()
+			return nil, fmt.Errorf("%w: GStreamer has no appsink (gst-plugins-base)", ErrUnsupported)
+		}
+		caps := gstCapsFromString("video/x-raw,format=NV12")
+		gstAppSinkSetCaps(e.sink, caps)
+		gstMiniObjectUnref(caps)
+		setProperty(e.pipe, "video-sink", gTypeObject, func(v *gValue) { gValueSetObject(v, e.sink) })
+	}
 	gstAppSinkSetMaxBuffers(e.sink, 1)
 	gstAppSinkSetDrop(e.sink, true)
-	setProperty(e.pipe, "video-sink", gTypeObject, func(v *gValue) { gValueSetObject(v, e.sink) })
 	if probe != nil {
 		if err := probe.prepare(e); err != nil {
 			e.free()
@@ -395,13 +429,25 @@ func newGStreamerEngine(s source, probe *gstOpenProbe) (*gstEngine, error) {
 // paused pipeline prerolled after loading or a seek: taken once each.
 func (e *gstEngine) pull() {
 	defer e.done.Done()
+	if e.configureVideo != nil {
+		// GStreamer's D3D11 device lock is owned by the calling OS thread.
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+	}
 	var lastBuf uintptr
+	var lastEpoch uint64
 	lastPTS := ^uint64(0)
 	for {
 		select {
 		case <-e.quit:
 			return
 		default:
+		}
+		var epoch uint64
+		if e.configureVideo != nil {
+			e.mu.Lock()
+			epoch = e.probeEpoch
+			e.mu.Unlock()
 		}
 		s := gstAppSinkTryPullSample(e.sink, uint64(20*time.Millisecond))
 		if s == 0 && gstAppSinkIsEOS(e.sink) {
@@ -420,9 +466,14 @@ func (e *gstEngine) pull() {
 		}
 		if buf := gstSampleGetBuffer(s); buf != 0 {
 			pts := *(*uint64)(unsafe.Add(gstCPtr(buf), gstBufferPTSOffset))
-			if buf != lastBuf || pts != lastPTS {
-				lastBuf, lastPTS = buf, pts
-				e.take(s)
+			if buf != lastBuf || pts != lastPTS || epoch != lastEpoch {
+				if e.configureVideo == nil {
+					e.take(s)
+				} else if !e.takeProbeGPU(s, epoch) {
+					gstMiniObjectUnref(s)
+					continue
+				}
+				lastBuf, lastPTS, lastEpoch = buf, pts, epoch
 			}
 		}
 		gstMiniObjectUnref(s)
@@ -497,6 +548,7 @@ func (e *gstEngine) take(sample uintptr) {
 	f.w, f.h = w, h
 	if e.observeSample != nil {
 		f.pts, f.ptsOK = e.observeSample(sample)
+		f.segment = e.observeSegment(sample)
 	}
 	s := &f.surface
 	s.Format = scene.SurfaceNV12
@@ -518,6 +570,88 @@ func (e *gstEngine) take(sample uintptr) {
 	}
 
 	e.mu.Lock()
+	if e.observeSample != nil {
+		e.probeCPUCopies++
+	}
+	wake := e.publishFrame(i, w, h, fpsN, fpsD)
+	e.mu.Unlock()
+	if wake != nil {
+		wake()
+	}
+}
+
+func probeValidSegment(epoch, current uint64, pending bool, target, segment, pts time.Duration) bool {
+	// The accurate flushing seek installs a new segment. A time alone
+	// cannot reject old frames on a backward seek.
+	const tolerance = 35 * time.Millisecond
+	return epoch == current && !pending &&
+		(epoch == 0 || (segment >= 0 && segment >= target-tolerance &&
+			segment <= target+tolerance && pts >= target-tolerance))
+}
+
+func (e *gstEngine) takeProbeGPU(sample uintptr, epoch uint64) bool {
+	buf, caps := gstSampleGetBuffer(sample), gstSampleGetCaps(sample)
+	if buf == 0 || caps == 0 {
+		return false
+	}
+	pts, ok := e.observeSample(sample)
+	if !ok {
+		return false
+	}
+	segment := e.observeSegment(sample)
+	e.mu.Lock()
+	if e.closed || e.err != nil || !probeValidSegment(epoch, e.probeEpoch, e.seekSet, e.probeTarget, segment, pts) {
+		e.mu.Unlock()
+		return false
+	}
+	i := 0
+	for i == e.shown || i == e.latest {
+		i++
+	}
+	e.mu.Unlock()
+	info := gstVideoInfoNew()
+	defer gstVideoInfoFree(info)
+	if !gstVideoInfoFromCaps(info, caps) {
+		return false
+	}
+	vi := unsafe.Slice((*byte)(gstCPtr(info)), 72)
+	w, h := int(int32(gstLE32(vi[16:]))), int(int32(gstLE32(vi[20:])))
+	if w <= 0 || h <= 0 || w > 1920 || h > 1080 {
+		return false
+	}
+	fpsN, fpsD := int32(gstLE32(vi[64:])), int32(gstLE32(vi[68:]))
+	surface, err := e.configureVideo.copy(i, buf, caps, w, h)
+	e.mu.Lock()
+	if err != nil {
+		e.state, e.err = media.Failed, err
+	}
+	if surface != nil {
+		e.probeGPUCopies++
+	} else if err == nil {
+		e.probeBusyFrames++
+	}
+	var wake func()
+	published := surface != nil && !e.closed && e.err == nil && epoch == e.probeEpoch
+	if published {
+		f := &e.ring[i]
+		f.native, f.w, f.h, f.pts, f.ptsOK = surface, w, h, pts, true
+		f.segment = segment
+		wake = e.publishFrame(i, w, h, fpsN, fpsD)
+	} else if err != nil {
+		wake = e.wake
+	}
+	e.mu.Unlock()
+	if wake != nil {
+		wake()
+	}
+	return published || err != nil
+}
+
+// publishFrame is called with e.mu held after all writes to a slot.
+func (e *gstEngine) publishFrame(i, w, h int, fpsN, fpsD int32) func() {
+	if e.observeSample != nil && !e.probeFirstVideoOK && e.ring[i].ptsOK {
+		e.probeFirstVideoPTS, e.probeFirstVideoOK = e.ring[i].pts, true
+	}
 	e.latest, e.changed = i, true
 	e.w, e.h = w, h
 	if fpsN > 0 && fpsD > 0 {
@@ -526,11 +660,7 @@ func (e *gstEngine) take(sample uintptr) {
 	if e.state == media.Loading {
 		e.state = media.Ready
 	}
-	wake := e.wake
-	e.mu.Unlock()
-	if wake != nil {
-		wake()
-	}
+	return e.wake
 }
 
 // gstMatrix is the YUV matrix of a GstVideoColorMatrix, or for an unknown
@@ -579,6 +709,9 @@ func (e *gstEngine) messages() {
 func (e *gstEngine) handle(msg uintptr, kind uint32) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.configureVideo != nil && e.err != nil {
+		return
+	}
 	switch kind {
 	case gstMessageElement:
 		t := missingDecoder(msg)
@@ -775,6 +908,9 @@ func (e *gstEngine) Frame(time.Time) (media.Picture, bool, bool) {
 	e.shown, e.changed = e.latest, false
 	f := &e.ring[e.shown]
 	s := &f.surface
+	if f.native != nil {
+		s = f.native
+	}
 	w, h := f.w, f.h
 	return media.Picture{Surface: s, W: w, H: h, RGBA: func(dst []byte) []byte { return s.RGBA(dst, w, h) }}, changed, true
 }
@@ -845,6 +981,11 @@ func (e *gstEngine) Seek(d time.Duration) {
 	if e.state == media.Ended {
 		e.state = media.Ready
 	}
+	if e.configureVideo != nil {
+		e.probeEpoch++
+		e.probeTarget = max(d, 0)
+		e.latest, e.changed = -1, false
+	}
 	e.seekLocked(d)
 	e.applyState()
 }
@@ -910,11 +1051,19 @@ func (e *gstEngine) Close() error {
 	}
 	e.closed = true
 	e.wake = nil
+	if e.configureVideo != nil {
+		e.latest = -1
+	}
 	e.mu.Unlock()
 	close(e.quit)
 	e.done.Wait()
 	gstElementSetState(e.pipe, gstStateNull)
 	e.free()
+	if e.configureVideo != nil {
+		e.mu.Lock()
+		e.ring = [3]gstFrame{}
+		e.mu.Unlock()
+	}
 	return nil
 }
 
@@ -929,6 +1078,9 @@ func (e *gstEngine) free() {
 	} else if e.sink != 0 {
 		gstObjectUnref(e.sink)
 		e.sink = 0
+	}
+	if e.configureVideo != nil {
+		e.configureVideo.close()
 	}
 	if e.memfd >= 0 {
 		gstCloseMemorySource(e.memfd)
