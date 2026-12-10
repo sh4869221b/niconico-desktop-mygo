@@ -17,4 +17,4 @@ func openNativeFFmpeg(ctx context.Context, input, executable string) (*ui.VideoP
 	return video.OpenFFmpegWASAPI(ctx, input, executable)
 }
 
-func waitNativeFFmpegCleanup() { video.WaitFFmpegWASAPICleanup() }
+func waitNativeFFmpegCleanup() bool { return video.WaitFFmpegWASAPICleanup() }

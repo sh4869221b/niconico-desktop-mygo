@@ -78,6 +78,41 @@ jobs:
           Copy-Item tools/ffmpeg_experiment/fixture.py ffmpeg-fixture
           $hash = (Get-FileHash ffmpeg-fixture/mygo-ffmpeg-fixture.test.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  mygo-ffmpeg-fixture.test.exe" | Set-Content ffmpeg-fixture/SHA256SUMS.txt -Encoding ascii
+          Write-Output "$hash  mygo-ffmpeg-fixture.test.exe"
+      - name: Test installed FFmpeg and native player shutdown
+        if: github.event_name == 'pull_request' && github.head_ref == 'codex/mygo-installed-ffmpeg'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'mygo-ffmpeg-shutdown'
+          New-Item -ItemType Directory $root | Out-Null
+          $archive = Join-Path $root 'ffmpeg-essentials.7z'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/8.0/ffmpeg-8.0-essentials_build.7z' -OutFile $archive
+          $expected = '9de2f6b3eaa5e42054a4bc78ba379887ccbfd05bd02cb3233a1582de22db350a'
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) { throw 'FFmpeg runner dependency checksum mismatch.' }
+          & 7z x $archive "-o$root" -y | Out-Null
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $bin = Join-Path $root 'ffmpeg-8.0-essentials_build/bin'
+          $env:Path = "$bin;$env:Path"
+          go test -mod=readonly -count=1 -v github.com/egoist/mygo/ui/video -run '^TestFFmpeg'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:APPDATA = $env:LOCALAPPDATA = Join-Path $root 'profile'
+          New-Item -ItemType Directory $env:APPDATA | Out-Null
+          $env:MYGO_FFMPEG_FIXTURE_DIR = Join-Path $root 'media'
+          $env:MYGO_FFMPEG_FIXTURE_SET = 'silent'
+          $env:MYGO_FFMPEG_FIXTURE_QUALITY = 'high'
+          $env:MYGO_FFMPEG_FIXTURE_MODE = 'end'
+          $decoder = Join-Path $bin 'ffmpeg.exe'
+          python ./tools/ffmpeg_experiment/fixture.py $env:MYGO_FFMPEG_FIXTURE_DIR --ffmpeg $decoder --video-only
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & ./ffmpeg-fixture/mygo-ffmpeg-fixture.test.exe -test.run '^TestFFmpegPlaybackFixture$' -test.v -test.timeout=90s
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:MYGO_FFMPEG_FIXTURE_EXECUTABLE = $decoder
+          & ./ffmpeg-fixture/mygo-ffmpeg-fixture.test.exe -test.run '^TestFFmpegPlaybackFixture$' -test.v -test.timeout=90s
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:MYGO_FFMPEG_FIXTURE_MODE = 'paused-close'
+          & ./ffmpeg-fixture/mygo-ffmpeg-fixture.test.exe -test.run '^TestFFmpegPlaybackFixture$' -test.v -test.timeout=90s
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'pull_request' && github.head_ref == 'codex/mygo-installed-ffmpeg'
         with:

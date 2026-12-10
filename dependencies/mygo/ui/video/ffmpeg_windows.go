@@ -66,7 +66,7 @@ func OpenFFmpegWASAPI(ctx context.Context, input, executable string) (*ui.VideoP
 
 // WaitFFmpegWASAPICleanup gives cancelled decoders a chance to finish after
 // the application's windows have closed and the UI loop has stopped.
-func WaitFFmpegWASAPICleanup() {
+func WaitFFmpegWASAPICleanup() bool {
 	done := make(chan struct{})
 	go func() {
 		ffmpegWindowsWorkers.Wait()
@@ -76,6 +76,8 @@ func WaitFFmpegWASAPICleanup() {
 	defer timer.Stop()
 	select {
 	case <-done:
+		return true
 	case <-timer.C:
+		return false
 	}
 }

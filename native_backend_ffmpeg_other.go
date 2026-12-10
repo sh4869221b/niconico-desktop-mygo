@@ -19,4 +19,4 @@ func openNativeFFmpeg(context.Context, string, string) (*ui.VideoPlayer, error) 
 	return nil, checkNativeFFmpeg("")
 }
 
-func waitNativeFFmpegCleanup() {}
+func waitNativeFFmpegCleanup() bool { return true }

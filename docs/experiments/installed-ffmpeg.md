@@ -29,9 +29,9 @@ try {
   $env:APPDATA = $env:LOCALAPPDATA = Join-Path $parent 'isolated-profile'
   New-Item -ItemType Directory $env:APPDATA | Out-Null
   Remove-Item Env:MYGO_FFMPEG_FIXTURE_EXECUTABLE -ErrorAction SilentlyContinue
-  .\mygo-ffmpeg-fixture.test.exe -test.run '^TestFFmpegPlaybackFixture$' -test.v
+  .\mygo-ffmpeg-fixture.test.exe -test.run '^TestFFmpegPlaybackFixture$' -test.v -test.timeout=10m
   $env:MYGO_FFMPEG_FIXTURE_EXECUTABLE = $ffmpeg
-  .\mygo-ffmpeg-fixture.test.exe -test.run '^TestFFmpegPlaybackFixture$' -test.v
+  .\mygo-ffmpeg-fixture.test.exe -test.run '^TestFFmpegPlaybackFixture$' -test.v -test.timeout=10m
 } finally {
   $env:APPDATA, $env:LOCALAPPDATA = $oldAppData, $oldLocalAppData
   Remove-Item Env:MYGO_FFMPEG_FIXTURE_EXECUTABLE -ErrorAction SilentlyContinue
@@ -43,6 +43,27 @@ try {
 - 初回表示まで、映像・音・弾幕の順と時間を確認します。通常素材では毎秒の白い映像と短い音、遅延素材では白から約 0.25 秒後の音と弾幕が目印です。比較の定量化には同じ機器・画質で映像と音を同時収録します。
 - 一時停止中に 4 秒境界の前後を連続してシークし、最後に選んだ位置だけが表示されることを確認します。低→高→低と画質を変え、映像の地色・再生位置・一時停止の維持を確認します。1.5×→1× を試し、音・映像・弾幕が同じ位置から進むことも確認します。
 - 末尾まで再生し、再生ボタンで開き直してから閉じます。タスク マネージャーの詳細で比較用 EXE と、コマンドラインまたは親 PID で識別した `ffmpeg.exe`／`ffprobe.exe` の消滅を確認します。CPU 使用時間とメモリはアプリ本体に両子プロセスを加え、同一画質・再生時間で比較します。
+
+## 自動終了・負荷測定
+
+前の NUCBOX 試験では FFmpeg の映像と弾幕を 0:17 まで確認し、閉じる操作の前に 90 秒で試験が打ち切られました。閉じる処理が止まったかを区別するため、対話試験には上記の `-test.timeout=10m` を指定します。
+
+同じ隔離プロファイル・素材を使い、`MYGO_FFMPEG_FIXTURE_QUALITY` に `economy` または `high` を設定します。次のモードを `MYGO_FFMPEG_FIXTURE_MODE` に指定して両方式を同じ条件で別々に起動します。
+
+| モード | 合格条件 |
+| --- | --- |
+| `end` | 20 秒素材の終端を観測してからウィンドウを閉じ、イベントループ終了、デコーダーワーカー終了、FFmpeg 子プロセス 0、中継の接続拒否を確認 |
+| `paused-close` | 2 秒付近で一時停止し、FFmpeg では子プロセスがまだ動いていることを確認してから閉じ、同じ終了確認を実行 |
+| `measure` | シーク・画質変更をせず、再生位置 5〜15 秒の範囲で同じプロセスツリーを測定し、閉じて終了確認を実行 |
+
+`stage=playback-ended`、`stage=close-requested`、`stage=close-entered`、`stage=window-closed`、`stage=app-run-returned`、`stage=cleanup-confirmed` を順に確認します。対話試験では `close-requested` は出ず、閉じるイベントから記録されます。打ち切り時は、最後に到達した段階を控えてください。
+
+- 負荷は低画質と高画質を別々に比較し、同じ画質、ウィンドウサイズ、弾幕・音量・速度 1×、モニター、電源モードで各方式を交互に数回実行します。`measure` が出す CPU 秒は同区間のアプリと子孫のカーネル＋ユーザー CPU 時間です。メモリはワーキングセットの合計のサンプル最大値で、共有ページの重複があり得ます。短命の ffprobe は再生開始前のため、定常区間の外です。
+- GPU を測る場合は、Windows Performance Recorder の「GPU activity」を同じ条件で各回記録し、Windows Performance Analyzer で `stage=measurement-start` と `stage=measurement-end` の UTC に挟まれた区間を選びます。試験 EXE と子孫に絞り、3D／Copy／Video Decode をエンジン別に比較します。GPU ドライバーが取得できない環境では欠測扱いにします。 [WPR の記録プロファイル](https://learn.microsoft.com/windows-hardware/test/wpt/built-in-recording-profiles)
+- 音声付きの通常・250 ms 遅延素材を同じ音声出力と同じ表示で撮影・録音します。白いフラッシュからビープまでの差と、弾幕の表示時刻を、再生開始直後と終盤、シーク直後で比較します。CI の無音試験では実音声と映像の同期を判定できません。
+- 長尺版は新規の素材フォルダーに `python .\fixture.py $env:MYGO_FFMPEG_FIXTURE_DIR --ffmpeg $ffmpeg --long` で作り、`$env:MYGO_FFMPEG_FIXTURE_SET = 'long'` を指定します。両方式で 176.75 秒と 177.25 秒の前後に移動し、177 秒で色が切り替わる境界、確定位置、映像の再開までの時間、音声・弾幕を比べます。長尺の `end` も使えます。20 秒素材に戻すときは `MYGO_FFMPEG_FIXTURE_SET` を解除します。
+
+Windows CI は Gyan の FFmpeg 8.0 をハッシュで固定し、ランナーの一時フォルダーでだけ使います。実機の n7.1.1 系とは別の構成です。動画のみの VOD を使うウィンドウ終了試験、合成音声を含むデコード試験、既定の WASAPI エンドポイントが存在するときは無音バッファのクロック試験を行います。 [CI で使用する FFmpeg ビルド](https://github.com/GyanD/codexffmpeg/releases/tag/8.0)
 
 ## 測定の範囲
 
