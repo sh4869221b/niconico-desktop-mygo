@@ -70,6 +70,7 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 	var qualityOld *nativePlayer
 	var qualityAt time.Duration
 	var qualityLanded bool
+	var resumePCMFrames, initialPCMFrames int64
 	var hlsRequests, hlsSegments atomic.Int64
 	var relaysMu sync.Mutex
 	var relays []string
@@ -158,8 +159,10 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 					n := p.native
 					if mode != "" && time.Now().After(deadline) {
 						if n != nil && n.stream != nil {
-							requestClose(fmt.Errorf("automation deadline: at=%v duration=%v ended=%t preparing=%t",
-								n.stream.Position(), n.stream.Duration(), n.stream.Ended(), n.stream.Preparing()))
+							position, confirmed := n.stream.ConfirmedPosition()
+							width, height := n.stream.Size()
+							requestClose(fmt.Errorf("automation deadline: at=%v confirmed=%t size=%dx%d paused=%t comments=%d duration=%v ended=%t preparing=%t",
+								position, confirmed, width, height, n.stream.Paused(), len(n.comments), n.stream.Duration(), n.stream.Ended(), n.stream.Preparing()))
 						} else {
 							requestClose(errors.New("automation deadline before player initialization"))
 						}
@@ -188,6 +191,9 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 						}
 						n.stagedComments = &nativeCommentData{rows: rows, cues: makeDanmakuCues(rows)}
 						staged = n
+						// Like fetchNativeComments, request a frame after posting
+						// metadata. A paused replacement may have finished drawing.
+						p.win.Invalidate()
 					}
 					s := n.stream
 					at := s.Position()
@@ -242,13 +248,15 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 								} else if err := verifySplitReplacement(originalChildren); err != nil {
 									requestClose(err)
 								} else {
+									resumePCMFrames = gpu.audioSubmitted()
 									s.Play()
 								}
 							}
 						}
 						if seekLanded && gpu.split && !s.Paused() && at >= target+250*time.Millisecond {
-							t.Logf("stage=fixture-seek-resumed position=%v", at)
-							requestClose(nil)
+							submitted := gpu.audioSubmitted() - resumePCMFrames
+							t.Logf("stage=fixture-seek-resumed position=%v audio_submitted_frames=%d", at, submitted)
+							requestClose(fixtureAudioSupply(submitted, 200*time.Millisecond))
 						}
 					case "transport-quality":
 						if qualityOld == nil && reachedPlayback && at >= 2*time.Second {
@@ -283,13 +291,15 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 									return
 								}
 								qualityLanded = true
-								t.Logf("stage=fixture-quality-landed position=%v width=%d", position, width)
+								t.Logf("stage=fixture-quality-landed position=%v width=%d comment_cues=%d", position, width, len(n.comments))
+								resumePCMFrames = gpu.audioSubmitted()
 								s.Play()
 							}
 						}
 						if qualityLanded && !s.Paused() && at >= qualityAt+250*time.Millisecond {
-							t.Logf("stage=fixture-quality-resumed position=%v", at)
-							requestClose(nil)
+							submitted := gpu.audioSubmitted() - resumePCMFrames
+							t.Logf("stage=fixture-quality-resumed position=%v audio_submitted_frames=%d", at, submitted)
+							requestClose(fixtureAudioSupply(submitted, 200*time.Millisecond))
 						}
 					case "end":
 						if ended {
@@ -321,6 +331,7 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 						if at >= 5*time.Second {
 							if gpu != nil && gpu.transport != nil && measurement.firstCPU == nil {
 								t.Logf("stage=transport-start %s", transport())
+								initialPCMFrames = gpu.audioSubmitted()
 							}
 							children, err := fixtureChildren()
 							if err == nil {
@@ -328,6 +339,9 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 							}
 							if measurement.written && gpu != nil && gpu.transport != nil {
 								t.Logf("stage=transport-end %s", transport())
+								if err == nil && set == "offset" {
+									err = fixtureAudioSupply(gpu.audioSubmitted()-initialPCMFrames, 9*time.Second)
+								}
 							}
 							if err != nil || measurement.written {
 								requestClose(err)
@@ -418,6 +432,14 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 	if mode == "transport-quality" && (!qualityLanded || (gpu.required && gpu.proven.Load() < 2)) {
 		t.Fatal("quality replacement did not restore playback and verify its requested decoder")
 	}
+}
+
+// The fixture's FFmpeg paths submit stereo PCM at 48 kHz.
+func fixtureAudioSupply(submitted int64, minimum time.Duration) error {
+	if want := int64(minimum) * 48000 / int64(time.Second); submitted < want {
+		return fmt.Errorf("audio sink accepted %d frames, expected at least %d", submitted, want)
+	}
+	return nil
 }
 
 func verifySplitReplacement(previous map[uint32]string) error {

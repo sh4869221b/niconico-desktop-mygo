@@ -88,6 +88,7 @@ func configureGPUFixture(t *testing.T, backend *nativeBackendSettings, mode stri
 	default:
 		t.Fatal("fixture trace must be unset or 1")
 	}
+	f.audioSubmitted = options.Stats.AudioSubmittedFrames
 	f.transport = func() string {
 		bytes, calls := ui.FFmpegFixtureVideoUploads()
 		return fmt.Sprintf("%s d3d11_upload_bytes=%d d3d11_upload_calls=%d", options.Stats.Summary(), bytes, calls)
