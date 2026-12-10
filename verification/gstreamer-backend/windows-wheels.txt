@@ -1,0 +1,7 @@
+# GStreamer project wheels, PyPI, 1.28.9 cp39-abi3 win_amd64.
+gstreamer-libs==1.28.9 --hash=sha256:624c342cea158a877832fc238adc3223327aaf0f36582f4e3007229de4308157
+gstreamer-ext-runtime==1.28.9 --hash=sha256:dd9994cd35777c02a740a09063094021772ac0d2386998d722e65c09e8e0aafd
+gstreamer-plugins-libs==1.28.9 --hash=sha256:28d92c207de093461d1711ea2c5f2ca1f66bd62b79017e335f7d751fa1965629
+gstreamer-plugins==1.28.9 --hash=sha256:b2f66ed28b6b45f5390cbe026474dfd7bf152c81218d038e59cff34e95ec5897
+gstreamer-plugins-restricted==1.28.9 --hash=sha256:3d9a213fa62360b7a349d5810c3d4d7d032bd82a78ad1eb82c9c46f7b583902c
+gstreamer-plugins-gpl-restricted==1.28.9 --hash=sha256:e29e9849ab06ed1b648af2ad7caff436b72fc64d6c3780baaaf487468514561b

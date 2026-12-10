@@ -1,0 +1,54 @@
+name: GStreamer Windows x64 proof
+on:
+  push:
+    branches: [experiment/gstreamer-hls-local]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      CGO_ENABLED: "0"
+      GOARCH: amd64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Prepare verified disposable runtime and fixture encoder
+        id: runtime
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ARCH -ne 'X64') { throw 'x64 runner required' }
+          $dir = Join-Path $env:RUNNER_TEMP 'mygo-gstreamer-proof'
+          $null = New-Item -ItemType Directory $dir
+          $site = Join-Path $dir 'wheels'
+          $root = Join-Path $dir 'gst'
+          python -m pip --isolated install --index-url https://pypi.org/simple --require-hashes --only-binary=:all: --no-deps --no-compile --no-cache-dir --target $site -r verification/gstreamer-backend/windows-wheels.txt
+          if ($LASTEXITCODE) { throw 'Cannot acquire pinned GStreamer wheels' }
+          python verification/gstreamer-backend/stage-runtime.py $site $root
+          if ($LASTEXITCODE) { throw 'GStreamer runtime layout or architecture mismatch' }
+          $zip = Join-Path $dir 'ffmpeg-8.0.1-essentials_build.zip'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/8.0.1/ffmpeg-8.0.1-essentials_build.zip' -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'e2aaeaa0fdbc397d4794828086424d4aaa2102cef1fb6874f6ffd29c0b88b673') { throw 'Fixture encoder checksum mismatch' }
+          Expand-Archive $zip (Join-Path $dir 'fixture-encoder')
+          $matches = @(Get-ChildItem -Path (Join-Path $dir 'fixture-encoder') -Recurse -File -Filter ffmpeg.exe)
+          if ($matches.Length -ne 1) { throw 'Expected one exact fixture encoder' }
+          $ffmpeg = $matches[0].FullName
+          & $ffmpeg -version
+          if ($LASTEXITCODE) { throw 'Fixture encoder cannot run on this image' }
+          "NICONICO_MYGO_GST_ROOT=$root" >> $env:GITHUB_ENV
+          "NICONICO_MYGO_GST_TEST_FFMPEG=$ffmpeg" >> $env:GITHUB_ENV
+          Get-CimInstance Win32_VideoController | Select-Object Name, AdapterCompatibility, DriverVersion | Format-Table
+      - name: Software decode and CPU NV12 A/V fixture
+        if: steps.runtime.outcome == 'success'
+        env:
+          NICONICO_MYGO_GST_TEST_SOFTWARE: '1'
+        run: go test -mod=readonly -tags mygo_gstreamer_probe -count=1 -timeout 90s -run '^TestGStreamer' -v .
+      - name: Required D3D11 H.264 and Media Foundation AAC with CPU NV12
+        if: always() && steps.runtime.outcome == 'success'
+        run: go test -mod=readonly -tags mygo_gstreamer_probe -count=1 -timeout 90s -run '^TestGStreamer' -v .
