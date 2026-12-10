@@ -16,9 +16,9 @@ func TestStartVideoReadbackProbe(t *testing.T) {
 	first, next, disabled := Surface{}, Surface{}, Surface{}
 	first.Delivery, next.Delivery, disabled.Delivery = &observed, &observed, &control
 	calls := 0
-	readback := func([]byte) []byte {
+	readback := func() bool {
 		calls++
-		return []byte{0, 0, 0, 255}
+		return true
 	}
 	disabled.ProbeStartVideoReadback(true, readback)
 	first.ProbeStartVideoReadback(false, readback)

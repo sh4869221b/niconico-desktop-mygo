@@ -46,7 +46,7 @@ func (d *VideoDelivery) Start(started time.Time, probe bool) { d.started, d.prob
 // ProbeStartVideoReadback runs at most once, only in the isolated fixture.
 // It matches the timing tap's placement between receiving and drawing a
 // picture; the returned pixels are discarded. Workers may queue the copy.
-func (s *Surface) ProbeStartVideoReadback(preparing bool, readback func([]byte) []byte) {
+func (s *Surface) ProbeStartVideoReadback(preparing bool, readback func() bool) {
 	if !preparing || s == nil || s.Delivery == nil || !s.Delivery.probe || readback == nil {
 		return
 	}
@@ -56,7 +56,7 @@ func (s *Surface) ProbeStartVideoReadback(preparing bool, readback func([]byte) 
 	}
 	start := time.Now()
 	if d.firstProbe.CompareAndSwap(0, max(1, start.Sub(d.started).Microseconds())) {
-		d.probeRGBA.Store(len(readback(nil)) > 0)
+		d.probeRGBA.Store(readback())
 		d.probeDuration.Store(max(1, time.Since(start).Microseconds()))
 	}
 }

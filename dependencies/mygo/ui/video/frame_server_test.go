@@ -4,6 +4,7 @@ package video
 
 import (
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +27,8 @@ type testFrameBackend struct {
 	width             int
 	preparing, paused bool
 	protected         *scene.Surface
+	readbacks         atomic.Int32
+	lastReadback      atomic.Pointer[scene.Surface]
 }
 
 func (e *testFrameBackend) Frame(time.Time) (media.Picture, bool, bool) {
@@ -43,11 +46,12 @@ func (e *testFrameBackend) Frame(time.Time) (media.Picture, bool, bool) {
 	case <-e.unblock:
 		return media.Picture{}, false, false
 	}
-	return media.Picture{
-		Surface: &scene.Surface{NativeID: uint64(request.position)},
-		W:       request.width, H: 180,
-		RGBA: func([]byte) []byte { return []byte{byte(request.width), 10, 20, 255} },
-	}, true, true
+	surface := &scene.Surface{NativeID: uint64(request.position)}
+	return media.Picture{Surface: surface, W: request.width, H: 180, RGBA: func([]byte) []byte {
+		e.lastReadback.Store(surface)
+		e.readbacks.Add(1)
+		return []byte{byte(request.width), 10, 20, 255}
+	}}, true, true
 }
 
 func (*testFrameBackend) SetWake(func())                               {}
@@ -256,6 +260,14 @@ func TestFrameServerReadbackAndOpenFailure(t *testing.T) {
 	if pixels := pic.RGBA(nil); !changed || !ok || len(pixels) != 4 || pixels[1] != 10 {
 		t.Fatalf("CPU readback: changed=%v ok=%v pixels=%v", changed, ok, pixels)
 	}
+	for range 2 {
+		readFrameRequest(t, e).picture <- true
+		waitFrameServer(t, func() bool { return pendingSurface(s) != nil })
+		pic, changed, ok = s.Frame(time.Now())
+		if !changed || !ok || len(pic.RGBA(nil)) != 4 {
+			t.Fatal("CPU drawing stopped receiving pixels on later frames")
+		}
+	}
 
 	want := errors.New("synthetic open failure")
 	failed := newFrameServer(func(<-chan struct{}) (frameServerBackend, error) { return nil, want })
@@ -264,4 +276,62 @@ func TestFrameServerReadbackAndOpenFailure(t *testing.T) {
 		state, err := failed.State()
 		return state == media.Failed && errors.Is(err, want)
 	})
+}
+
+func TestFrameServerStartupProbeCopiesOnlyFirstPicture(t *testing.T) {
+	s, e := newTestFrameServer(t, 1280)
+	s.PrepareStart(0)
+	s.Frame(time.Now())
+	readFrameRequest(t, e).picture <- true
+	waitFrameServer(t, func() bool { return pendingSurface(s) != nil })
+	first, changed, ok := s.Frame(time.Now())
+	if !changed || !ok || e.readbacks.Load() != 0 {
+		t.Fatal("first shared frame was not available without a readback")
+	}
+	s.ProbeReadback()
+	for range 3 {
+		readFrameRequest(t, e).picture <- true
+		waitFrameServer(t, func() bool { return pendingSurface(s) != nil })
+		if _, changed, ok := s.Frame(time.Now()); !changed || !ok {
+			t.Fatal("continued shared frame was not available")
+		}
+	}
+	if got := e.readbacks.Load(); got != 1 || e.lastReadback.Load() != first.Surface {
+		t.Fatalf("startup probe copied %d frames, last copy was first frame: %t", got, e.lastReadback.Load() == first.Surface)
+	}
+}
+
+func TestFrameServerReadbackProbeDiscardedOnSeekAndClose(t *testing.T) {
+	s, e := newTestFrameServer(t, 1280)
+	s.Frame(time.Now())
+	readFrameRequest(t, e).picture <- true
+	waitFrameServer(t, func() bool { return pendingSurface(s) != nil })
+	s.Frame(time.Now())
+	old := readFrameRequest(t, e)
+	s.ProbeReadback()
+	s.SeekPaused(5 * time.Second)
+	s.ProbeReadback() // The previously shown picture still belongs to the old seek.
+	old.picture <- true
+	next := readFrameRequest(t, e)
+	if next.position != 5*time.Second || e.readbacks.Load() != 0 {
+		t.Fatalf("readback survived seek: position=%v copies=%d", next.position, e.readbacks.Load())
+	}
+	next.picture <- true
+	waitFrameServer(t, func() bool { return pendingSurface(s) != nil })
+	if pic, changed, ok := s.Frame(time.Now()); !changed || !ok || pic.Surface.NativeID != uint64(5*time.Second) {
+		t.Fatal("seek did not present its new shared texture")
+	}
+	closing := readFrameRequest(t, e)
+	s.ProbeReadback()
+	s.Close()
+	s.ProbeReadback()
+	closing.picture <- true
+	select {
+	case <-s.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("worker did not stop")
+	}
+	if e.readbacks.Load() != 0 || s.readbackProbe != nil {
+		t.Fatalf("readback survived close: copies=%d queued=%t", e.readbacks.Load(), s.readbackProbe != nil)
+	}
 }

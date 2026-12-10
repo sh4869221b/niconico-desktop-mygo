@@ -27,6 +27,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           go test -mod=readonly -tags mygo_frameserver -run '^TestStartVideoReadbackProbe$' github.com/egoist/mygo/internal/scene
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go test -mod=readonly -tags mygo_frameserver -run '^TestVideoStartReadbackUsesWorkerProbe$' github.com/egoist/mygo/ui
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -B -m unittest discover -s tools/issue58
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Create and hash the comparison kit

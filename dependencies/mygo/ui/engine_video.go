@@ -196,7 +196,7 @@ func (v *videoEngine) advance(c *context, p *VideoPlayer) {
 		v.ready = true
 		if changed {
 			p.bitmap.showPicture(pic)
-			pic.Surface.ProbeStartVideoReadback(v.preparing != nil, pic.RGBA)
+			probeStartVideoReadback(v.e, pic, v.preparing != nil)
 		}
 		if v.preparing != nil {
 			v.startImage = p.bitmap.img
@@ -221,6 +221,16 @@ func (v *videoEngine) advance(c *context, p *VideoPlayer) {
 			}
 		}
 	}
+}
+
+func probeStartVideoReadback(e media.Engine, pic media.Picture, preparing bool) {
+	pic.Surface.ProbeStartVideoReadback(preparing, func() bool {
+		if worker, ok := e.(interface{ ProbeReadback() }); ok {
+			worker.ProbeReadback()
+			return false // The worker cannot return pixels in this call.
+		}
+		return pic.RGBA != nil && len(pic.RGBA(nil)) > 0
+	})
 }
 
 // askNext asks for the frame of the next picture, at the engine's

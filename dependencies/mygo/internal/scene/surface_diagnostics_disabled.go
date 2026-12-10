@@ -4,5 +4,5 @@ package scene
 
 type videoDiagnostics struct{}
 
-func (*Surface) NoteRasterVideoView()                              {}
-func (*Surface) ProbeStartVideoReadback(bool, func([]byte) []byte) {}
+func (*Surface) NoteRasterVideoView()                      {}
+func (*Surface) ProbeStartVideoReadback(bool, func() bool) {}

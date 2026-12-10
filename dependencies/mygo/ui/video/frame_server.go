@@ -47,6 +47,7 @@ type frameServer struct {
 	pending, shown             frameServerPicture
 	output                     media.Picture
 	readback                   bool
+	readbackProbe              func([]byte) []byte
 }
 
 func newFrameServer(open func(<-chan struct{}) (frameServerBackend, error)) *frameServer {
@@ -107,6 +108,8 @@ func (s *frameServer) run(open func(<-chan struct{}) (frameServerBackend, error)
 		s.commands = nil
 		started, requested, generation := s.started, s.requested, s.generation
 		shown, readback := s.shown, s.readback
+		probe := s.readbackProbe
+		s.readbackProbe = nil
 		s.requested = false
 		s.mu.Unlock()
 
@@ -116,6 +119,16 @@ func (s *frameServer) run(open func(<-chan struct{}) (frameServerBackend, error)
 				return
 			default:
 				command(e)
+			}
+		}
+		if probe != nil {
+			s.mu.Lock()
+			current := !s.closed && s.generation == generation
+			s.mu.Unlock()
+			if current {
+				// Read the requested ring slot before Frame can advance it.
+				// A diagnostic read never feeds the CPU renderer's cache.
+				probe(nil)
 			}
 		}
 		now := time.Now()
@@ -172,6 +185,18 @@ func (s *frameServer) publish(generation uint64, next frameServerSample, picture
 	}
 }
 
+// ProbeReadback asks the worker to read the displayed picture once. The
+// diagnostic measures the copy, so no pixels need to return to the UI.
+func (s *frameServer) ProbeReadback() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.shown.generation != s.generation || s.shown.picture.RGBA == nil || s.readbackProbe != nil {
+		return
+	}
+	s.readbackProbe = s.shown.picture.RGBA
+	s.signalWorker()
+}
+
 // A CPU renderer or capture can request a copy without waiting for a
 // transfer. Subsequent pictures carry pixels copied by the worker. The
 // first read may return no pixels until the worker wakes the window.
@@ -199,6 +224,7 @@ func (s *frameServer) command(command func(frameServerBackend), reset bool, targ
 	if reset {
 		s.generation++
 		s.pending = frameServerPicture{}
+		s.readbackProbe = nil
 		s.sample.position, s.sample.confirmed, s.sample.pollAt = target, false, time.Time{}
 	}
 	s.commands = append(s.commands, command)
@@ -322,6 +348,7 @@ func (s *frameServer) Close() error {
 		s.commands, s.wake = nil, nil
 		s.pending, s.shown = frameServerPicture{}, frameServerPicture{}
 		s.output = media.Picture{}
+		s.readbackProbe = nil
 		s.sample = frameServerSample{state: media.Ended}
 		close(s.stop)
 		s.signalWorker()
