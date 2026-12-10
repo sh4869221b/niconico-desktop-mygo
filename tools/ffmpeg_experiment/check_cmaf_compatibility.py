@@ -39,12 +39,12 @@ def serve(directory):
             worker.join()
 
 
-def run(*args):
-    return subprocess.run(args, capture_output=True, timeout=30, check=False)
+def run(*args, cwd=None):
+    return subprocess.run(args, capture_output=True, timeout=30, check=False, cwd=cwd)
 
 
-def checked(*args):
-    result = run(*args)
+def checked(*args, cwd=None):
+    result = run(*args, cwd=cwd)
     if result.returncode:
         raise ValueError(f"tool command failed with status {result.returncode}")
     return result.stdout
@@ -69,8 +69,9 @@ def generate(encoder, directory, video):
     if video:
         args += ["-c:v", "libx264", "-threads:v", "1", "-g", "30", "-sc_threshold", "0"]
     args += ["-c:a", "aac", "-f", "hls", "-hls_segment_type", "fmp4",
-             "-hls_playlist_type", "vod", "-hls_time", "1", str(directory / "index.m3u8")]
-    checked(*args)
+             "-hls_fmp4_init_filename", "init.mp4", "-hls_segment_filename", "fragment%03d.m4s",
+             "-hls_playlist_type", "vod", "-hls_time", "1", "index.m3u8"]
+    checked(*args, cwd=directory)
 
 
 def change_suffix(source, target, suffix):
