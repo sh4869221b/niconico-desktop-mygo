@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui/video"
 )
 
 type guestTraffic struct {
@@ -204,11 +206,13 @@ func TestGuestPublicPreflight(t *testing.T) {
 	if exe := os.Getenv("MYGO_GUEST_PREFLIGHT_FFMPEG"); exe != "" {
 		// Decode a bounded prefix into FFmpeg's null sink. No media or raw
 		// subprocess output leaves the guest test.
-		cmd := exec.CommandContext(ctx, exe, "-v", "quiet", "-nostdin", "-xerror",
+		cmd := exec.CommandContext(ctx, exe, "-v", "error", "-nostdin", "-xerror",
 			"-protocol_whitelist", "http,tcp,crypto", "-f", "hls", "-i", local,
 			"-map", "0:v:0", "-map", "0:a:0", "-t", "0.4", "-f", "null", "-")
+		var hints video.FFmpegFailureHints
+		cmd.Stderr = &hints
 		if err := cmd.Run(); err != nil {
-			t.Fatal("guest CPU decode prefix unavailable")
+			t.Fatalf("guest CPU decode prefix unavailable; categories=%s", hints.Categories())
 		}
 		t.Log("guest CPU decoder accepted a bounded audio/video prefix")
 	}

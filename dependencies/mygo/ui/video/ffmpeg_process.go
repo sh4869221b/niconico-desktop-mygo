@@ -34,6 +34,7 @@ type ffmpegTools struct {
 	matrix         scene.YUVMatrix
 	stats          *FFmpegFixtureCounters
 	startup        *ffmpegStartup
+	observeFailure func(stage, categories string)
 }
 
 func isFFmpegLoopback(input string) bool {
@@ -88,11 +89,18 @@ func (t ffmpegTools) mediaInfo(ctx context.Context, input string) (ffmpegMediaIn
 	}
 	args = append(args, "-show_entries", entries, "-of", "json", input)
 	cmd := ffmpegCommand(ctx, t.probe, args...)
+	var hints *FFmpegFailureHints
+	if t.observeFailure != nil {
+		hints = new(FFmpegFailureHints)
+		cmd.Stderr = hints
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		t.reportFFmpegFailure("probe-start", "pipe-unavailable")
 		return info, errors.New("FFprobe の読み取りを開始できませんでした。")
 	}
 	if err := cmd.Start(); err != nil {
+		t.reportFFmpegFailure("probe-start", "process-unavailable")
 		return info, errors.New("ffprobe.exe を実行できませんでした。インストールを確認してください。")
 	}
 	const limit = 16 << 10
@@ -115,6 +123,7 @@ func (t ffmpegTools) mediaInfo(ctx context.Context, input string) (ffmpegMediaIn
 		}
 	}
 	if readErr != nil || len(out) > limit || waitErr != nil || json.Unmarshal(out, &data) != nil || len(data.Streams) == 0 {
+		t.reportFFmpegFailure("probe-response", hints.Categories())
 		return info, errors.New("FFprobe がローカル配信の映像情報を取得できませんでした。FFmpeg の構成または配信形式を確認してください。")
 	}
 	if seconds, err := strconv.ParseFloat(data.Format.Duration, 64); err == nil && seconds > 0 && seconds <= 365*24*60*60 {
@@ -134,6 +143,11 @@ func (t ffmpegTools) mediaInfo(ctx context.Context, input string) (ffmpegMediaIn
 		}
 		start, err := strconv.ParseFloat(data.Format.Start, 64)
 		if len(data.Streams) != 2 || videos != 1 || audios != 1 || err != nil || !(math.Abs(start) <= 365*24*60*60) {
+			category := "stream-layout"
+			if len(data.Streams) == 2 && videos == 1 && audios == 1 {
+				category = "time-origin"
+			}
+			t.reportFFmpegFailure("probe-validation", category)
 			return info, errors.New("FFmpeg split fixture requires one H.264 track, one AAC track, and a common input timestamp")
 		}
 		info.origin = strconv.FormatFloat(-start, 'f', 6, 64)
@@ -141,6 +155,7 @@ func (t ffmpegTools) mediaInfo(ctx context.Context, input string) (ffmpegMediaIn
 	if t.nv12 {
 		info.matrix, err = ffmpegNV12Matrix(video.Space, video.Range)
 		if err != nil {
+			t.reportFFmpegFailure("probe-validation", "pixel-color")
 			return info, err
 		}
 	}
@@ -211,7 +226,7 @@ func (t ffmpegTools) readAVI(ctx context.Context, input string, at time.Duration
 			return nil
 		}
 	}
-	return t.runReader(ctx, args, trace, func(stdout io.Reader) error {
+	return t.runReader(ctx, "video-avi", args, trace, func(stdout io.Reader) error {
 		return t.readOutput(ctx, stdout, packets, format, confirm)
 	})
 }
@@ -237,18 +252,31 @@ func appendFFmpegAudio(args []string, at time.Duration, rate float64) []string {
 	return append(args, "-af", filter, "-c:a", "pcm_s16le", "-ac", "2", "-ar", "48000")
 }
 
-func (t ffmpegTools) runReader(ctx context.Context, args []string, trace *ffmpegGPUTrace, consume func(io.Reader) error) error {
+func (t ffmpegTools) reportFFmpegFailure(stage, categories string) {
+	if t.observeFailure != nil {
+		t.observeFailure(stage, categories)
+	}
+}
+
+func (t ffmpegTools) runReader(ctx context.Context, stage string, args []string, trace *ffmpegGPUTrace, consume func(io.Reader) error) error {
 	processCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := ffmpegCommand(processCtx, t.decoder, args...)
 	if trace != nil {
 		cmd.Stderr = trace
 	}
+	var hints *FFmpegFailureHints
+	if t.observeFailure != nil {
+		hints = new(FFmpegFailureHints)
+		cmd.Stderr = io.MultiWriter(cmd.Stderr, hints)
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		t.reportFFmpegFailure(stage, "pipe-unavailable")
 		return errors.New("FFmpeg could not create the decoder pipe")
 	}
 	if err := cmd.Start(); err != nil {
+		t.reportFFmpegFailure(stage, "process-unavailable")
 		return errors.New("ffmpeg.exe を実行できませんでした。インストールを確認してください。")
 	}
 	parseErr := consume(stdout)
@@ -260,8 +288,12 @@ func (t ffmpegTools) runReader(ctx context.Context, args []string, trace *ffmpeg
 		select {
 		case <-trace.proven:
 		default:
+			t.reportFFmpegFailure(stage, "hardware-proof-missing."+hints.Categories())
 			return errFFmpegGPUNeeded
 		}
+	}
+	if ctx.Err() == nil && (waitErr != nil || !errors.Is(parseErr, io.EOF)) {
+		t.reportFFmpegFailure(stage, hints.Categories())
 	}
 	if waitErr != nil && (errors.Is(parseErr, io.EOF) || errors.Is(parseErr, io.ErrUnexpectedEOF)) {
 		return fmt.Errorf("FFmpeg decoder failed (%w)", waitErr)
@@ -275,9 +307,13 @@ func (t ffmpegTools) runReader(ctx context.Context, args []string, trace *ffmpeg
 func (t ffmpegTools) readOutput(ctx context.Context, stdout io.Reader, packets chan<- ffmpegPacket, format chan<- ffmpegOutputFormat, confirm func() error) error {
 	a, err := openFFmpegAVI(stdout)
 	if err != nil {
+		if ctx.Err() == nil {
+			t.reportFFmpegFailure("avi-header", "unavailable")
+		}
 		return err
 	}
 	if a.nv12 != t.nv12 {
+		t.reportFFmpegFailure("avi-header", "pixel-format")
 		return errFFmpegAVI
 	}
 	a.matrix, a.stats = t.matrix, t.stats

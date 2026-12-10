@@ -275,7 +275,7 @@ jobs:
           path: gpu-fixture/
           if-no-files-found: error
   guest-fixture:
-    if: github.event_name == 'pull_request' && github.head_ref == 'codex/mygo-guest-backend-diagnostics'
+    if: github.event_name == 'pull_request' && (github.head_ref == 'codex/mygo-guest-backend-diagnostics' || github.head_ref == 'codex/mygo-ffmpeg-guest-error-categories')
     runs-on: windows-latest
     timeout-minutes: 10
     env:
@@ -294,6 +294,9 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item tools/ffmpeg_experiment/Run-MyGoGuestComparison.ps1 guest-fixture
           Copy-Item docs/experiments/mygo-guest-backends.md guest-fixture/README.md
+          Copy-Item docs/experiments/ffmpeg-guest-error-categories.md guest-fixture
+          Copy-Item tools/ffmpeg_experiment/fixture.py guest-fixture
+          Copy-Item tools/ffmpeg_experiment/compare_hls_suffixes.py guest-fixture
           Get-ChildItem guest-fixture -File | Sort-Object Name | ForEach-Object {
             "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)"
           } | Set-Content guest-fixture/SHA256SUMS.txt -Encoding ascii
@@ -318,7 +321,7 @@ jobs:
           & ./guest-fixture/Run-MyGoGuestComparison.ps1 -VideoId sm9 -FFmpeg $ffmpeg -Cpu -Quality high -LocalFixtureDir $media
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: MyGo-Guest-Backend-Comparison-win-x64
+          name: ${{ github.head_ref == 'codex/mygo-ffmpeg-guest-error-categories' && 'MyGo-Guest-FFmpeg-Error-Categories-win-x64' || 'MyGo-Guest-Backend-Comparison-win-x64' }}
           path: guest-fixture/
           if-no-files-found: error
   release:

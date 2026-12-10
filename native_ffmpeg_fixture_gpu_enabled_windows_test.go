@@ -81,6 +81,11 @@ func configureGPUFixture(t *testing.T, backend *nativeBackendSettings, mode stri
 		f.proven.Add(1)
 		t.Logf("stage=hardware-decode %s", evidence)
 	}
+	if os.Getenv("MYGO_GUEST_VIDEO_ID") != "" {
+		options.ObserveFailure = func(stage, categories string) {
+			t.Logf("stage=guest-decoder-diagnostic phase=%s categories=%s", stage, categories)
+		}
+	}
 	switch os.Getenv("MYGO_FFMPEG_FIXTURE_TRACE") {
 	case "1":
 		options.ObserveStartup = func(stage string) { t.Log(stage) }
