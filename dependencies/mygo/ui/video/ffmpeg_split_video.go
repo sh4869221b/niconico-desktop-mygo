@@ -10,21 +10,21 @@ import (
 
 func (t ffmpegTools) readSplitVideo(ctx context.Context, original string, at time.Duration, rate float64, info ffmpegMediaInfo, packets chan<- ffmpegPacket, format chan<- ffmpegOutputFormat) error {
 	if t.videoSeek != nil && at > 0 && rate == 1 {
-		input, release, pts := t.videoSeek(ctx, at, info.origin)
-		if isFFmpegLoopback(input) && input != original && pts > 0 {
+		window := t.videoSeek(ctx, at, info.origin)
+		if isFFmpegLoopback(window.Input) && window.Input != original && window.FirstPTS > 0 && window.Context != nil {
 			candidate := t
-			candidate.seekFirstPTS = pts
-			committed, err := candidate.trySplitVideo(ctx, input, at, rate, info, packets, format)
-			if release != nil {
-				release()
+			candidate.seekFirstPTS = window.FirstPTS
+			committed, err := candidate.trySplitVideo(window.Context, window.Input, at, rate, info, packets, format)
+			if window.Close != nil {
+				window.Close()
 			}
 			if committed || ctx.Err() != nil {
 				return err
 			}
 			t.startup.mark("video-seek-input", "mode=full-prefix reason=window-before-first-frame")
 		} else {
-			if release != nil {
-				release()
+			if window.Close != nil {
+				window.Close()
 			}
 			t.startup.mark("video-seek-input", "mode=full-prefix reason=uncertified-window")
 		}
@@ -62,12 +62,17 @@ func (t ffmpegTools) trySplitVideo(ctx context.Context, candidate string, at tim
 	if f.audio || first.frame == nil {
 		return false, errors.New("invalid split video window")
 	}
-	t.startup.mark("video-seek-input", "mode=certified-window first_output_at=%v", first.frame.at)
+	// A playlist can skip a failed fragment and still emit frames. Give
+	// an input failure priority until this generation starts publishing.
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	select {
 	case <-ctx.Done():
-		return true, ctx.Err()
+		return false, ctx.Err()
 	case format <- f:
 	}
+	t.startup.mark("video-seek-input", "mode=certified-window first_output_at=%v", first.frame.at)
 	for {
 		select {
 		case <-ctx.Done():

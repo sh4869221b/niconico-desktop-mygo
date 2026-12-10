@@ -125,13 +125,13 @@ func configureGPUFixture(t *testing.T, backend *nativeBackendSettings, mode stri
 			session := options
 			if cached, ok := plans.Load(input); ok {
 				plan := cached.(*certifiedVideoSeek)
-				session.VideoSeek = func(ctx context.Context, at time.Duration, origin string) (string, func(), time.Duration) {
-					link, close, proof := plan.open(ctx, at, origin)
-					if link != "" {
+				session.VideoSeek = func(ctx context.Context, at time.Duration, origin string) video.FFmpegVideoSeekWindow {
+					window, proof := plan.open(ctx, at, origin)
+					if window.Input != "" {
 						t.Logf("stage=certified-source-proof at_ms=%d first_pts=%d time_base=%s frames_sha256=%s skipped=%d",
 							proof.AtMS, proof.FirstPTS, proof.TimeBase, proof.Frames, proof.Skipped)
 					}
-					return link, close, proof.timestamp()
+					return window
 				}
 			}
 			return video.OpenFFmpegFixture(ctx, input, path, session)

@@ -30,7 +30,7 @@ type ffmpegTools struct {
 	gpu            *ffmpegGPUDiagnostic
 	nv12           bool
 	split          bool
-	videoSeek      func(context.Context, time.Duration, string) (string, func(), time.Duration)
+	videoSeek      func(context.Context, time.Duration, string) FFmpegVideoSeekWindow
 	seekFirstPTS   time.Duration
 	splitGate      chan struct{} // shared by replacements in the Windows fixture
 	matrix         scene.YUVMatrix

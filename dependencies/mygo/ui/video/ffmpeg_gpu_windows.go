@@ -23,7 +23,7 @@ type FFmpegFixtureOptions struct {
 	ObserveStartup     func(string)
 	// VideoSeek selects a preverified loopback input for this fixture only.
 	// Audio always uses the original input and origin.
-	VideoSeek func(context.Context, time.Duration, string) (string, func(), time.Duration)
+	VideoSeek func(context.Context, time.Duration, string) FFmpegVideoSeekWindow
 }
 
 // A quality replacement creates a new player. Delay its split decoders

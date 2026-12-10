@@ -18,6 +18,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui/video"
 )
 
 var (
@@ -193,7 +195,7 @@ func loadCertifiedVideoSeek(dir string, failRange bool) (*certifiedVideoSeek, er
 
 var seekTimeBase = regexp.MustCompile(`^[0-9]+/[1-9][0-9]*$`)
 
-func (p *certifiedVideoSeek) open(ctx context.Context, at time.Duration, origin string) (string, func(), seekProof) {
+func (p *certifiedVideoSeek) open(ctx context.Context, at time.Duration, origin string) (video.FFmpegVideoSeekWindow, seekProof) {
 	var proof seekProof
 	for _, point := range p.certificate.Points {
 		if at == time.Duration(point.AtMS)*time.Millisecond {
@@ -201,7 +203,7 @@ func (p *certifiedVideoSeek) open(ctx context.Context, at time.Duration, origin 
 		}
 	}
 	if proof.Skipped == 0 || origin != p.certificate.Origin || ctx.Err() != nil {
-		return "", nil, proof
+		return video.FFmpegVideoSeekWindow{}, proof
 	}
 	var manifest strings.Builder
 	for _, line := range p.manifest.headers {
@@ -215,15 +217,17 @@ func (p *certifiedVideoSeek) open(ctx context.Context, at time.Duration, origin 
 
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
-		return "", nil, proof
+		return video.FFmpegVideoSeekWindow{}, proof
 	}
 	host := listener.Addr().String()
 	firstName := p.manifest.segments[proof.Skipped][1]
+	windowCtx, fail := context.WithCancel(ctx)
 	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != host || r.URL.RawQuery != "" || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
 			http.NotFound(w, r)
 			return
 		}
+		w = seekWindowResponse{ResponseWriter: w, fail: fail}
 		name := strings.TrimPrefix(r.URL.Path, "/")
 		if name == "window.m3u8" {
 			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
@@ -244,7 +248,22 @@ func (p *certifiedVideoSeek) open(ctx context.Context, at time.Duration, origin 
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: 2 * time.Second, WriteTimeout: 5 * time.Second}
 	go func() { _ = server.Serve(listener) }()
 	stop := context.AfterFunc(ctx, func() { _ = server.Close() })
-	return "http://" + host + "/window.m3u8", func() { stop(); _ = server.Close() }, proof
+	return video.FFmpegVideoSeekWindow{
+		Context: windowCtx, Input: "http://" + host + "/window.m3u8", FirstPTS: proof.timestamp(),
+		Close: func() { fail(); stop(); _ = server.Close() },
+	}, proof
+}
+
+type seekWindowResponse struct {
+	http.ResponseWriter
+	fail func()
+}
+
+func (w seekWindowResponse) WriteHeader(status int) {
+	w.ResponseWriter.WriteHeader(status)
+	if status >= http.StatusBadRequest {
+		w.fail()
+	}
 }
 
 const seekTestManifest = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:3\n#EXT-X-MEDIA-SEQUENCE:0\n" +
@@ -301,13 +320,13 @@ func TestCertifiedSeekRequiresUnchangedBytesAndFallsBackOnRangeFailure(t *testin
 		at     time.Duration
 		origin string
 	}{{0, c.Origin}, {11251 * time.Millisecond, c.Origin}, {11250 * time.Millisecond, "0"}} {
-		if url, _, _ := p.open(t.Context(), query.at, query.origin); url != "" {
+		if window, _ := p.open(t.Context(), query.at, query.origin); window.Input != "" {
 			t.Fatal("an uncertified time or origin produced a shortened playlist")
 		}
 	}
-	url, closeWindow, _ := p.open(t.Context(), 11250*time.Millisecond, c.Origin)
-	defer closeWindow()
-	resp, err := http.Get(url)
+	window, _ := p.open(t.Context(), 11250*time.Millisecond, c.Origin)
+	defer window.Close()
+	resp, err := http.Get(window.Input)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +336,7 @@ func TestCertifiedSeekRequiresUnchangedBytesAndFallsBackOnRangeFailure(t *testin
 		!strings.Contains(string(body), "#EXT-X-MEDIA-SEQUENCE:1") {
 		t.Fatalf("unexpected tail playlist: status=%d", resp.StatusCode)
 	}
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, strings.TrimSuffix(url, "window.m3u8")+"two.m4s", nil)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, strings.TrimSuffix(window.Input, "window.m3u8")+"two.m4s", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,6 +348,11 @@ func TestCertifiedSeekRequiresUnchangedBytesAndFallsBackOnRangeFailure(t *testin
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusRequestedRangeNotSatisfiable {
 		t.Fatalf("expected range rejection, got %d", resp.StatusCode)
+	}
+	select {
+	case <-window.Context.Done():
+	case <-time.After(time.Second):
+		t.Fatal("failed range did not cancel the candidate")
 	}
 	if err := os.WriteFile(filepath.Join(dir, "two.m4s"), []byte("changed"), 0600); err != nil {
 		t.Fatal(err)
