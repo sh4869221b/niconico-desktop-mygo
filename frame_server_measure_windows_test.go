@@ -193,7 +193,15 @@ func TestFrameServerNativePlayer(t *testing.T) {
 	if gpuProbe != "" && (gpuMode != "observe" || gpuProbe != "first-readback") {
 		t.Fatal("MYGO_FRAME_GPU_PROBE=first-readback requires MYGO_FRAME_GPU=observe")
 	}
+	compare := os.Getenv("MYGO_FRAME_COMPARE_10S") == "1"
+	startupOnly := os.Getenv("MYGO_FRAME_STARTUP_ONLY") == "1"
+	if compare && (startupOnly || gpuMode != "observe") {
+		t.Fatal("10-second comparison requires normal UI and MYGO_FRAME_GPU=observe")
+	}
 	low, high := os.Getenv("MYGO_FRAME_LOW_URL"), os.Getenv("MYGO_FRAME_HIGH_URL")
+	if compare && low == "" {
+		low = high // A comparison trial opens only the specified 720p stream.
+	}
 	if low == "" && high == "" {
 		if gpuMode != "" {
 			t.Fatal("GPU diagnostics require the synthetic loopback media URLs")
@@ -206,7 +214,7 @@ func TestFrameServerNativePlayer(t *testing.T) {
 			t.Fatal("fixture URLs must use http://127.0.0.1:<port>/")
 		}
 	}
-	if low == high {
+	if low == high && !compare {
 		t.Fatal("use two resolutions for the fixture")
 	}
 	mode := os.Getenv("MYGO_FRAME_SERVER")
@@ -226,14 +234,13 @@ func TestFrameServerNativePlayer(t *testing.T) {
 	for second := 0; second < 1800; second += 3 {
 		rows = append(rows, timedComment{Body: fmt.Sprintf("合成コメント  %02d:%02d", second/60, second%60), VposMs: int64(second) * 1000})
 	}
-	startupOnly := os.Getenv("MYGO_FRAME_STARTUP_ONLY") == "1"
 	var gpuRun string
 	if gpuMode != "" {
 		gpuRun = rand.Text()
 		fmt.Printf("mf-gpu start run=%s pid=%d mode=%s policy=%s\n", gpuRun, os.Getpid(), mode, gpuMode)
 	}
 	var attempt *frameServerAttempt
-	var startupFinished bool
+	var closing, reached10s bool
 	frameServerFixture = func(b *browser, p *playerWindow, n *nativePlayer) {
 		n.loadingStream, n.recorded = false, true
 		n.stagedComments = &nativeCommentData{rows: rows, cues: makeDanmakuCues(rows)}
@@ -269,6 +276,9 @@ func TestFrameServerNativePlayer(t *testing.T) {
 						attempt.Width, attempt.Height = s.Size()
 						attempt.Paused = s.Paused()
 					}
+					if compare && ready && s.Position() >= 10*time.Second {
+						reached10s = true
+					}
 					if c.Shortcut(0, ui.KeyF8) && !c.ShortcutRepeated() {
 						metrics.marks = append(metrics.marks, frameServerMark{AtMS: frameServerMS(now.Sub(metrics.viewStarts[0])),
 							PositionSec: s.Position().Seconds(), Paused: s.Paused(), Ready: ready})
@@ -279,8 +289,8 @@ func TestFrameServerNativePlayer(t *testing.T) {
 					attempt.Failure = n.status
 				}
 				metrics.viewCosts = append(metrics.viewCosts, time.Since(now))
-				if startupOnly && !startupFinished && (attempt.Width > 0 || attempt.Failure != "") {
-					startupFinished = true
+				if !closing && (startupOnly && attempt.Width > 0 || compare && reached10s || (startupOnly || compare) && attempt.Failure != "") {
+					closing = true
 					go p.win.Close()
 				}
 			})})
@@ -335,6 +345,7 @@ func TestFrameServerNativePlayer(t *testing.T) {
 		out, err := json.Marshal(map[string]any{
 			"run": gpuRun, "pid": os.Getpid(), "mode": mode, "policy": gpuMode, "startup_only": startupOnly,
 			"startup_ok": startupOK, "closed_engines": closed, "engines": gpu, "startup_probe": gpuProbe,
+			"reached_10s": reached10s,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -343,6 +354,9 @@ func TestFrameServerNativePlayer(t *testing.T) {
 	}
 	if len(metrics.attempts) == 0 {
 		t.Fatal("native player did not attempt to start")
+	}
+	if compare && !reached10s {
+		t.Error("normal UI did not reach 10 seconds")
 	}
 	for i, attempt := range metrics.attempts {
 		if attempt.Width == 0 || attempt.Height == 0 || attempt.Failure != "" {
