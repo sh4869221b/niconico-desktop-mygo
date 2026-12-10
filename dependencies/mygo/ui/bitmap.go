@@ -238,7 +238,7 @@ func (b *Bitmap) Update(img image.Image) {
 func (b *Bitmap) showPicture(pic media.Picture) {
 	b.remake, b.source, b.released = nil, nil, false
 	img := b.img
-	if img.W != pic.W || img.H != pic.H || img.Surface == nil {
+	if img.W != pic.W || img.H != pic.H || (img.Surface == nil) != (pic.Surface == nil) {
 		img = scene.NewImageRGBA(pic.W, pic.H, nil)
 		b.img, b.w, b.h, b.levels = img, pic.W, pic.H, nil
 	}

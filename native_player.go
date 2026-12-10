@@ -9,7 +9,6 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/video"
 )
 
 type nativePlayer struct {
@@ -48,6 +47,7 @@ type nativePlayer struct {
 	selectedComment       int
 	focusCommentList      bool
 	quality               streamQuality
+	backend               nativeBackendSettings
 	qualityRestore        *nativeQualityState
 	playbackRate          float64 // Last accepted speed, also kept after a playback error.
 	restorePlaybackRate   float64 // Applied once the replacement stream is ready.
@@ -100,11 +100,32 @@ func (b *browser) loadNativePlayer(p *playerWindow, route screenRoute) {
 	b.loadNativePlayerQuality(p, route, b.nativeQuality, nil)
 }
 
+type nativeRelayResolver func(context.Context, screenRoute, *http.Cookie, streamQuality, bool) (nativeSource, string, *hlsRelay, error)
+
+func resolveNativeRelay(ctx context.Context, route screenRoute, session *http.Cookie, quality streamQuality, opaque bool) (nativeSource, string, *hlsRelay, error) {
+	req, cancel := context.WithTimeout(ctx, 25*time.Second)
+	source, err := nativeStreamQuality(req, route.key, session, quality)
+	cancel()
+	if err != nil {
+		return source, "", nil, err
+	}
+	local, relay, err := startHLSRelay(ctx, source, opaque)
+	if err != nil {
+		err = errors.New("配信のローカル中継を開始できませんでした。")
+	}
+	return source, local, relay, err
+}
+
 func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, quality streamQuality, restore *nativeQualityState) {
+	backend := b.nativeBackend
+	if restore != nil && p.native != nil {
+		// A retry or change of quality belongs to the current video.
+		backend = p.native.backend
+	}
 	p.stopNative()
 	ctx, cancel := context.WithCancel(context.Background())
 	n := newNativeAttempt(route, route.startTime(), false, cancel)
-	n.quality, n.qualityRestore = quality, restore
+	n.quality, n.qualityRestore, n.backend = quality, restore, backend
 	if restore != nil {
 		restore.apply(n)
 	}
@@ -118,17 +139,17 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 		session, _ = readPlaybackCookie(b.session.Cookies.List, time.Now())
 	}
 	active := func() bool { return !b.closed && b.player == p && p.native == n }
+	resolve := b.nativeRelayResolver
+	if resolve == nil {
+		resolve = resolveNativeRelay
+	}
 	go func() {
-		req, cancelReq := context.WithTimeout(ctx, 25*time.Second)
-		source, err := nativeStreamQuality(req, route.key, session, quality)
-		cancelReq()
-		local := ""
+		var source nativeSource
+		var local string
 		var relay *hlsRelay
+		err := backend.check()
 		if err == nil {
-			local, relay, err = startHLS(ctx, source)
-			if err != nil {
-				err = errors.New("配信のローカル中継を開始できませんでした。")
-			}
+			source, local, relay, err = resolve(ctx, route, session, backend.quality(quality), backend.kind == nativeBackendFFmpeg)
 		}
 		mygo.RunOnMain(func() {
 			if !active() {
@@ -146,8 +167,8 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 					}
 				}
 				n.failStream(message)
-			} else if n.stream, err = video.OpenURL(local); err != nil {
-				n.failStream("Windows の動画再生機能で配信を開けませんでした。")
+			} else if n.stream, err = backend.open(ctx, local); err != nil {
+				n.failStream(backend.failure("で配信を開けませんでした。", err))
 			} else {
 				b.applyNativeAudio(n.stream)
 				if restore != nil {
@@ -300,6 +321,13 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 		ui.Scroll(c.Key("player-toolbar")).FillWidth().MaxHeight(h * 0.15).Shrink(0).Children(func() {
 			ui.Row(c).FillWidth().Padding(8, 12).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
 				ui.Text(c, "独自プレーヤー（試験版）").Bold()
+				if nativeFFmpegSupported {
+					label := "選択した再生方式: "
+					if n.stream != nil && n.stream.Ready() && !n.stream.Preparing() && n.stream.Err() == nil {
+						label = "再生方式: "
+					}
+					ui.Text(c, label+n.backend.name()).Role(ui.RoleStatus)
+				}
 				b.drawNativeQuality(c, p, n, b.switchNativeQuality)
 				n.drawPlaybackRate(c)
 				fullscreen := "全画面"
@@ -363,11 +391,11 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 		if s != nil {
 			switch decodeErr := s.Err(); {
 			case decodeErr != nil:
-				message := "Windows の動画再生機能で最初の映像を準備できませんでした。"
+				message := "で最初の映像を準備できませんでした。"
 				if s.Ready() && !s.Preparing() {
-					message = "Windows の動画再生機能で再生が止まりました。"
+					message = "で再生が止まりました。"
 				}
-				n.failStream(nativeDecoderFailure(message, decodeErr))
+				n.failStream(n.backend.failure(message, decodeErr))
 			case (s.Preparing() || !s.Ready()) && n.startExpired(c):
 				if s.Ready() {
 					n.failStream("最初の映像を取得しましたが、表示が完了しませんでした。")
@@ -393,6 +421,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 		}
 		duration := s.Duration()
 		if s.Ready() && !s.Preparing() {
+			n.startDeadline = 0
 			n.installComments(b.commentNG.blocked)
 			if n.startAt > 0 && duration > 0 {
 				n.seek(min(n.startAt, duration), "startup")
