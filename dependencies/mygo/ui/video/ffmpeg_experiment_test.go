@@ -100,7 +100,7 @@ func TestFFmpegHLSFirstPictureLatestSeekAndRelease(t *testing.T) {
 		server.Close()
 	}()
 	var starts, closes atomic.Int32
-	engine := newFFmpegEngine(t.Context(), server.URL+"/index.m3u8", ffmpegTools{decoder, probe}, func(context.Context) (ffmpegAudio, error) {
+	engine := newFFmpegEngine(t.Context(), server.URL+"/index.m3u8", ffmpegTools{decoder: decoder, probe: probe}, func(context.Context) (ffmpegAudio, error) {
 		return &ffmpegTestAudio{starts: &starts, closes: &closes}, nil
 	})
 	p := ui.NewEngineVideoPlayer(engine)

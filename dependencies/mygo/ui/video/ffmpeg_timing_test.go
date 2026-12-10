@@ -39,7 +39,7 @@ func TestFFmpegHLSPreservesAudioOffsetAcrossBoundaryAndSeek(t *testing.T) {
 	}
 	server := httptest.NewServer(http.FileServer(http.Dir(dir)))
 	defer server.Close()
-	tools := ffmpegTools{decoder, probe}
+	tools := ffmpegTools{decoder: decoder, probe: probe}
 	input := server.URL + "/index.m3u8"
 	info, err := tools.mediaInfo(ctx, input)
 	if err != nil {

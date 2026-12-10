@@ -569,6 +569,7 @@ func (h *windowHost) present(s *scene.Scene) {
 		if h.degraded {
 			h.path = "drawn by the GPU renderer in software"
 		}
+		observeFFmpegFixtureRenderer(h, s)
 		return
 	}
 	h.path = "drawn in memory"
@@ -580,6 +581,7 @@ func (h *windowHost) present(s *scene.Scene) {
 		h.conn.Surface.PresentPixels(m.Pix, m.Stride, m.W, m.H)
 	}
 	h.refreshPresented()
+	observeFFmpegFixtureRenderer(h, s)
 	if startup != nil && startup.startImage != nil {
 		for _, op := range s.Ops {
 			if op.Image == startup.startImage && op.Rect.W > 0 && op.Rect.H > 0 && op.Image.Pixels() != nil {

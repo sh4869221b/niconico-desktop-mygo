@@ -53,8 +53,8 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 		}
 	}
 	mode := os.Getenv("MYGO_FFMPEG_FIXTURE_MODE")
-	if mode != "" && mode != "end" && mode != "paused-close" && mode != "measure" {
-		t.Fatal("fixture mode must be unset, end, paused-close, or measure")
+	if mode != "" && mode != "end" && mode != "paused-close" && mode != "measure" && mode != "gpu-reject" && mode != "gpu-seek" {
+		t.Fatal("fixture mode must be unset, end, paused-close, measure, gpu-reject, or gpu-seek")
 	}
 	quality := qualityEconomy
 	switch os.Getenv("MYGO_FFMPEG_FIXTURE_QUALITY") {
@@ -64,6 +64,8 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 	default:
 		t.Fatal("fixture quality must be economy or high")
 	}
+	gpu := configureGPUFixture(t, &backend, mode)
+	var rejected, seekRequested, seekLanded bool
 	var relaysMu sync.Mutex
 	var relays []string
 	var reachedPlayback, ended, requestedClose, closeSeen bool
@@ -73,6 +75,9 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 	observerDone := make(chan struct{})
 	mygo.App.SetName("Niconico Desktop MyGo - synthetic FFmpeg fixture")
 	mygo.App.WhenReady(func() {
+		if gpu != nil {
+			gpu.arm()
+		}
 		files := http.NewFileTransport(http.Dir(root))
 		b := &browser{
 			playMode: nativePlayback, nativeQuality: quality, nativeBackend: backend,
@@ -147,7 +152,13 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 					}
 					if n == nil || n.stream == nil {
 						if mode != "" && n != nil && !n.loadingStream {
-							requestClose(errors.New(n.status))
+							if mode == "gpu-reject" && strings.Contains(n.status, "D3D11VA 必須") {
+								rejected = true
+								t.Log("stage=gpu-unavailable-explicit")
+								requestClose(nil)
+							} else {
+								requestClose(errors.New(n.status))
+							}
 						}
 						return
 					}
@@ -174,6 +185,30 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 						t.Logf("stage=playback-ended position=%v duration=%v", at, s.Duration())
 					}
 					switch mode {
+					case "gpu-reject":
+						if reachedPlayback {
+							requestClose(errors.New("GPU requirement was not enforced"))
+						}
+					case "gpu-seek":
+						const target = 11250 * time.Millisecond
+						if !seekRequested && reachedPlayback && at >= 2*time.Second {
+							seekRequested = true
+							s.Pause()
+							n.seek(target, "fixture-gpu")
+							t.Logf("stage=gpu-seek-request target=%v", target)
+						}
+						if seekRequested && !seekLanded {
+							position, known := s.ConfirmedPosition()
+							if known && position >= target-50*time.Millisecond && position <= target+50*time.Millisecond && s.Paused() {
+								seekLanded = true
+								t.Logf("stage=gpu-seek-landed position=%v comment_cues=%d", position, len(n.comments))
+								if len(n.comments) == 0 {
+									requestClose(errors.New("synthetic comment cues were not installed"))
+								} else {
+									requestClose(nil)
+								}
+							}
+						}
 					case "end":
 						if ended {
 							if at < duration-500*time.Millisecond || at > duration+500*time.Millisecond {
@@ -268,7 +303,22 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 	if mode != "" && (!requestedClose || !closeSeen || (mode == "end" && !ended) || (mode == "measure" && !measurement.written)) {
 		t.Fatal("automatic fixture did not reach its expected close phase")
 	}
+	if mode == "gpu-reject" {
+		if !rejected || reachedPlayback || gpu.proven.Load() != 0 {
+			t.Fatal("strict D3D11VA did not fail explicitly")
+		}
+		return
+	}
 	if !reachedPlayback {
 		t.Fatal("the fixture window closed before playback advanced")
+	}
+	if gpu != nil && !gpu.rendered {
+		t.Fatal("the rendering path was not observed")
+	}
+	if gpu != nil && gpu.required && gpu.proven.Load() == 0 {
+		t.Fatal("no D3D11 hardware frame was verified")
+	}
+	if mode == "gpu-seek" && (!seekLanded || gpu.proven.Load() < 2) {
+		t.Fatal("the initial and seek generations did not both verify D3D11VA")
 	}
 }
