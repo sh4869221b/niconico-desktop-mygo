@@ -15,13 +15,13 @@ import (
 var errFFmpegGPUNeeded = errors.New("D3D11VA 必須: ハードウェア復号面を確認できませんでした。")
 
 type ffmpegGPUDiagnostic struct {
-	ordinal        uint32
-	vendor, device uint32
-	verified       func(time.Duration)
-	proofAll       bool
+	ordinal                      uint32
+	vendor, device               uint32
+	verified                     func(time.Duration)
+	proofAll, trimBeforeReadback bool
 }
 
-func (g *ffmpegGPUDiagnostic) decoderArgs(args []string, filter string) ([]string, string) {
+func (g *ffmpegGPUDiagnostic) decoderArgs(args []string, trim, filter string) ([]string, string) {
 	const show = "showinfo@mygo_hw=checksum=0"
 	filter = "hwdownload,format=nv12," + filter
 	if g.proofAll {
@@ -30,6 +30,11 @@ func (g *ffmpegGPUDiagnostic) decoderArgs(args []string, filter string) ([]strin
 		// split shares frame references. The proof arm ends after one frame,
 		// while hwdownload in the playback arm still requires hardware frames.
 		filter = "split=2[proof][playback];[proof]trim=end_frame=1," + show + ",nullsink;[playback]" + filter
+	}
+	if trim != "" {
+		// trim only tests frame timestamps. The retained pictures stay on
+		// D3D11, and the first retained picture must still prove that format.
+		filter = trim + "," + filter
 	}
 	return append(args, "-init_hw_device", "d3d11va=mygo:"+strconv.FormatUint(uint64(g.ordinal), 10),
 		"-hwaccel:v:0", "d3d11va", "-hwaccel_device:v:0", "mygo", "-hwaccel_output_format:v:0", "d3d11",

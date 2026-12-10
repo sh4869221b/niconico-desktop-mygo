@@ -7,10 +7,11 @@ param(
     [switch]$Cpu,
     [switch]$SimulatedAudio,
     [switch]$Lifecycle,
-    [ValidateSet('Comparison', 'AVSyncShort', 'AVSyncLong')][string]$Plan = 'Comparison',
+    [ValidateSet('Comparison', 'AVSyncShort', 'AVSyncLong', 'SeekBoundary')][string]$Plan = 'Comparison',
     [ValidateSet('Both', 'Joint', 'Split')][string]$Transport = 'Both',
     [switch]$SplitFirst,
-    [switch]$OffsetOnly
+    [switch]$OffsetOnly,
+    [switch]$TrimBeforeReadback
 )
 
 Set-StrictMode -Version Latest
@@ -18,9 +19,10 @@ $ErrorActionPreference = 'Stop'
 if (-not $Cpu -and -not $PSBoundParameters.ContainsKey('Adapter')) {
     throw 'Pass a DXGI -Adapter ordinal, or use -Cpu for the software control.'
 }
-if ($Plan -ne 'Comparison' -and ($Lifecycle -or $Pixels -ne 'nv12')) {
+if ($Plan -like 'AVSync*' -and ($Lifecycle -or $Pixels -ne 'nv12')) {
     throw 'A/V plans use NV12 and include lifecycle checks appropriate to the plan.'
 }
+if ($TrimBeforeReadback -and $Cpu) { throw 'Trim-before-readback needs D3D11VA.' }
 if (-not [System.IO.Path]::IsPathFullyQualified($FFmpeg)) {
     throw 'Pass the absolute path to the installed ffmpeg.exe, alongside ffprobe.exe.'
 }
@@ -28,7 +30,7 @@ $Executable = (Get-Item -LiteralPath $FFmpeg).FullName
 $Media = (Get-Item -LiteralPath $FixtureDir).FullName
 $TestExe = Join-Path $PSScriptRoot 'mygo-ffmpeg-gpu-fixture.test.exe'
 $Manifest = Join-Path $PSScriptRoot 'SHA256SUMS.txt'
-$Probe = if ($Plan -ne 'Comparison' -and -not $SimulatedAudio) {
+$Probe = if ($Plan -like 'AVSync*' -and -not $SimulatedAudio) {
     Join-Path $PSScriptRoot 'mygo-process-tone.exe'
 }
 foreach ($Line in Get-Content -LiteralPath $Manifest) {
@@ -52,6 +54,7 @@ $Settings = @{
     MYGO_FFMPEG_FIXTURE_TRACE = '1'
     MYGO_FFMPEG_FIXTURE_AUDIO_CLOCK = $(if ($SimulatedAudio) { 'simulated' } else { $null })
     MYGO_FFMPEG_FIXTURE_AUDIO_PROBE = $Probe
+    MYGO_FFMPEG_FIXTURE_TRIM_BEFORE_READBACK = $(if ($TrimBeforeReadback) { '1' } else { $null })
     MYGO_FFMPEG_FIXTURE_AUDIO_PIPE = $null
     MYGO_FFMPEG_FIXTURE_MODE = $null
 }
@@ -74,10 +77,11 @@ try {
     $Sets = switch ($Plan) {
         'AVSyncShort' { @('', 'offset') }
         'AVSyncLong' { @('long', 'long-offset') }
+        'SeekBoundary' { @('long', 'long-offset') }
         default { @('offset') }
     }
     if ($OffsetOnly) { $Sets = @($Sets | Where-Object { $_ -like '*offset' }) }
-    if ($Plan -ne 'Comparison' -and -not $SimulatedAudio -and -not (Test-Path -LiteralPath $Probe -PathType Leaf)) {
+    if ($Plan -like 'AVSync*' -and -not $SimulatedAudio -and -not (Test-Path -LiteralPath $Probe -PathType Leaf)) {
         throw 'Process-scoped audio probe missing. A/V synchronization is unverified.'
     }
     foreach ($Set in $Sets) {
@@ -88,6 +92,8 @@ try {
             Write-Output "plan=$Plan set='$Set' pipe=$Pipe"
             if ($Plan -eq 'Comparison') {
                 Run-Fixture 'measure'
+            } elseif ($Plan -eq 'SeekBoundary') {
+                Run-Fixture 'boundary-seek'
             } elseif ($SimulatedAudio) {
                 Run-Fixture 'present-only'
             } else {

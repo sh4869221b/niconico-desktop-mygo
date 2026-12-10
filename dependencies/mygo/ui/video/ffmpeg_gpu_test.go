@@ -50,7 +50,7 @@ func TestFFmpegGPUFilterCannotAcceptSoftwareVideo(t *testing.T) {
 		t.Skip("this negative filter test uses an installed FFmpeg")
 	}
 	gpu := &ffmpegGPUDiagnostic{ordinal: 2, proofAll: true}
-	args, pipeline := gpu.decoderArgs(nil, "fps=60:start_time=0,format=bgra")
+	args, pipeline := gpu.decoderArgs(nil, "", "fps=60:start_time=0,format=bgra")
 	if !strings.Contains(strings.Join(args, " "), "-hwaccel:v:0 d3d11va -hwaccel_device:v:0 mygo -hwaccel_output_format:v:0 d3d11 -c:v:0 h264") ||
 		!strings.HasPrefix(pipeline, "showinfo@mygo_hw=checksum=0,hwdownload,format=nv12,") {
 		t.Fatalf("unexpected GPU decoder route: %v, %q", args, pipeline)
@@ -70,7 +70,7 @@ func TestFFmpegGPUFirstProofKeepsTheFullPlaybackArm(t *testing.T) {
 	if err != nil {
 		t.Skip("this graph test uses an installed FFmpeg")
 	}
-	_, graph := (&ffmpegGPUDiagnostic{}).decoderArgs(nil, "format=nv12")
+	_, graph := (&ffmpegGPUDiagnostic{}).decoderArgs(nil, "", "format=nv12")
 	// Use a CPU input to test the topology only; the real playback arm
 	// retains hwdownload and rejects software frames in the test above.
 	graph = strings.Replace(graph, "hwdownload,format=nv12,", "", 1)
@@ -85,5 +85,18 @@ func TestFFmpegGPUFirstProofKeepsTheFullPlaybackArm(t *testing.T) {
 	}
 	if strings.Count(log.String(), "fmt:yuv420p") != 1 {
 		t.Fatal("expected exactly one source frame in the proof arm")
+	}
+}
+
+func TestFFmpegGPUSeekTrimPrecedesProofAndDownload(t *testing.T) {
+	const trim = "trim=start=176.75"
+	const rest = "setpts=PTS-176.75/TB,fps=60:start_time=0,format=nv12"
+	for _, all := range []bool{false, true} {
+		g := &ffmpegGPUDiagnostic{proofAll: all}
+		_, graph := g.decoderArgs(nil, trim, rest)
+		if !strings.HasPrefix(graph, trim+",") || !strings.HasSuffix(graph, "hwdownload,format=nv12,"+rest) ||
+			strings.Index(graph, "showinfo@mygo_hw") > strings.Index(graph, "hwdownload") {
+			t.Fatalf("seek lost the post-trim D3D11 proof or changed timing filters: %s", graph)
+		}
 	}
 }

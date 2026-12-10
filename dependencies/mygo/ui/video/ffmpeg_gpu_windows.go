@@ -13,13 +13,14 @@ import (
 )
 
 type FFmpegFixtureOptions struct {
-	Adapter         *uint32
-	NV12, ProofAll  bool
-	SplitAudio      bool
-	SimulatedAudio  bool
-	Stats           *FFmpegFixtureCounters
-	ObserveHardware func(string)
-	ObserveStartup  func(string)
+	Adapter            *uint32
+	NV12, ProofAll     bool
+	TrimBeforeReadback bool
+	SplitAudio         bool
+	SimulatedAudio     bool
+	Stats              *FFmpegFixtureCounters
+	ObserveHardware    func(string)
+	ObserveStartup     func(string)
 }
 
 // A quality replacement creates a new player. Delay its split decoders
@@ -56,7 +57,7 @@ func OpenFFmpegFixture(ctx context.Context, input, executable string, options FF
 			proof = "all"
 		}
 		tools.gpu = &ffmpegGPUDiagnostic{
-			ordinal: ordinal, vendor: adapter.Vendor, device: adapter.Device, proofAll: options.ProofAll,
+			ordinal: ordinal, vendor: adapter.Vendor, device: adapter.Device, proofAll: options.ProofAll, trimBeforeReadback: options.TrimBeforeReadback,
 			verified: func(at time.Duration) {
 				if options.ObserveHardware != nil {
 					options.ObserveHardware(fmt.Sprintf("adapter=%d vendor_device=%04x:%04x luid=%016x name=%q decoder=h264/d3d11va decoded_surface=d3d11 transfer=hwdownload:nv12 output=%s proof=%s at=%v",
