@@ -52,10 +52,26 @@ jobs:
       - name: Exercise the stock Media Foundation regression tests
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: go test -mod=readonly -v github.com/egoist/mygo/ui/video
+      - name: Check the default WASAPI playback endpoint
+        id: endpoint
+        shell: pwsh
+        run: |
+          $hr = python internal/mpvfixture/endpoint_probe.py
+          if ($LASTEXITCODE) { throw 'Endpoint probe failed' }
+          Write-Host "GetDefaultAudioEndpoint(eRender,eMultimedia) HRESULT=$hr"
+          switch ($hr) {
+            '00000000' { 'available=true' >> $env:GITHUB_OUTPUT }
+            '80070490' { 'available=false' >> $env:GITHUB_OUTPUT }
+            default { throw "Unknown endpoint observation $hr" }
+          }
       - name: Exercise the generated HLS through the actual player window
         shell: pwsh
         run: |
-          foreach ($case in @('balanced', 'timestamp-reset')) {
+          $hasEndpoint = '${{ steps.endpoint.outputs.available }}' -eq 'true'
+          # The earlier GUI run already covered balanced in an environment with
+          # no observed output. Exercise the other input when no endpoint exists.
+          $cases = if ($hasEndpoint) { 'balanced', 'timestamp-reset' } else { 'timestamp-reset' }
+          foreach ($case in $cases) {
             $out = Join-Path $env:RUNNER_TEMP "$case.fixture.json"
             $err = Join-Path $env:RUNNER_TEMP "$case.fixture.stderr"
             $process = Start-Process -FilePath "$env:RUNNER_TEMP/fixture.exe" -ArgumentList '--libmpv-fixture', $case -PassThru -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError $err
@@ -66,5 +82,11 @@ jobs:
             $receipt = Get-Content -Raw $out | ConvertFrom-Json
             if ($null -eq $receipt -or $receipt.Case -ne $case) { throw "$case did not produce its fixture receipt" }
             $receipt | ConvertTo-Json -Compress
-            if ($process.ExitCode -ne 0 -or -not $receipt.Pass) { throw "$case stopped at $($receipt.Stop) with end class $($receipt.EndClass)" }
+            if ($hasEndpoint) {
+              if ($process.ExitCode -ne 0 -or -not $receipt.Pass) { throw "$case stopped at $($receipt.Stop) with end class $($receipt.EndClass)" }
+            } else {
+              if ($process.ExitCode -ne 1 -or $receipt.Pass -or $receipt.WASAPIClockOK -or $receipt.AudioOut -or $receipt.AudioSamples -ne 0) { throw 'Missing endpoint must leave audio unqualified' }
+              if (-not $receipt.PictureOK -or -not $receipt.Released -or $receipt.EndClass -ne 'half-extent') { throw 'Independent picture or rewind gate failed' }
+              'Full WASAPI playback unqualified. The runner has no default playback endpoint. The synthetic window and rewind were checked independently.' >> $env:GITHUB_STEP_SUMMARY
+            }
           }
