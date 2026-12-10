@@ -5,6 +5,7 @@ package d3d11
 import (
 	"unsafe"
 
+	"github.com/egoist/mygo/internal/gpu/d3d11/device"
 	"github.com/egoist/mygo/internal/scene"
 )
 
@@ -130,6 +131,9 @@ func (r *Renderer) sharedView(s *scene.Surface) uintptr {
 			return 0
 		}
 		v.acquired = append(v.acquired, t.mutex)
+	}
+	if device.TraceMPVSurface && t.lastFrame == 0 {
+		device.ObserveMPVSurface(r.device, s.NativeID)
 	}
 	t.lastFrame = r.frame
 	return t.srv

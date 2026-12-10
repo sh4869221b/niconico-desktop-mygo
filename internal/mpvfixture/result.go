@@ -4,6 +4,7 @@ package mpvfixture
 
 // Result retains independent observations when only one gate succeeds.
 type Result struct {
+	GPU                                                                    GPUResult
 	Case                                                                   string
 	Stop                                                                   string
 	SourceWidth, SourceHeight                                              int

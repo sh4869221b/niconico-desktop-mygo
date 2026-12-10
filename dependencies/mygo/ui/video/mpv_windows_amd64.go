@@ -22,6 +22,7 @@ import (
 // D3D11MPVStats carries decoded and rendered state. FirstPresented marks the
 // first picture reported as shown by MyGo, while Rendered counts GPU writes.
 type D3D11MPVStats struct {
+	GPU                                  MPVFixturePath
 	Version, Decoder, AudioOut, VideoOut string
 	FirstPresented                       bool
 	RasterRequests                       uint64
@@ -48,11 +49,23 @@ type MPVFixturePlayback struct {
 }
 
 func OpenD3D11MPVFixture(port uint16, dll string) (*MPVFixturePlayback, error) {
+	return openMPVFixture(port, dll, "")
+}
+
+// OpenD3D11MPVGPUFixture accepts only the three diagnostic decoder policies.
+func OpenD3D11MPVGPUFixture(port uint16, dll, policy string) (*MPVFixturePlayback, error) {
+	if policy != "d3d11va" && policy != "d3d11va-copy" && policy != "no" {
+		return nil, errors.New("libmpv: invalid hardware policy")
+	}
+	return openMPVFixture(port, dll, policy)
+}
+
+func openMPVFixture(port uint16, dll, policy string) (*MPVFixturePlayback, error) {
 	if port == 0 {
 		return nil, errors.New("libmpv: invalid fixture port")
 	}
 	url := fmt.Sprintf("http://127.0.0.1:%d/master.m3u8", port)
-	e, err := newMPVEngine(url, dll)
+	e, err := newMPVEngine(url, dll, policy)
 	if err != nil {
 		return nil, err
 	}
@@ -71,9 +84,15 @@ type mpvEngine struct {
 	renderWake, stopRender chan struct{}
 
 	// Only the render worker accesses the immediate context and unpublished slot.
-	markerAttempts [2]uint8
-	drawPending    bool
-	ring           [ringSize]sharedFrame
+	markerAttempts        [3]uint8
+	lastMarkerPosition    [3]time.Duration
+	gpuFixture            bool
+	lease                 *device.Lease
+	consumer              device.MPVConsumer
+	decode, lastAvailable MPVDecodeSample // cached under mu
+	seekWrites            uint64
+	drawPending           bool
+	ring                  [ringSize]sharedFrame
 
 	mu                              sync.Mutex
 	wake                            func()
@@ -114,12 +133,33 @@ var (
 	})
 )
 
-func newMPVEngine(url, dll string) (*mpvEngine, error) {
+type MPVFixtureSetupError struct {
+	Stage string
+	Path  MPVFixturePath
+}
+
+func (f *MPVFixtureSetupError) Error() string { return "libmpv fixture setup: " + f.Stage }
+
+func newMPVEngine(url, dll, policy string) (engine *mpvEngine, setupErr error) {
+	stage := "pinned-library"
+	var e *mpvEngine
+	if policy != "" {
+		defer func() {
+			if setupErr == nil {
+				return
+			}
+			report := &MPVFixtureSetupError{Stage: stage}
+			if e != nil {
+				report.Path = e.stats.GPU
+			}
+			setupErr = report
+		}()
+	}
 	a, err := loadMPV(dll)
 	if err != nil {
 		return nil, err
 	}
-	e := &mpvEngine{api: a, url: url, latest: -1, shown: -1, id: uintptr(mpvID.Add(1)),
+	e = &mpvEngine{api: a, url: url, latest: -1, shown: -1, id: uintptr(mpvID.Add(1)),
 		clientWake: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{}),
 		renderWake: make(chan struct{}, 1), stopRender: make(chan struct{})}
 	ready := false
@@ -132,26 +172,42 @@ func newMPVEngine(url, dll string) (*mpvEngine, error) {
 			syscall.FreeLibrary(a.dll)
 		}
 	}()
-	if err := e.initClient("d3d11va", "wasapi"); err != nil {
+	e.gpuFixture = policy != ""
+	if policy == "" {
+		policy = "d3d11va"
+	}
+	stage = "initialize-client"
+	if err := e.initClient(policy, "wasapi"); err != nil {
 		return nil, err
 	}
-	var warp bool
-	if e.dev, e.ctx, warp, err = device.NewForVideo(); err != nil {
-		return nil, err
-	}
-	if warp {
-		// A GPU without the D3D11 video API can still render software-decoded
-		// frames. Use the same adapter selection as the window renderer.
-		free(&e.ctx)
-		free(&e.dev)
-		if e.dev, e.ctx, err = device.NewOnGPU(); err != nil {
-			return nil, fmt.Errorf("libmpv: 共有映像に対応する D3D11 デバイスが必要です: %w", err)
+	if e.gpuFixture {
+		stage = "selected-window-adapter"
+		e.dev, e.ctx, e.lease, e.stats.GPU.Selected, e.stats.GPU.Producer, err = device.NewMPVOnWindowAdapter()
+		if err != nil {
+			return nil, err
+		}
+		e.stats.GPU.H264NV12Capability = device.MPVH264NV12(e.dev)
+	} else {
+		var warp bool
+		if e.dev, e.ctx, warp, err = device.NewForVideo(); err != nil {
+			return nil, err
+		}
+		if warp {
+			// A GPU without the D3D11 video API can still render software-decoded
+			// frames. Use the same adapter selection as the window renderer.
+			free(&e.ctx)
+			free(&e.dev)
+			if e.dev, e.ctx, err = device.NewOnGPU(); err != nil {
+				return nil, fmt.Errorf("libmpv: 共有映像に対応する D3D11 デバイスが必要です: %w", err)
+			}
 		}
 	}
 	device.ProtectContext(e.dev)
+	stage = "d3d11-render-context"
 	if err := e.createRenderContext(); err != nil {
 		return nil, err
 	}
+	stage = "observe-properties"
 	if err := e.observe(); err != nil {
 		return nil, err
 	}
@@ -318,10 +374,13 @@ func (e *mpvEngine) renderLoop() {
 func (e *mpvEngine) draw(i, w, h int) {
 	f := &e.ring[i]
 	if f.tex == 0 || f.w != w || f.h != h {
-		f.release()
+		e.releaseSlot(f)
 		if !f.allocate(e.dev, w, h) {
 			e.fail(errors.New("libmpv: D3D11 の共有映像テクスチャを作成できません"))
 			return
+		}
+		if e.gpuFixture {
+			e.consumer.Watch(f.surface.NativeID)
 		}
 	}
 	switch status := call(f.mutex, keyedAcquireSync, 0, 0); status {
@@ -350,6 +409,18 @@ func (e *mpvEngine) draw(i, w, h int) {
 	e.mu.Lock()
 	e.latest = i
 	e.stats.Rendered++
+	if e.gpuFixture && e.started {
+		// Sample only after a verified marker and a released GPU write in
+		// the corresponding playback phase. Missing property evidence
+		// leaves decode unknown independently of the picture check.
+		p := &e.stats.GPU
+		if !p.SeekIssued && p.Maroon && p.BeforeSeek.Class() == "unknown" {
+			p.BeforeSeek = e.decode
+		}
+		if p.SeekConfirmed && p.MaroonAfterSeek && p.AfterSeek.Class() == "unknown" {
+			p.AfterSeek = e.decode
+		}
+	}
 	e.stats.Width, e.stats.Height = w, h
 	e.mu.Unlock()
 	e.wakeView()
@@ -390,7 +461,11 @@ func (e *mpvEngine) Duration() time.Duration {
 	return e.duration
 }
 
-func (e *mpvEngine) Position() time.Duration { return e.diagnostics().Position }
+func (e *mpvEngine) Position() time.Duration {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.stats.Position
+}
 
 func (e *mpvEngine) ConfirmedPosition() (time.Duration, bool) {
 	e.mu.Lock()
@@ -401,7 +476,12 @@ func (e *mpvEngine) ConfirmedPosition() (time.Duration, bool) {
 func (e *mpvEngine) diagnostics() D3D11MPVStats {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.stats
+	s := e.stats
+	s.GPU.LastObserved = e.lastAvailable
+	if e.gpuFixture {
+		s.GPU.Consumer, s.GPU.ConsumerConflict = e.consumer.Snapshot()
+	}
+	return s
 }
 
 func (e *mpvEngine) terminalSnapshot() MPVTerminal {
@@ -420,6 +500,10 @@ func (e *mpvEngine) Pause() { e.command("set", "pause", "yes") }
 func (e *mpvEngine) Seek(d time.Duration) {
 	e.mu.Lock()
 	e.seekAt, e.seekPending, e.restarted = d, true, false
+	if e.gpuFixture {
+		e.stats.GPU.SeekIssued = true
+		e.seekWrites = e.stats.Rendered
+	}
 	e.mu.Unlock()
 	e.command("seek", mpvSeconds(d), "absolute+exact")
 }
@@ -469,10 +553,20 @@ func (e *mpvEngine) releaseRender() {
 		e.render = 0
 	}
 	for i := range e.ring {
-		e.ring[i].release()
+		e.releaseSlot(&e.ring[i])
 	}
 	free(&e.ctx)
 	free(&e.dev)
+	if e.lease != nil {
+		e.lease.Release()
+	}
+}
+
+func (e *mpvEngine) releaseSlot(f *sharedFrame) {
+	if e.gpuFixture && f.surface != nil {
+		device.ForgetMPVSurface(f.surface.NativeID)
+	}
+	f.release()
 }
 
 func (e *mpvEngine) readEvents(handle uintptr) {
@@ -547,6 +641,10 @@ func (e *mpvEngine) confirmSeek() bool {
 	if e.seekPending && e.restarted && !e.seeking && e.positionKnown &&
 		(math.Abs((e.stats.Position-e.seekAt).Seconds()) <= 0.5 || e.eof && e.seekAt >= e.duration) {
 		e.seekPending = false
+		if e.gpuFixture && e.stats.GPU.SeekIssued {
+			e.stats.GPU.SeekConfirmed = true
+			e.stats.GPU.SeekConfirmedMS = e.stats.Position.Milliseconds()
+		}
 		return true
 	}
 	return false

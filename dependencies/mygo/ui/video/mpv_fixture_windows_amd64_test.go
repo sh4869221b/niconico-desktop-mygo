@@ -107,3 +107,18 @@ func TestOfficialD3D11Texture(t *testing.T) {
 	}
 	t.Fatalf("marker timeout WARP=%t writes=%d pos=%v red=%t blue=%t source=%dx%d", warp, writes, e.stats.Position, e.stats.MarkerRed, e.stats.MarkerBlue, e.stats.SourceWidth, e.stats.SourceHeight)
 }
+
+func TestMPVFixtureFallingBackAcrossUnavailable(t *testing.T) {
+	var e mpvEngine
+	dst, last := &e.decode.HWDec, &e.lastAvailable.HWDec
+	e.decodeValue(dst, last, "d3d11va")
+	e.decodeValue(dst, last, "")
+	if *dst != "" || *last != "d3d11va" || e.stats.GPU.DecodeChanged {
+		t.Fatal("unavailable property incorrectly became a decoded frame")
+	}
+	e.decodeValue(dst, last, "no")
+	e.decodeValue(dst, last, "d3d11va")
+	if !e.stats.GPU.DecodeChanged {
+		t.Fatal("temporary software decoder fallback was hidden")
+	}
+}

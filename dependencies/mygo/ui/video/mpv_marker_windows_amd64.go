@@ -8,27 +8,41 @@ import (
 )
 
 // probeFixtureMarker runs only on the producer while its keyed mutex is held.
-// At most two attempts per colour. Copying a single known texel is diagnostic
+// At most two attempts per old HLS colour or sixteen per 720p phase. Copying a single known texel is diagnostic
 // evidence of content in the target, independent of the render return code.
 func (e *mpvEngine) probeFixtureMarker(f *sharedFrame) {
-	if f.w != 160 || f.h != 90 {
-		return
-	}
 	e.mu.Lock()
 	s := e.stats
+	readyAfterSeek := s.GPU.SeekConfirmed && !e.seekPending && !e.seeking && s.Rendered > e.seekWrites
 	e.mu.Unlock()
-	phase := 0
-	switch {
-	case s.Position >= 500*time.Millisecond && s.Position < 1500*time.Millisecond && !s.MarkerRed:
-	case s.Position >= 3*time.Second && s.Position < 4*time.Second && !s.MarkerBlue:
-		phase = 1
-	default:
+	phase, limit := -1, uint8(2)
+	if e.gpuFixture && f.w == 1280 && f.h == 720 {
+		limit = 16
+		fraction := s.Position % time.Second
+		switch {
+		case !s.GPU.SeekIssued && !s.GPU.Maroon && s.Position > 300*time.Millisecond && fraction > 250*time.Millisecond && fraction < 750*time.Millisecond:
+			phase = 0
+		case !s.GPU.SeekIssued && !s.GPU.Flash && s.Position >= time.Second && fraction < 95*time.Millisecond:
+			phase = 1
+		case readyAfterSeek && !s.GPU.MaroonAfterSeek && s.Position >= 12*time.Second && fraction > 250*time.Millisecond && fraction < 750*time.Millisecond:
+			phase = 2
+		}
+	} else if !e.gpuFixture && f.w == 160 && f.h == 90 {
+		switch {
+		case s.Position >= 500*time.Millisecond && s.Position < 1500*time.Millisecond && !s.MarkerRed:
+			phase = 0
+		case s.Position >= 3*time.Second && s.Position < 4*time.Second && !s.MarkerBlue:
+			phase = 1
+		}
+	}
+	if phase < 0 || e.markerAttempts[phase] >= limit || e.lastMarkerPosition[phase] == s.Position {
 		return
 	}
-	if e.markerAttempts[phase] >= 2 {
-		return
-	}
+	e.lastMarkerPosition[phase] = s.Position
 	e.markerAttempts[phase]++
+	e.mu.Lock()
+	e.stats.GPU.ProbeAttempts++
+	e.mu.Unlock()
 	desc := texture2DDesc{Width: 1, Height: 1, MipLevels: 1, ArraySize: 1, Format: 87, SampleCount: 1, Usage: 3, CPUAccessFlags: 0x20000}
 	var stage uintptr
 	if failed(call(e.dev, devCreateTexture2D, uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&stage)))) {
@@ -52,6 +66,20 @@ func (e *mpvEngine) probeFixtureMarker(f *sharedFrame) {
 	pixel := *(*[4]byte)(cptr(mapped.data))
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.stats.GPU.ProbeReadBytes += 4
+	if e.gpuFixture {
+		maroon := pixel[2] >= 95 && pixel[2] <= 165 && pixel[0] < 45 && pixel[1] < 45
+		white := pixel[0] > 200 && pixel[1] > 200 && pixel[2] > 200
+		switch {
+		case phase == 0 && maroon:
+			e.stats.GPU.Maroon = true
+		case phase == 1 && white:
+			e.stats.GPU.Flash = true
+		case phase == 2 && maroon:
+			e.stats.GPU.MaroonAfterSeek = true
+		}
+		return
+	}
 	if phase == 0 {
 		e.stats.MarkerRed = pixel[2] > 160 && pixel[0] < 90 && pixel[1] < 90
 	} else {

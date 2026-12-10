@@ -1,7 +1,7 @@
 name: libmpv 0.42 synthetic D3D11
 on:
   push:
-    branches: [diagnostics/libmpv042-synthetic-ui]
+    branches: [diagnostics/libmpv042-gpu-decode]
 permissions:
   contents: read
 jobs:
@@ -43,12 +43,14 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & "$env:RUNNER_TEMP/fixture.exe" --libmpv-fixture invalid
           if ($LASTEXITCODE -ne 2) { throw 'Fixture accepted invalid input' }
+          & "$env:RUNNER_TEMP/fixture.exe" --libmpv-gpu-fixture auto
+          if ($LASTEXITCODE -ne 2) { throw 'GPU fixture accepted unrecognized policy' }
           exit 0
       - name: Exercise the production overlay and both generated HLS clocks
-        run: go test -mod=readonly -tags mygo_experiment_mpv -v -run 'TestSyntheticMPVNativeView|TestInputAndVerdict|TestGeneratedHLS|TestExactWindowsMPVTimeline' . ./internal/mpvfixture
+        run: go test -mod=readonly -tags mygo_experiment_mpv -v -run 'TestSyntheticMPVNativeView|TestInputAndVerdict|TestGPUModesAndEvidence|TestCommon720|TestGeneratedHLS|TestExactWindowsMPVTimeline' . ./internal/mpvfixture
       - name: Render two known colours in the native DLL into a D3D11 texture
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: go test -mod=readonly -tags mygo_experiment_mpv -v -run '^TestOfficialD3D11Texture$' github.com/egoist/mygo/ui/video
+        run: go test -mod=readonly -tags mygo_experiment_mpv -v -run '^(TestOfficialD3D11Texture|TestMPVFixtureFallingBackAcrossUnavailable)$' github.com/egoist/mygo/ui/video
       - name: Exercise the stock Media Foundation regression tests
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: go test -mod=readonly -v github.com/egoist/mygo/ui/video
@@ -68,9 +70,7 @@ jobs:
         shell: pwsh
         run: |
           $hasEndpoint = '${{ steps.endpoint.outputs.available }}' -eq 'true'
-          # The earlier GUI run already covered balanced in an environment with
-          # no observed output. Exercise the other input when no endpoint exists.
-          $cases = if ($hasEndpoint) { 'balanced', 'timestamp-reset' } else { 'timestamp-reset' }
+          $cases = 'balanced', 'timestamp-reset'
           foreach ($case in $cases) {
             $out = Join-Path $env:RUNNER_TEMP "$case.fixture.json"
             $err = Join-Path $env:RUNNER_TEMP "$case.fixture.stderr"
@@ -86,7 +86,13 @@ jobs:
               if ($process.ExitCode -ne 0 -or -not $receipt.Pass) { throw "$case stopped at $($receipt.Stop) with end class $($receipt.EndClass)" }
             } else {
               if ($process.ExitCode -ne 1 -or $receipt.Pass -or $receipt.WASAPIClockOK -or $receipt.AudioOut -or $receipt.AudioSamples -ne 0) { throw 'Missing endpoint must leave audio unqualified' }
-              if (-not $receipt.PictureOK -or -not $receipt.Released -or $receipt.EndClass -ne 'half-extent') { throw 'Independent picture or rewind gate failed' }
+              $wantEnd = if ($case -eq 'balanced') { 'full-extent' } else { 'half-extent' }
+              if (-not $receipt.PictureOK -or -not $receipt.Released -or $receipt.EndClass -ne $wantEnd) { throw 'Independent picture or timeline gate failed' }
               'Full WASAPI playback unqualified. The runner has no default playback endpoint. The synthetic window and rewind were checked independently.' >> $env:GITHUB_STEP_SUMMARY
             }
           }
+
+      - name: Classify native, copyback and software in the actual window
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: ./internal/mpvfixture/run_gpu_checks.ps1 -Executable "$env:RUNNER_TEMP/fixture.exe"

@@ -28,6 +28,7 @@ func ValidCase(s string) bool { return s == Balanced || s == Reset }
 
 type Server struct {
 	Port   uint16
+	Digest string
 	server *http.Server
 }
 
@@ -93,6 +94,10 @@ func Open(ctx context.Context, scenario string) (*Server, error) {
 		list.WriteString("#EXT-X-ENDLIST\n")
 		assets["/"+track+".m3u8"] = []byte(list.String())
 	}
+	return serveAssets(assets, "")
+}
+
+func serveAssets(assets map[string][]byte, digest string) (*Server, error) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
@@ -110,5 +115,5 @@ func Open(ctx context.Context, scenario string) (*Server, error) {
 			http.ServeContent(w, r, r.URL.Path, time.Time{}, bytes.NewReader(value))
 		})}
 	go server.Serve(listener)
-	return &Server{Port: uint16(listener.Addr().(*net.TCPAddr).Port), server: server}, nil
+	return &Server{Port: uint16(listener.Addr().(*net.TCPAddr).Port), server: server, Digest: digest}, nil
 }

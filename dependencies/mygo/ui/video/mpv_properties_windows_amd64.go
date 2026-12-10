@@ -28,10 +28,16 @@ const (
 	mpvPropOutputDrops
 	mpvPropSourceW
 	mpvPropSourceH
+	mpvPropCodec
+	mpvPropDecoderName
+	mpvPropDecodeFormat
+	mpvPropBackingFormat
+	mpvPropVOFormat
+	mpvPropFPS
 )
 
 func (e *mpvEngine) observe() error {
-	for i, property := range []struct {
+	properties := []struct {
 		name   string
 		format uintptr
 	}{
@@ -44,7 +50,14 @@ func (e *mpvEngine) observe() error {
 		{"volume", mpvFormatDouble}, {"mute", mpvFormatFlag},
 		{"decoder-frame-drop-count", mpvFormatInt64}, {"frame-drop-count", mpvFormatInt64},
 		{"video-params/w", mpvFormatInt64}, {"video-params/h", mpvFormatInt64},
-	} {
+		{"video-format", mpvFormatString}, {"current-tracks/video/decoder", mpvFormatString},
+		{"video-dec-params/pixelformat", mpvFormatString}, {"video-dec-params/hw-pixelformat", mpvFormatString},
+		{"video-out-params/pixelformat", mpvFormatString}, {"container-fps", mpvFormatDouble},
+	}
+	if !e.gpuFixture {
+		properties = properties[:mpvPropSourceH]
+	}
+	for i, property := range properties {
 		name, _ := syscall.BytePtrFromString(property.name)
 		status := int32(mpvCall(e.api.observe, e.handle, uintptr(i+1), uintptr(unsafe.Pointer(name)), property.format))
 		if err := mpvCheck(property.name, status); err != nil {
@@ -62,6 +75,23 @@ func (e *mpvEngine) property(id uint64, p *mpvEventProperty) bool {
 		e.stats.Version = p.stringValue()
 	case mpvPropDecoder:
 		e.stats.Decoder = p.stringValue()
+		if e.gpuFixture {
+			e.decodeValue(&e.decode.HWDec, &e.lastAvailable.HWDec, e.stats.Decoder)
+		}
+	case mpvPropCodec:
+		e.decodeValue(&e.decode.Codec, &e.lastAvailable.Codec, p.stringValue())
+	case mpvPropDecoderName:
+		e.decodeValue(&e.decode.DecoderName, &e.lastAvailable.DecoderName, p.stringValue())
+	case mpvPropDecodeFormat:
+		e.decodeValue(&e.decode.DecoderFormat, &e.lastAvailable.DecoderFormat, p.stringValue())
+	case mpvPropBackingFormat:
+		e.decodeValue(&e.decode.BackingFormat, &e.lastAvailable.BackingFormat, p.stringValue())
+	case mpvPropVOFormat:
+		e.decodeValue(&e.decode.VOFormat, &e.lastAvailable.VOFormat, p.stringValue())
+	case mpvPropFPS:
+		if fps, ok := p.doubleValue(); ok {
+			e.stats.GPU.ContainerFPS = fps
+		}
 	case mpvPropAudioOut:
 		e.stats.AudioOut = p.stringValue()
 	case mpvPropVideoOut:
@@ -156,4 +186,16 @@ func (p *mpvEventProperty) doubleValue() (float64, bool) {
 
 func (p *mpvEventProperty) flagValue() bool {
 	return p != nil && p.format == mpvFormatFlag && p.data != nil && *(*int32)(p.data) != 0
+}
+
+// Initial unavailable notifications carry no evidence. A substantive change
+// on this single-stream fixture invalidates the path even if it switches back.
+func (e *mpvEngine) decodeValue(dst, last *string, value string) {
+	if value != "" {
+		if *last != "" && *last != value {
+			e.stats.GPU.DecodeChanged = true
+		}
+		*last = value
+	}
+	*dst = value
 }
