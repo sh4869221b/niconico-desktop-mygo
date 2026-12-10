@@ -31,7 +31,6 @@ type ffmpegPlayback struct {
 	frameCount              int
 	first                   bool
 	pcm                     []byte
-	recoverySkipped         int
 	tracedIntake            int
 
 	hasAudio, audioStarted bool
@@ -62,27 +61,22 @@ func (s *ffmpegPlayback) accept(packet ffmpegPacket) error {
 		if packet.frame != nil {
 			kind = "video"
 		}
-		s.startup.mark("queue-recovery-packet", "head=%s pos=%v next_video_in=%v video_frames=%d pcm_bytes=%d discarded_video=%d",
-			kind, s.pos, s.nextVideoIn(), s.frameCount, len(s.pcm), s.recoverySkipped)
+		s.startup.mark("queue-recovery-packet", "head=%s pos=%v next_video_in=%v video_frames=%d pcm_bytes=%d",
+			kind, s.pos, s.nextVideoIn(), s.frameCount, len(s.pcm))
 	}
 	if packet.frame != nil && s.frameCount == len(s.frames) {
-		// The audio clock cannot release these earlier pictures. Look past at
-		// most one queue's worth of later pictures without growing the queue.
-		if s.recoverySkipped == len(s.frames) {
-			return errFFmpegInterleave
-		}
-		s.recoverySkipped++
+		// The audio clock cannot release these earlier pictures. Keep the
+		// earliest due pictures and the newest tail in the same four slots.
+		// This can also reach AVI EOF when the audio ends before the video.
+		s.frames[len(s.frames)-1] = packet.frame
 		s.videoEnd = packet.frame.at + s.interval
 		if s.stats != nil {
 			s.stats.interleaveSkipped.Add(1)
 		}
 		return nil
 	}
-	if packet.frame == nil {
-		if len(s.pcm)+len(packet.pcm) > ffmpegPCMMaxQueued {
-			return errFFmpegInterleave
-		}
-		s.recoverySkipped = 0
+	if packet.frame == nil && len(s.pcm)+len(packet.pcm) > ffmpegPCMMaxQueued {
+		return errFFmpegInterleave
 	}
 	s.enqueue(packet)
 	return nil

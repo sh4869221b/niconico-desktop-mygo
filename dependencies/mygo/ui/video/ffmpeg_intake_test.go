@@ -20,7 +20,7 @@ func TestFFmpegPacketIntakeRecoversReadyPCM(t *testing.T) {
 	for _, test := range []struct {
 		name  string
 		extra int
-	}{{"PCM-already-at-head", 0}, {"video-ahead-of-PCM", ffmpegFrameQueue}} {
+	}{{"PCM-already-at-head", 0}, {"video-ahead-of-PCM", 2 * ffmpegFrameQueue}} {
 		t.Run(test.name, func(t *testing.T) {
 			h := newFFmpegIntakeTest(t, true)
 			first, second, third := taggedFFmpegPCM(1, ffmpegTestBufferFrames), taggedFFmpegPCM(2, ffmpegTestBufferFrames), taggedFFmpegPCM(3, ffmpegTestBufferFrames)
@@ -96,16 +96,32 @@ func TestFFmpegPacketIntakeLimitsAndCancellation(t *testing.T) {
 			t.Fatal("cancel did not release the endpoint cleanly")
 		}
 	})
-	t.Run("too-many-video-packets", func(t *testing.T) {
+	t.Run("video-tail-without-more-PCM", func(t *testing.T) {
 		h := newFFmpegIntakeTest(t, true)
 		h.startPicture(t)
+		first := taggedFFmpegPCM(1, ffmpegTestBufferFrames)
+		h.send(t, ffmpegPacket{pcm: first})
+		h.expectPCM(t, first)
 		h.fillFuturePictures(t)
-		for i := range ffmpegFrameQueue + 1 {
-			h.send(t, ffmpegPacket{frame: &ffmpegFrame{at: time.Duration(140+20*i) * time.Millisecond}})
+		h.consumeBuffer()
+		const extra = 2 * ffmpegFrameQueue
+		for i := range extra {
+			ms := 140 + 20*i
+			h.send(t, ffmpegPacket{frame: &ffmpegFrame{at: time.Duration(ms) * time.Millisecond, picture: media.Picture{W: ms, H: 1}}})
 		}
-		h.expectInterleaveError(t)
-		if h.engine.tools.stats.interleaveSkipped.Load() != ffmpegFrameQueue {
-			t.Fatal("video lookahead exceeded its bound")
+		close(h.packets)
+		waitForFFmpeg(t, func() bool {
+			state, err := h.engine.State()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return state == media.Ended
+		})
+		pic, _, ok := h.engine.Frame(time.Now())
+		want := (140 + 20*(extra-1))
+		if !ok || pic.W != want || h.engine.Position() != time.Duration(want+20)*time.Millisecond ||
+			h.engine.tools.stats.interleaveSkipped.Load() != extra || len(h.sink.writes) != 0 {
+			t.Fatal("video tail did not end on its last frame with bounded picture retention")
 		}
 	})
 	t.Run("too-much-audio-before-picture", func(t *testing.T) {

@@ -113,6 +113,13 @@ func testFFmpegStartup(t *testing.T, input string, tools ffmpegTools) {
 	if got := stages.Load(); got != 0b11111 {
 		t.Fatalf("missing startup stages: %05b", got)
 	}
+	waitForFFmpeg(t, func() bool {
+		win.Frame()
+		if err := p.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return p.Ended()
+	})
 }
 
 func TestFFmpegAudioUnderrunCountersAndRetainedPCM(t *testing.T) {
