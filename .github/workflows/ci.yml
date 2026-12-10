@@ -150,6 +150,20 @@ jobs:
           name: MyGo-HLS-measure58-win-x64
           path: measure58-package/
           if-no-files-found: error
+  avsync-logic:
+    if: github.event_name == 'pull_request' && github.head_ref == 'codex/mygo-ffmpeg-avsync'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+      - name: Verify QPC pairing and tone detection
+        run: |
+          go test -mod=readonly -run '^TestFixtureAVPairs' .
+          c++ -std=c++17 -Wall -Wextra -Werror -O2 tools/ffmpeg_experiment/process_tone.cpp -o "$RUNNER_TEMP/mygo-tone-check"
+          "$RUNNER_TEMP/mygo-tone-check"
   avsync-fixture:
     if: github.event_name == 'pull_request' && github.head_ref == 'codex/mygo-ffmpeg-avsync'
     runs-on: windows-latest
