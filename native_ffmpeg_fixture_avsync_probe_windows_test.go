@@ -186,11 +186,14 @@ func openFixtureAV(t *testing.T, mode, set string) *fixtureAVSession {
 					return err
 				}
 				t.Log("stage=process-audio-probe-reaped")
-				tones = audio.tones
 				t.Logf("av-process-audio packets=%d timestamp_invalid=%d discontinuities=%d tones=%d",
-					audio.packets, audio.invalid, audio.gaps, len(tones))
-				for _, qpc := range tones {
-					t.Logf("av-tone-onset qpc_100ns=%d", qpc)
+					audio.packets, audio.invalid, audio.gaps, len(audio.tones))
+				for _, qpc := range audio.tones {
+					postSeek := seekStamp > 0 && qpc >= seekStamp
+					t.Logf("av-tone-onset qpc_100ns=%d post_seek=%t", qpc, postSeek)
+					if seekStamp == 0 || postSeek {
+						tones = append(tones, qpc)
+					}
 				}
 			}
 			var candidates []avTimeMark
@@ -220,7 +223,7 @@ func openFixtureAV(t *testing.T, mode, set string) *fixtureAVSession {
 				t.Logf("av-pair media_ms=%.3f tone_minus_submit_ms=%.3f expected_ms=%.0f residual_ms=%.3f",
 					p.mediaMS, p.deltaMS, expected, p.deltaMS-expected)
 			}
-			t.Logf("av-pair-summary pairs=%d unpaired_frames=%d", len(pairs), len(candidates)-len(pairs))
+			t.Logf("av-pair-summary pairs=%d unpaired_frames=%d unpaired_tones=%d", len(pairs), len(candidates)-len(pairs), len(tones)-len(pairs))
 			if len(pairs) < 2 {
 				return errors.New("A/V unverified: too few unambiguous process-tone pairs")
 			}

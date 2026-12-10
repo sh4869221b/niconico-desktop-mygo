@@ -209,7 +209,7 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 							requestClose(nil)
 						}
 					case "avsync", "avsync-video":
-						if set == "long" && !avSeeked && at >= 2*time.Second {
+						if set == "long" && !avSeeked && at >= 2400*time.Millisecond {
 							const target = 176750 * time.Millisecond
 							probe.seek(target)
 							avSeeked = true
