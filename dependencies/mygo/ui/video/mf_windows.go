@@ -632,8 +632,8 @@ func (e *mfEngine) pollFirst() {
 func (e *mfEngine) transfer(i, w, h int) bool {
 	f := &e.ring[i]
 	if f.tex == 0 || f.w != w || f.h != h {
-		e.freeFrame(f)
-		if !e.newShared(f, w, h) {
+		f.release()
+		if !f.allocate(e.dev, w, h) {
 			return false
 		}
 	}
@@ -648,9 +648,9 @@ func (e *mfEngine) transfer(i, w, h int) bool {
 	return !failed(hr)
 }
 
-// newShared makes f a w×h texture in BGRA that the engine converts into
+// allocate makes f a w×h texture in BGRA that the engine converts into
 // and the window's device opens, by an NT handle, with a keyed mutex.
-func (e *mfEngine) newShared(f *sharedFrame, w, h int) bool {
+func (f *sharedFrame) allocate(dev uintptr, w, h int) bool {
 	const (
 		formatB8G8R8A8Unorm  = 87
 		usageDefault         = 0
@@ -663,20 +663,20 @@ func (e *mfEngine) newShared(f *sharedFrame, w, h int) bool {
 	)
 	desc := texture2DDesc{Width: uint32(w), Height: uint32(h), MipLevels: 1, ArraySize: 1, Format: formatB8G8R8A8Unorm, SampleCount: 1,
 		Usage: usageDefault, BindFlags: bindShaderResource | bindRenderTarget, MiscFlags: miscSharedKeyedMutex | miscSharedNTHandle}
-	if failed(call(e.dev, devCreateTexture2D, uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&f.tex)))) {
+	if failed(call(dev, devCreateTexture2D, uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&f.tex)))) {
 		f.tex = 0
 		return false
 	}
 	var res, handle uintptr
 	if failed(call(f.tex, comQueryInterface, uintptr(unsafe.Pointer(&iidIDXGIKeyedMutex)), uintptr(unsafe.Pointer(&f.mutex)))) ||
 		failed(call(f.tex, comQueryInterface, uintptr(unsafe.Pointer(&iidIDXGIResource1)), uintptr(unsafe.Pointer(&res)))) {
-		e.freeFrame(f)
+		f.release()
 		return false
 	}
 	hr := call(res, resourceCreateSharedHandle, 0, sharedRead|sharedWrite, 0, uintptr(unsafe.Pointer(&handle)))
 	free(&res)
 	if failed(hr) {
-		e.freeFrame(f)
+		f.release()
 		return false
 	}
 	f.w, f.h = w, h
@@ -687,7 +687,7 @@ func (e *mfEngine) newShared(f *sharedFrame, w, h int) bool {
 	return true
 }
 
-func (e *mfEngine) freeFrame(f *sharedFrame) {
+func (f *sharedFrame) release() {
 	free(&f.mutex)
 	free(&f.tex)
 	f.surface = nil
@@ -910,7 +910,7 @@ func (e *mfEngine) release() {
 		e.notify = 0
 	}
 	for i := range e.ring {
-		e.freeFrame(&e.ring[i])
+		e.ring[i].release()
 	}
 	free(&e.staging)
 	free(&e.manager)

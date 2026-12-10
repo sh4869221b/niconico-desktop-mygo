@@ -1,0 +1,49 @@
+name: libmpv 0.42 synthetic D3D11
+on:
+  push:
+    branches: [diagnostics/libmpv042-synthetic-ui]
+permissions:
+  contents: read
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    env:
+      CGO_ENABLED: '0'
+      GOARCH: amd64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+      - name: Install test tools in the runner
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --no-progress -y
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          ffmpeg -version | Select-Object -First 1
+          $dir = Join-Path $env:RUNNER_TEMP 'mpv042'
+          New-Item -ItemType Directory $dir | Out-Null
+          $zip = Join-Path $dir mpv.zip
+          Invoke-WebRequest 'https://github.com/mpv-player/mpv/releases/download/v0.42.0/libmpv-v0.42.0-x86_64-w64-mingw32-lgpl.zip' -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne '8e5f77430efc53ef175804ba6618527e3af0448a0dcabf04d3cc72659d1a6fce') { throw 'Unexpected upstream archive' }
+          Expand-Archive $zip -DestinationPath $dir
+          $dll = Join-Path $dir libmpv-2.dll
+          if ((Get-FileHash $dll).Hash -ne '94fb87247732c59915cd59808bc582e843a71c22214b7b6c1e5563aa8149cef4') { throw 'Unexpected libmpv DLL' }
+          "MYGO_LIBMPV_DLL=$dll" >> $env:GITHUB_ENV
+      - name: Build the stock and experiment entry points
+        shell: pwsh
+        run: |
+          go build -mod=readonly -o "$env:RUNNER_TEMP/stock.exe" .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go build -mod=readonly -tags mygo_experiment_mpv -o "$env:RUNNER_TEMP/fixture.exe" .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP/fixture.exe" --libmpv-fixture invalid
+          if ($LASTEXITCODE -ne 2) { throw 'Fixture accepted invalid input' }
+          exit 0
+      - name: Exercise the production overlay and both generated HLS clocks
+        run: go test -mod=readonly -tags mygo_experiment_mpv -v -run 'TestSyntheticMPVNativeView|TestInputAndVerdict|TestGeneratedHLS|TestExactWindowsMPVTimeline' . ./internal/mpvfixture
+      - name: Render two known colours in the native DLL into a D3D11 texture
+        run: go test -mod=readonly -tags mygo_experiment_mpv -v -run '^TestOfficialD3D11Texture$' github.com/egoist/mygo/ui/video

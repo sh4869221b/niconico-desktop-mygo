@@ -126,6 +126,9 @@ type browser struct {
 }
 
 func main() {
+	if mpvFixtureBuilt && runMPVFixture(os.Args[1:]) {
+		return
+	}
 	mygo.App.SetName(appName)
 	b := &browser{index: -1, showLibrary: true}
 	initial := home
