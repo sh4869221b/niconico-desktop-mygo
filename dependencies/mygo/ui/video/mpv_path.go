@@ -38,11 +38,11 @@ type MPVFixturePath struct {
 	BeforeSeek, AfterSeek, LastObserved MPVDecodeSample
 	// A successful single-texel Map reads four bytes. RasterRequests counts
 	// full-frame CPU fallback attempts separately in the application receipt.
-	ProbeAttempts, ProbeReadBytes  uint64
-	SeekIssued, SeekConfirmed      bool
-	SeekConfirmedMS                int64
-	Maroon, Flash, MaroonAfterSeek bool
-	ContainerFPS                   float64
+	ProbeAttempts, ProbeReadBytes                 uint64
+	SeekIssued, SeekConfirmed                     bool
+	SeekConfirmedMS                               int64
+	Maroon, Flash, MaroonAfterSeek, BackendPaused bool
+	ContainerFPS                                  float64
 }
 
 func (p MPVFixturePath) HardwareAdaptersMatch() bool {

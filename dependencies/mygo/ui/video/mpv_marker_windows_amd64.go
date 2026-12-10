@@ -10,7 +10,7 @@ import (
 // probeFixtureMarker runs only on the producer while its keyed mutex is held.
 // At most two attempts per old HLS colour or sixteen per 720p phase. Copying a single known texel is diagnostic
 // evidence of content in the target, independent of the render return code.
-func (e *mpvEngine) probeFixtureMarker(f *sharedFrame) {
+func (e *mpvEngine) probeFixtureMarker(f *sharedFrame, startedAfterSeek bool) {
 	e.mu.Lock()
 	s := e.stats
 	readyAfterSeek := s.GPU.SeekConfirmed && !e.seekPending && !e.seeking && s.Rendered > e.seekWrites
@@ -22,9 +22,13 @@ func (e *mpvEngine) probeFixtureMarker(f *sharedFrame) {
 		switch {
 		case !s.GPU.SeekIssued && !s.GPU.Maroon && s.Position > 300*time.Millisecond && fraction > 250*time.Millisecond && fraction < 750*time.Millisecond:
 			phase = 0
-		case !s.GPU.SeekIssued && !s.GPU.Flash && s.Position >= time.Second && fraction < 95*time.Millisecond:
+		case startedAfterSeek && !s.GPU.Flash:
+			// The GUI paused and sought to a known white frame. mpv's
+			// position notification can precede or follow this GPU write.
+			// The GUI independently requires the paused clock/restart
+			// at the target before it accepts the marker and resumes.
 			phase = 1
-		case readyAfterSeek && !s.GPU.MaroonAfterSeek && s.Position >= 12*time.Second && fraction > 250*time.Millisecond && fraction < 750*time.Millisecond:
+		case readyAfterSeek && s.GPU.Flash && !s.GPU.MaroonAfterSeek && s.Position >= 12200*time.Millisecond && fraction > 250*time.Millisecond && fraction < 800*time.Millisecond:
 			phase = 2
 		}
 	} else if !e.gpuFixture && f.w == 160 && f.h == 90 {
@@ -35,7 +39,7 @@ func (e *mpvEngine) probeFixtureMarker(f *sharedFrame) {
 			phase = 1
 		}
 	}
-	if phase < 0 || e.markerAttempts[phase] >= limit || e.lastMarkerPosition[phase] == s.Position {
+	if phase < 0 || e.markerAttempts[phase] >= limit || (!e.gpuFixture || phase != 1) && e.lastMarkerPosition[phase] == s.Position {
 		return
 	}
 	e.lastMarkerPosition[phase] = s.Position

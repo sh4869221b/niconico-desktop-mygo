@@ -34,6 +34,7 @@ const (
 	mpvPropBackingFormat
 	mpvPropVOFormat
 	mpvPropFPS
+	mpvPropPause
 )
 
 func (e *mpvEngine) observe() error {
@@ -52,7 +53,7 @@ func (e *mpvEngine) observe() error {
 		{"video-params/w", mpvFormatInt64}, {"video-params/h", mpvFormatInt64},
 		{"video-format", mpvFormatString}, {"current-tracks/video/decoder", mpvFormatString},
 		{"video-dec-params/pixelformat", mpvFormatString}, {"video-dec-params/hw-pixelformat", mpvFormatString},
-		{"video-out-params/pixelformat", mpvFormatString}, {"container-fps", mpvFormatDouble},
+		{"video-out-params/pixelformat", mpvFormatString}, {"container-fps", mpvFormatDouble}, {"pause", mpvFormatFlag},
 	}
 	if !e.gpuFixture {
 		properties = properties[:mpvPropSourceH]
@@ -88,6 +89,8 @@ func (e *mpvEngine) property(id uint64, p *mpvEventProperty) bool {
 		e.decodeValue(&e.decode.BackingFormat, &e.lastAvailable.BackingFormat, p.stringValue())
 	case mpvPropVOFormat:
 		e.decodeValue(&e.decode.VOFormat, &e.lastAvailable.VOFormat, p.stringValue())
+	case mpvPropPause:
+		e.stats.GPU.BackendPaused = p.flagValue()
 	case mpvPropFPS:
 		if fps, ok := p.doubleValue(); ok {
 			e.stats.GPU.ContainerFPS = fps

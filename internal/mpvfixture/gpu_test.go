@@ -18,9 +18,9 @@ func completeGPUFixture() Result {
 	d := video.MPVDecodeSample{HWDec: "d3d11va", Codec: "h264", DecoderName: "h264", DecoderFormat: "d3d11", BackingFormat: "nv12", VOFormat: "d3d11"}
 	return Result{Case: CommonGPU, Stop: "terminal", SourceWidth: 1280, SourceHeight: 720, Width: 1280, Height: 720, RenderWrites: 660,
 		FirstImagePresented: true, VideoOut: "libmpv", OverlayBuilds: 80, DurationKnown: true, PositionKnown: true, EOFKnown: true, EOF: true,
-		DurationMS: 20000, PositionMS: 20020, Released: true, GPU: GPUResult{Requested: "native", AssetSHA256: strings.Repeat("a", 64), OverlayAfterSeek: 30,
+		DurationMS: 20000, PositionMS: 20020, Released: true, GPU: GPUResult{HeldFlash: true, Requested: "native", AssetSHA256: strings.Repeat("a", 64), OverlayAfterSeek: 30,
 			Path: video.MPVFixturePath{H264NV12Capability: "supported", Selected: a, Producer: a, Consumer: a, BeforeSeek: d, AfterSeek: d,
-				ProbeAttempts: 4, ProbeReadBytes: 16, SeekIssued: true, SeekConfirmed: true, SeekConfirmedMS: 12250, Maroon: true, Flash: true, MaroonAfterSeek: true, ContainerFPS: 60}}}
+				ProbeAttempts: 4, ProbeReadBytes: 16, SeekIssued: true, SeekConfirmed: true, SeekConfirmedMS: 12050, Maroon: true, Flash: true, MaroonAfterSeek: true, ContainerFPS: 60}}}
 }
 
 func TestGPUModesAndEvidence(t *testing.T) {
@@ -76,6 +76,7 @@ func TestGPUModesAndEvidence(t *testing.T) {
 		},
 		"raster attempt":        func(r *Result) { r.RasterRequests++ },
 		"no draw after seek":    func(r *Result) { r.GPU.Path.MaroonAfterSeek = false },
+		"frozen after seek":     func(r *Result) { r.GPU.HeldFlash = false },
 		"wrong seek":            func(r *Result) { r.GPU.Path.SeekConfirmedMS = 3200 },
 		"unconfirmed seek":      func(r *Result) { r.GPU.Path.SeekConfirmed = false },
 		"missing overlay":       func(r *Result) { r.GPU.OverlayAfterSeek = 0 },
@@ -129,6 +130,18 @@ func TestCommon720(t *testing.T) {
 	if len(ref.Streams) != 2 || ref.Streams[0].Codec != "h264" || ref.Streams[0].Width != 1280 || ref.Streams[0].Height != 720 ||
 		ref.Streams[0].FPS != "60/1" || ref.Streams[1].Codec != "aac" || ref.Format.Duration != 20 || len(s.Digest) != 64 {
 		t.Fatalf("fixture %+v", ref)
+	}
+	// Independently decode the held-seek target and the maroon pictures
+	// on either side. FFmpeg extracts only the three known marker texels.
+	pixels, err := exec.CommandContext(ctx, "ffmpeg", "-v", "error", "-filter_threads", "1", "-i", s.URL(),
+		"-map", "0:v:0", "-vf", "select='eq(n,21)+eq(n,723)+eq(n,747)',format=rgb24,crop=1:1:8:8",
+		"-fps_mode", "passthrough", "-frames:v", "3", "-threads", "1", "-f", "rawvideo", "-").Output()
+	if err != nil || len(pixels) != 9 {
+		t.Fatalf("fixture marker decode: %v", err)
+	}
+	maroon := func(p []byte) bool { return p[0] >= 95 && p[0] <= 165 && p[1] < 45 && p[2] < 45 }
+	if !maroon(pixels[:3]) || pixels[3] < 200 || pixels[4] < 200 || pixels[5] < 200 || !maroon(pixels[6:]) {
+		t.Fatal("expected maroon, the 12.05-second white flash, then maroon")
 	}
 	t.Logf("common 720p60/20s H.264/AAC SHA256 %s", s.Digest)
 }

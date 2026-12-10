@@ -93,7 +93,7 @@ func TestOfficialD3D11Texture(t *testing.T) {
 					t.Fatal(err)
 				}
 				writes++
-				e.probeFixtureMarker(&f)
+				e.probeFixtureMarker(&f, false)
 			}
 		case <-time.After(5 * time.Millisecond):
 		}

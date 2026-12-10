@@ -392,9 +392,15 @@ func (e *mpvEngine) draw(i, w, h int) {
 		e.fail(fmt.Errorf("libmpv: 共有テクスチャの取得に失敗しました (0x%08X)", uint32(status)))
 		return
 	}
+	var startedAfterSeek bool
+	if e.gpuFixture {
+		e.mu.Lock()
+		startedAfterSeek = e.stats.GPU.SeekIssued
+		e.mu.Unlock()
+	}
 	status := e.renderTarget(f.tex)
 	if status >= 0 {
-		e.probeFixtureMarker(f)
+		e.probeFixtureMarker(f, startedAfterSeek)
 	}
 	syncStatus := call(f.mutex, keyedReleaseSync, 0)
 	if err := mpvCheck("render", status); err != nil {

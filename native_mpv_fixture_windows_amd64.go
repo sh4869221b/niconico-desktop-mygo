@@ -141,7 +141,8 @@ func runMPVFixtureWindow(scenario, mode string) mpvfixture.Result {
 		if gpu {
 			n.comments = append(n.comments, makeDanmakuCues([]timedComment{{Body: "合成 D", VposMs: 13000}})...)
 		}
-		seekSent := false
+		var seekAt time.Time
+		resumed := false
 		var terminalAt time.Time
 		w := mygo.NewWindow(mygo.WindowOptions{
 			Title: "MyGo · libmpv 0.42 D3D11 · " + scenario, Width: 720, Height: 440,
@@ -152,15 +153,26 @@ func runMPVFixtureWindow(scenario, mode string) mpvfixture.Result {
 				pos := s.Position()
 				if drawSyntheticMPV(c, n, pos) {
 					r.OverlayBuilds++
-					if gpu && seekSent && pos >= 13*time.Second {
+					if gpu && resumed && pos >= 13*time.Second {
 						r.GPU.OverlayAfterSeek++
 					}
 				}
-				if gpu && !seekSent && pos >= 3*time.Second {
+				if gpu && seekAt.IsZero() && pos >= 3300*time.Millisecond && pos%time.Second > 300*time.Millisecond && pos%time.Second < 800*time.Millisecond {
+					// Pause on the long maroon portion, then use the same precise
+					// seek as the timeline control. Hold the short white flash so
+					// GUI cadence cannot make a software control miss it.
+					seekAt = time.Now()
+					s.Pause()
+					n.seek(12050*time.Millisecond, "fixture")
+				}
+				if gpu && !seekAt.IsZero() && !resumed {
 					p := playback.Stats().GPU
-					if p.Flash && p.Maroon || pos >= 7*time.Second {
-						seekSent = true
-						n.seek(12250*time.Millisecond, "fixture")
+					r.GPU.HeldFlash = s.Paused() && p.BackendPaused && p.SeekConfirmed && p.Flash
+					if r.GPU.HeldFlash || time.Since(seekAt) > 2500*time.Millisecond {
+						resumed = true
+						s.Play()
+					} else {
+						c.After(50 * time.Millisecond)
 					}
 				}
 				t := playback.Terminal()

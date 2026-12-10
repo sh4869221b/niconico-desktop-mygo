@@ -22,6 +22,7 @@ func GPUOption(mode string) (string, bool) {
 }
 
 type GPUResult struct {
+	HeldFlash                          bool
 	Requested, AssetSHA256, SetupStage string
 	Path                               video.MPVFixturePath
 	OverlayAfterSeek                   int
@@ -33,8 +34,8 @@ func (r Result) CommonPictureOK() bool {
 		r.Width == 1280 && r.Height == 720 && p.ContainerFPS >= 59.99 && p.ContainerFPS <= 60.01 &&
 		r.VideoOut == "libmpv" && r.RenderWrites > 2 && r.FirstImagePresented && r.OverlayBuilds >= 2 &&
 		r.RasterRequests == 0 && p.Consumer.LUID != "" && !p.ConsumerConflict &&
-		p.Maroon && p.Flash && p.MaroonAfterSeek && p.ProbeReadBytes >= 12 && p.ProbeReadBytes <= 4*p.ProbeAttempts && p.ProbeAttempts <= 48 &&
-		p.SeekIssued && p.SeekConfirmed && p.SeekConfirmedMS >= 11750 && p.SeekConfirmedMS <= 12750 && r.GPU.OverlayAfterSeek > 0
+		p.Maroon && p.Flash && p.MaroonAfterSeek && r.GPU.HeldFlash && p.ProbeReadBytes >= 12 && p.ProbeReadBytes <= 4*p.ProbeAttempts && p.ProbeAttempts <= 48 &&
+		p.SeekIssued && p.SeekConfirmed && p.SeekConfirmedMS >= 12000 && p.SeekConfirmedMS <= 12100 && r.GPU.OverlayAfterSeek > 0
 }
 
 func (r Result) CommonEndOK() bool {
