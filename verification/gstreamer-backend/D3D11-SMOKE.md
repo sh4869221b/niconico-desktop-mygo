@@ -39,9 +39,10 @@ $env:NICONICO_MYGO_GST_ROOT = '<absolute existing GStreamer 1.28.9 root>'
 $env:NICONICO_MYGO_GST_TEST_FFMPEG = '<absolute existing ffmpeg.exe>'
 $env:NICONICO_MYGO_GST_TEST_720P60 = '1'
 $env:NICONICO_MYGO_GST_TEST_RENDERER = 'hardware'
+$probeArgs = @('-test.v', '-test.timeout=90s', '-test.run=^TestGStreamer')
 foreach ($mode in 'mf-aac', 'native', 'gpu-shared') {
     $env:NICONICO_MYGO_GST_TEST_DECODERS = $mode
-    & .\MyGo-GStreamer-D3D11.test.exe -test.v -test.timeout=90s -test.run '^TestGStreamer'
+    & .\MyGo-GStreamer-D3D11.test.exe @probeArgs
     if ($LASTEXITCODE -ne 0) { throw "Rejected diagnostic lane $mode" }
 }
 Remove-Item Env:NICONICO_MYGO_GST_ROOT, Env:NICONICO_MYGO_GST_TEST_FFMPEG, Env:NICONICO_MYGO_GST_TEST_720P60, Env:NICONICO_MYGO_GST_TEST_RENDERER, Env:NICONICO_MYGO_GST_TEST_DECODERS
@@ -52,7 +53,8 @@ creates the kit in the disposable runner's temporary directory. The
 run log records the checked-out source SHA, tree, EXE SHA-256 and ZIP
 SHA-256. To regenerate a kit from the same public commit using a fresh
 file name, run the following from the checkout after building the EXE.
-Compare digests directly for byte identity.
+Treat the runner hashes as the identities of its own build. Cross-host
+rebuilds can produce different binary and archive hashes.
 
 ```powershell
 python .\verification\gstreamer-backend\build-d3d11-kit.py MyGo-GStreamer-D3D11.test.exe MyGo-GStreamer-D3D11.zip

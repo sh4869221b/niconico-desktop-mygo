@@ -36,7 +36,8 @@ jobs:
         run: |
           go vet -mod=readonly -tags mygo_gstreamer_probe ./... github.com/egoist/mygo/ui/video
           if ($LASTEXITCODE) { throw 'GStreamer vet failed' }
-          & $env:GSTREAMER_TEST_EXE -test.v -test.run '^TestGStreamer(ProbeRejectsNonFixtureURLs|GPUPathRejectsFallbackAndReadback)$'
+          $probeArgs = @('-test.v', '-test.run=^TestGStreamer(ProbeRejectsNonFixtureURLs|GPUPathRejectsFallbackAndReadback)$')
+          & $env:GSTREAMER_TEST_EXE @probeArgs
           if ($LASTEXITCODE) { throw 'GStreamer path rejection tests failed' }
           go test -mod=readonly -tags mygo_gstreamer_probe -run '^TestGStreamer' -v github.com/egoist/mygo/ui/video
           if ($LASTEXITCODE) { throw 'GStreamer video package regression tests failed' }
@@ -51,9 +52,10 @@ jobs:
         env:
           NICONICO_MYGO_GST_TEST_720P60: "1"
         run: |
+          $probeArgs = @('-test.v', '-test.timeout=90s', '-test.run=^TestGStreamerSyntheticHLSNativeView$')
           foreach ($mode in 'software', 'mf-aac') {
             $env:NICONICO_MYGO_GST_TEST_DECODERS = $mode
             Write-Host "Running Windows CPU NV12 comparison $mode"
-            & $env:GSTREAMER_TEST_EXE -test.v -test.timeout=90s -test.run '^TestGStreamerSyntheticHLSNativeView$'
+            & $env:GSTREAMER_TEST_EXE @probeArgs
             if ($LASTEXITCODE) { throw "Windows control failed in $mode" }
           }
