@@ -159,3 +159,34 @@ func TestGuestEvidenceClassifiesIndependently(t *testing.T) {
 		t.Fatal("absent event payload accepted")
 	}
 }
+
+func TestGuestFFprobeCompleteObservedRelay(t *testing.T) {
+	fixture, pin := eosTestArchive(t)
+	files, err := eosAssets(fixture, pin, "control")
+	if err != nil {
+		t.Fatal(err)
+	}
+	obs := &hlsTerminalEvidence{origin: time.Now()}
+	local, relay, err := startHLSWithHandler(t.Context(), nativeSource{playlist: "https://" + deliveryHost + "/master.m3u8"}, func(p *hlsRelay) http.Handler {
+		p.client = &http.Client{Transport: eosOrigin(files)}
+		return obs.wrap(p)
+	})
+	if err != nil {
+		t.Fatal("setup")
+	}
+	defer relay.server.Close()
+	packets := eosProbe(t, local)
+	if len(packets.tracks) != 2 {
+		t.Fatal("missing input packet streams")
+	}
+	v := obs.snapshot()
+	if len(v.Coverage) != 2 {
+		t.Fatal("no two media declarations", v)
+	}
+	for _, c := range v.Coverage {
+		if c.CompleteDistinct != 6 || c.Changed {
+			t.Fatal("incomplete ordinal coverage", v)
+		}
+	}
+	t.Logf("synthetic transfer summary %+v", v)
+}

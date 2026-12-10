@@ -59,6 +59,43 @@ jobs:
           & "$env:RUNNER_TEMP/fixture.exe" --libmpv-gpu-fixture auto
           if ($LASTEXITCODE -ne 2) { throw 'GPU fixture accepted unrecognized policy' }
           exit 0
+      - name: Build the locally generated, pinned EOS kit
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'eos-kit'
+          New-Item -ItemType Directory $dir | Out-Null
+          $hash = python internal/mpvfixture/eos_generate.py "$dir/MyGo-eos-controls.zip"
+          if ($LASTEXITCODE -or $hash -notmatch '^[a-f0-9]{64}$') { throw 'Fixture generation failed' }
+          go build -mod=readonly -trimpath -tags mygo_experiment_mpv -ldflags "-X main.eosFixtureSHA=$hash" -o "$dir/MyGo-eos.exe" .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Check the guest evidence entry with generated inputs only
+        shell: pwsh
+        run: |
+          $null=[ScriptBlock]::Create((Get-Content -Raw 'internal/mpvfixture/Test-GuestTimeline.ps1'))
+          go test -mod=readonly -count=1 -tags mygo_experiment_mpv -run '^TestGuest' . github.com/egoist/mygo/ui/video
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $dir=Join-Path $env:RUNNER_TEMP 'eos-kit'
+          $exe=Join-Path $dir 'MyGo-eos.exe'
+          & $exe --libmpv-guest-eos invalid
+          if ($LASTEXITCODE -ne 2) { throw 'Guest entry accepted invalid input' }
+          foreach ($arm in 'control','rewind') {
+            $out=Join-Path $dir "guest-$arm.json"
+            $process=Start-Process $exe -ArgumentList '--libmpv-guest-eos-control','native',$arm -PassThru -NoNewWindow -RedirectStandardOutput $out
+            if (-not $process.WaitForExit(40000)) { $process.Kill(); throw 'Guest entry exceeded external synthetic deadline' }
+            $r=Get-Content -LiteralPath $out -Raw | ConvertFrom-Json
+            $ordinals=@($r.Relay.Coverage | ForEach-Object { "$($_.distinct_complete_segments)/$($_.listed_segments)" }) -join ','
+            Write-Host "$arm dims=$($r.DecodedWidth)x$($r.DecodedHeight) duration=$($r.BackendDurationMS) durationByTrack=$($r.Relay.Declarations.extinf_total_ms -join ',') identity=$($r.CanCompareIdentity) ordinals=$ordinals bytes=$($r.Relay.WrittenBytes) active=$($r.Relay.InFlight) failed=$($r.Relay.PartialOrFailed) canceled=$($r.Relay.Cancelled) http4=$($r.Relay.HTTP4xx) http5=$($r.Relay.HTTP5xx) unmapped=$($r.Relay.CoverageUnmapped) ambiguous=$($r.Relay.CoverageAmbiguous) partialIndex=$($r.Relay.CoverageIncomplete) probes=$($r.Path.MarkerProbes) queueLost=$($r.Clocks.QueueLost) cacheReads=$($r.Clocks.ReaderReplies) fresh=$($r.Clocks.Now.Output.FreshHandoffs) close=$($r.Clocks.Close.Known) overlay=$($r.OverlayBuilds)"
+            if ($r.Input -ne $arm -or $r.Stop -ne 'terminal' -or -not $r.Cleanup -or -not $r.EOFKnown -or -not $r.EOF -or $r.ClosedAtDecision -or $r.BackendError) { throw "Missing open-engine EOF ($arm, $($r.Stop))" }
+            if (-not $r.CanCompareIdentity -or -not $r.FullTransfers -or $r.Path.MarkerProbes -ne 0 -or $r.Clocks.QueueLost) { throw 'Wrong dimensions, coverage, or privacy evidence' }
+            $cursor=$r.CursorAtDecisionMS
+            if ($arm -eq 'control' -and ($cursor -lt 11500 -or $cursor -gt 12650) -or $arm -eq 'rewind' -and ($cursor -lt 5500 -or $cursor -gt 6650)) { throw "Unexpected synthetic EOF cursor $cursor" }
+            if ($r.Clocks.ReaderReplies -lt 1 -or $r.Clocks.Now.Output.FreshHandoffs -lt 1 -or $null -eq $r.Clocks.AtEOF -or -not $r.Clocks.Close.Known -or $r.OverlayBuilds -lt 1) { throw 'Missing demux, application output, or terminal signal' }
+            if ($r.Clocks.EndEvents -eq 0 -and $null -ne $r.Clocks.EndReason) { throw 'Fabricated END_FILE reason' }
+            if ((-not $r.Path.NativeConfirmed -or -not $r.WASAPI) -and ($r.Finding -ne 'unknown' -or $process.ExitCode -ne 1)) { throw 'Unsupported hardware or missing audio qualified' }
+            Write-Host "$arm cursorMS=$cursor wallMS=$($r.WallToDecisionMS) handoffs=$($r.Clocks.Now.Output.FreshHandoffs) cacheReplies=$($r.Clocks.ReaderReplies) cursorBack=$($r.Clocks.Ranges[0].BackOver250MS) audioReaderBack=$($r.Clocks.Ranges[2].BackOver250MS) videoReaderBack=$($r.Clocks.Ranges[3].BackOver250MS) END_FILE=$($r.Clocks.EndEvents) native=$($r.Path.NativeConfirmed) WASAPI=$($r.WASAPI) coverage=$($r.FullTransfers)"
+          }
+          exit 0
       - name: Exercise the production overlay and both generated HLS clocks
         run: go test -mod=readonly -tags mygo_experiment_mpv -v -run 'TestSyntheticMPVNativeView|TestInputAndVerdict|TestGPUModesAndEvidence|TestCommon720|TestGeneratedHLS|TestExactWindowsMPVTimeline' . ./internal/mpvfixture
       - name: Render two known colours in the native DLL into a D3D11 texture
@@ -120,12 +157,8 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: pwsh
         run: |
-          $dir = Join-Path $env:RUNNER_TEMP 'eos-kit'
-          New-Item -ItemType Directory $dir | Out-Null
-          $hash = python internal/mpvfixture/eos_generate.py "$dir/MyGo-eos-controls.zip"
-          if ($LASTEXITCODE -or $hash -notmatch '^[a-f0-9]{64}$') { throw 'Fixture generation failed' }
-          go build -mod=readonly -trimpath -tags mygo_experiment_mpv -ldflags "-X main.eosFixtureSHA=$hash" -o "$dir/MyGo-eos.exe" .
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $dir=Join-Path $env:RUNNER_TEMP 'eos-kit'
+          $hash=(Get-FileHash -LiteralPath "$dir/MyGo-eos-controls.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
           & "$dir/MyGo-eos.exe" --libmpv-eos-fixture invalid
           if ($LASTEXITCODE -ne 2) { throw 'Accepted invalid scenario' }
           foreach ($arm in 'control', 'rewind') {
@@ -146,29 +179,5 @@ jobs:
             } elseif ($arm -eq 'rewind') {
               if ($proc.ExitCode -ne 3 -or $r.PlaybackGate -ne 'early-cursor-reproduced') { throw 'Short cursor misclassified' }
             } elseif ($proc.ExitCode -ne 0 -or $r.PlaybackGate -ne 'twelve-second-media-observed') { throw 'Control misclassified' }
-          }
-          exit 0
-      - name: Check the guest evidence entry with generated inputs only
-        shell: pwsh
-        run: |
-          go test -mod=readonly -count=1 -tags mygo_experiment_mpv -run '^TestGuest' . github.com/egoist/mygo/ui/video
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $dir=Join-Path $env:RUNNER_TEMP 'eos-kit'
-          $exe=Join-Path $dir 'MyGo-eos.exe'
-          & $exe --libmpv-guest-eos invalid
-          if ($LASTEXITCODE -ne 2) { throw 'Guest entry accepted invalid input' }
-          foreach ($arm in 'control','rewind') {
-            $out=Join-Path $dir "guest-$arm.json"
-            $process=Start-Process $exe -ArgumentList '--libmpv-guest-eos-control','native',$arm -PassThru -NoNewWindow -RedirectStandardOutput $out
-            if (-not $process.WaitForExit(40000)) { $process.Kill(); throw 'Guest entry exceeded external synthetic deadline' }
-            $r=Get-Content -LiteralPath $out -Raw | ConvertFrom-Json
-            if ($r.Input -ne $arm -or $r.Stop -ne 'terminal' -or -not $r.Cleanup -or -not $r.EOFKnown -or -not $r.EOF -or $r.ClosedAtDecision -or $r.BackendError) { throw "Missing open-engine EOF ($arm, $($r.Stop))" }
-            if (-not $r.CanCompareIdentity -or -not $r.FullTransfers -or $r.Path.MarkerProbes -ne 0 -or $r.Clocks.QueueLost) { throw 'Wrong dimensions, coverage, or privacy evidence' }
-            $cursor=$r.CursorAtDecisionMS
-            if ($arm -eq 'control' -and ($cursor -lt 11500 -or $cursor -gt 12650) -or $arm -eq 'rewind' -and ($cursor -lt 5500 -or $cursor -gt 6650)) { throw "Unexpected synthetic EOF cursor $cursor" }
-            if ($r.Clocks.ReaderReplies -lt 1 -or $r.Clocks.Now.Output.FreshHandoffs -lt 1 -or $null -eq $r.Clocks.AtEOF -or -not $r.Clocks.Close.Known -or $r.OverlayBuilds -lt 1) { throw 'Missing demux, application output, or terminal signal' }
-            if ($r.Clocks.EndEvents -eq 0 -and $null -ne $r.Clocks.EndReason) { throw 'Fabricated END_FILE reason' }
-            if ((-not $r.Path.NativeConfirmed -or -not $r.WASAPI) -and ($r.Finding -ne 'unknown' -or $process.ExitCode -ne 1)) { throw 'Unsupported hardware or missing audio qualified' }
-            Write-Host "$arm cursorMS=$cursor wallMS=$($r.WallToDecisionMS) handoffs=$($r.Clocks.Now.Output.FreshHandoffs) cacheReplies=$($r.Clocks.ReaderReplies) cursorBack=$($r.Clocks.Ranges[0].BackOver250MS) audioReaderBack=$($r.Clocks.Ranges[2].BackOver250MS) videoReaderBack=$($r.Clocks.Ranges[3].BackOver250MS) END_FILE=$($r.Clocks.EndEvents) native=$($r.Path.NativeConfirmed) WASAPI=$($r.WASAPI) coverage=$($r.FullTransfers)"
           }
           exit 0
