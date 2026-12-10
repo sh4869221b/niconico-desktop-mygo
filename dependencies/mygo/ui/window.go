@@ -557,6 +557,7 @@ func (h *windowHost) present(s *scene.Scene) {
 	defer h.ready()
 	var startup *videoEngine
 	if !h.surfaceOccluded() {
+		submitFixtureAVFrame(s)
 		for _, v := range h.rt.videos {
 			if v.preparing != nil && v.startImage != nil {
 				startup = v

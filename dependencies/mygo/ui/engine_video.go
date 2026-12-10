@@ -196,6 +196,7 @@ func (v *videoEngine) advance(c *context, p *VideoPlayer) {
 		v.ready = true
 		if changed {
 			p.bitmap.showPicture(pic)
+			inspectFixtureAVFrame(v, pic, p.bitmap.img)
 		}
 		if v.preparing != nil {
 			v.startImage = p.bitmap.img
