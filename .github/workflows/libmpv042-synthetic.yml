@@ -34,6 +34,7 @@ jobs:
           if ((Get-FileHash $dll).Hash -ne '94fb87247732c59915cd59808bc582e843a71c22214b7b6c1e5563aa8149cef4') { throw 'Unexpected libmpv DLL' }
           "MYGO_LIBMPV_DLL=$dll" >> $env:GITHUB_ENV
       - name: Build the stock and experiment entry points
+        id: build
         shell: pwsh
         run: |
           go build -mod=readonly -o "$env:RUNNER_TEMP/stock.exe" .
@@ -46,4 +47,8 @@ jobs:
       - name: Exercise the production overlay and both generated HLS clocks
         run: go test -mod=readonly -tags mygo_experiment_mpv -v -run 'TestSyntheticMPVNativeView|TestInputAndVerdict|TestGeneratedHLS|TestExactWindowsMPVTimeline' . ./internal/mpvfixture
       - name: Render two known colours in the native DLL into a D3D11 texture
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: go test -mod=readonly -tags mygo_experiment_mpv -v -run '^TestOfficialD3D11Texture$' github.com/egoist/mygo/ui/video
+      - name: Exercise the stock Media Foundation regression tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: go test -mod=readonly -v github.com/egoist/mygo/ui/video

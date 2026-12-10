@@ -44,7 +44,7 @@ def probe(path, port):
         return v.value if get(h, name.encode(), kind, c.byref(v)) == 0 else None
     try:
         for name, value in {"config":"no", "load-scripts":"no", "ytdl":"no", "terminal":"no",
-                            "ao":"null", "vo":"null", "hwdec":"no", "speed":"4", "keep-open":"yes"}.items():
+                            "ao":"null", "vo":"null", "hwdec":"no", "speed":"1", "keep-open":"yes"}.items():
             if option(h, name.encode(), value.encode()) < 0:
                 raise RuntimeError("fixture option failed")
         url = f"http://127.0.0.1:{port}/master.m3u8".encode()
@@ -52,7 +52,9 @@ def probe(path, port):
             raise RuntimeError("fixture open failed")
         end_reason = end_error = None
         audio_min = audio_max = None
-        deadline = time.monotonic() + 15
+        last_audio = position_with_audio = None
+        audio_samples = 0
+        deadline = time.monotonic() + 22
         while time.monotonic() < deadline:
             ev = event(h, 0.02).contents
             if ev.event_id == 7 and ev.data:
@@ -60,13 +62,17 @@ def probe(path, port):
                 end_reason, end_error = end.reason, end.error
             audio = prop("audio-pts", 5, real)
             if audio is not None:
+                audio_samples += 1
+                last_audio = audio
+                position_with_audio = prop("time-pos", 5, real)
                 audio_min = min(audio_min, audio) if audio_min is not None else audio
                 audio_max = max(audio_max, audio) if audio_max is not None else audio
             eof = prop("eof-reached", 3, flag)
             if eof == 1 or end_reason is not None:
                 return dict(eof=eof, end_reason=end_reason, end_error=end_error,
                             position=prop("time-pos", 5, real), duration=prop("duration", 5, real),
-                            audio_min=audio_min, audio_max=audio_max)
+                            audio_min=audio_min, audio_max=audio_max, audio_samples=audio_samples,
+                            last_audio=last_audio, position_with_audio=position_with_audio)
         raise RuntimeError("no EOF observation within deadline")
     finally:
         destroy(h)

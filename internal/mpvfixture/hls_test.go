@@ -168,6 +168,9 @@ func TestExactWindowsMPVTimeline(t *testing.T) {
 				Position, Duration *float64
 				AudioMin           *float64 `json:"audio_min"`
 				AudioMax           *float64 `json:"audio_max"`
+				AudioSamples       int      `json:"audio_samples"`
+				LastAudio          *float64 `json:"last_audio"`
+				PositionWithAudio  *float64 `json:"position_with_audio"`
 			}
 			if err := json.Unmarshal(output, &result); err != nil {
 				t.Fatal(err)
@@ -177,7 +180,8 @@ func TestExactWindowsMPVTimeline(t *testing.T) {
 				want = 6
 			}
 			t.Logf("ao=null vo=null %s", output)
-			if result.EOF != 1 && result.EndReason == nil || result.EndReason != nil && *result.EndReason != 0 || result.EndError != nil && *result.EndError != 0 ||
+			if result.AudioSamples < 2 || result.LastAudio == nil || result.PositionWithAudio == nil || math.Abs(*result.LastAudio-*result.PositionWithAudio) > 1 ||
+				result.EOF != 1 && result.EndReason == nil || result.EndReason != nil && *result.EndReason != 0 || result.EndError != nil && *result.EndError != 0 ||
 				result.Position == nil || math.Abs(*result.Position-want) > 0.75 || result.Duration == nil || math.Abs(*result.Duration-12) > 0.35 ||
 				result.AudioMin == nil || result.AudioMax == nil || *result.AudioMax-*result.AudioMin < 3 || math.Abs(*result.AudioMax-want) > 1 {
 				t.Fatal("unexpected clock/EOF observations")
