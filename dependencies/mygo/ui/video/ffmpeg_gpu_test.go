@@ -49,7 +49,7 @@ func TestFFmpegGPUFilterCannotAcceptSoftwareVideo(t *testing.T) {
 	if err != nil {
 		t.Skip("this negative filter test uses an installed FFmpeg")
 	}
-	gpu := &ffmpegGPUDiagnostic{ordinal: 2}
+	gpu := &ffmpegGPUDiagnostic{ordinal: 2, proofAll: true}
 	args, pipeline := gpu.decoderArgs(nil, "fps=60:start_time=0,format=bgra")
 	if !strings.Contains(strings.Join(args, " "), "-hwaccel:v:0 d3d11va -hwaccel_device:v:0 mygo -hwaccel_output_format:v:0 d3d11 -c:v:0 h264") ||
 		!strings.HasPrefix(pipeline, "showinfo@mygo_hw=checksum=0,hwdownload,format=nv12,") {
@@ -62,5 +62,28 @@ func TestFFmpegGPUFilterCannotAcceptSoftwareVideo(t *testing.T) {
 	out, err := cmd.Output()
 	if err == nil || len(out) != 0 || ctx.Err() != nil {
 		t.Fatalf("CPU frame got through the download-only route: output bytes=%d, error=%v, ctx=%v", len(out), err, ctx.Err())
+	}
+}
+
+func TestFFmpegGPUFirstProofKeepsTheFullPlaybackArm(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("this graph test uses an installed FFmpeg")
+	}
+	_, graph := (&ffmpegGPUDiagnostic{}).decoderArgs(nil, "format=nv12")
+	// Use a CPU input to test the topology only; the real playback arm
+	// retains hwdownload and rejects software frames in the test above.
+	graph = strings.Replace(graph, "hwdownload,format=nv12,", "", 1)
+	cmd := exec.CommandContext(t.Context(), ffmpeg, "-hide_banner", "-loglevel", "info",
+		"-f", "lavfi", "-i", "color=red:s=64x64:r=10:d=1", "-vf", graph,
+		"-c:v", "rawvideo", "-threads:v", "1", "-f", "rawvideo", "pipe:1")
+	var log strings.Builder
+	cmd.Stderr = &log
+	out, err := cmd.Output()
+	if err != nil || len(out) != 10*64*64*3/2 {
+		t.Fatalf("first-frame proof cut the playback arm: %d bytes, %v, %s", len(out), err, log.String())
+	}
+	if strings.Count(log.String(), "fmt:yuv420p") != 1 {
+		t.Fatal("expected exactly one source frame in the proof arm")
 	}
 }

@@ -39,12 +39,21 @@ func TestFFmpegHLSPreservesAudioOffsetAcrossBoundaryAndSeek(t *testing.T) {
 	}
 	server := httptest.NewServer(http.FileServer(http.Dir(dir)))
 	defer server.Close()
-	tools := ffmpegTools{decoder: decoder, probe: probe}
-	input := server.URL + "/index.m3u8"
+	for _, format := range []string{"BGRA", "NV12"} {
+		t.Run(format, func(t *testing.T) {
+			checkFFmpegAVOffset(t, ctx, server.URL, ffmpegTools{decoder: decoder, probe: probe, nv12: format == "NV12"})
+		})
+	}
+}
+
+func checkFFmpegAVOffset(t *testing.T, ctx context.Context, base string, tools ffmpegTools) {
+	t.Helper()
+	input := base + "/index.m3u8"
 	info, err := tools.mediaInfo(ctx, input)
 	if err != nil {
 		t.Fatal(err)
 	}
+	tools.matrix = info.matrix
 	for _, at := range []time.Duration{0, 1750 * time.Millisecond} {
 		t.Run(at.String(), func(t *testing.T) {
 			packets := make(chan ffmpegPacket, 2)

@@ -67,11 +67,13 @@ func (r *Renderer) surfaceView(img *scene.Image, s *scene.Surface) uintptr {
 			delete(r.images, img.ID())
 			return 0
 		}
+		countFixtureVideoUpload(img, img.W*img.H+2*cw*ch, 2)
 		t.ver = img.Version()
 		r.images[img.ID()] = t
 	} else if t.ver != img.Version() {
 		call(r.ctx, ctxUpdateSubresource, t.tex, 0, 0, uintptr(unsafe.Pointer(&s.Planes[0].Pix[0])), uintptr(s.Planes[0].Stride), 0)
 		call(r.ctx, ctxUpdateSubresource, t.chroma.tex, 0, 0, uintptr(unsafe.Pointer(&s.Planes[1].Pix[0])), uintptr(s.Planes[1].Stride), 0)
+		countFixtureVideoUpload(img, img.W*img.H+2*cw*ch, 2)
 		t.ver = img.Version()
 	}
 	t.lastFrame = r.frame

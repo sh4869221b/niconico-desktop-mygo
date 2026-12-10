@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/internal/media"
+	"github.com/egoist/mygo/internal/scene"
 )
 
 const (
@@ -28,6 +29,9 @@ type ffmpegAVI struct {
 	width, height  int
 	scale, rate    uint32
 	audio, flipped bool
+	nv12           bool
+	matrix         scene.YUVMatrix
+	stats          *FFmpegFixtureCounters
 	frame          int64
 }
 
@@ -142,12 +146,17 @@ func (a *ffmpegAVI) readHeader(header []byte) error {
 		case stream == 0 && len(desc) >= 32 && string(desc[:4]) == "vids" && len(format) >= 40:
 			a.scale, a.rate = le.Uint32(desc[20:]), le.Uint32(desc[24:])
 			w, h := int(int32(le.Uint32(format[4:]))), int(int32(le.Uint32(format[8:])))
-			a.flipped = h > 0
+			a.nv12 = string(desc[4:8]) == "NV12" && string(format[16:20]) == "NV12" && le.Uint16(format[14:]) == 12
+			if a.nv12 && (w%2 != 0 || h%2 != 0 || h < 0) {
+				return errFFmpegAVI
+			}
+			a.flipped = !a.nv12 && h > 0
 			if h < 0 {
 				h = -h
 			}
 			if w <= 0 || h <= 0 || w > 4096 || h > 4096 || w*h > 4096*2160 || a.scale == 0 ||
-				a.rate == 0 || uint64(a.rate) > 1000*uint64(a.scale) || le.Uint16(format[14:]) != 32 || le.Uint32(format[16:]) != 0 {
+				a.rate == 0 || uint64(a.rate) > 1000*uint64(a.scale) ||
+				(!a.nv12 && (le.Uint16(format[14:]) != 32 || le.Uint32(format[16:]) != 0)) {
 				return errFFmpegAVI
 			}
 			a.width, a.height = w, h
@@ -176,27 +185,26 @@ func (a *ffmpegAVI) packet() (ffmpegPacket, error) {
 		}
 		switch kind {
 		case "00dc", "00db":
-			if int(size) != a.width*a.height*4 {
+			expectedSize := a.width * a.height * 4
+			if a.nv12 {
+				expectedSize = a.width * a.height * 3 / 2
+			}
+			if int(size) != expectedSize {
 				return ffmpegPacket{}, errFFmpegAVI
 			}
 			pixels, err := a.read(size)
 			if err != nil {
 				return ffmpegPacket{}, err
 			}
+			if a.stats != nil {
+				a.stats.frames.Add(1)
+				a.stats.bytes.Add(int64(size))
+			}
 			frame := &ffmpegFrame{
-				at: time.Duration(float64(a.frame) * float64(time.Second) * float64(a.scale) / float64(a.rate)),
-				picture: media.Picture{W: a.width, H: a.height, RGBA: func(dst []byte) []byte {
-					if cap(dst) < len(pixels) {
-						dst = make([]byte, len(pixels))
-					} else {
-						dst = dst[:len(pixels)]
-					}
-					copy(dst, pixels)
-					return dst
-				}},
+				at:      time.Duration(float64(a.frame) * float64(time.Second) * float64(a.scale) / float64(a.rate)),
+				picture: a.picture(pixels),
 			}
 			a.frame++
-			a.rgba(pixels)
 			return ffmpegPacket{frame: frame}, nil
 		case "01wb":
 			if !a.audio || size == 0 || size > 65536 || size%ffmpegBlockAlign != 0 {
@@ -213,6 +221,50 @@ func (a *ffmpegAVI) packet() (ffmpegPacket, error) {
 			}
 		}
 	}
+}
+
+func (a *ffmpegAVI) picture(pixels []byte) media.Picture {
+	w, h, stats := a.width, a.height, a.stats
+	pic := media.Picture{W: w, H: h}
+	if a.nv12 {
+		luma := w * h
+		s := &scene.Surface{Format: scene.SurfaceNV12, Matrix: a.matrix, Planes: [2]scene.Plane{
+			{Pix: pixels[:luma:luma], Stride: w}, {Pix: pixels[luma:], Stride: w},
+		}}
+		pic.Surface = s
+		pic.RGBA = func(dst []byte) []byte {
+			if stats != nil {
+				start := time.Now()
+				defer func() {
+					stats.converts.Add(1)
+					stats.convertNS.Add(time.Since(start).Nanoseconds())
+				}()
+			}
+			return s.RGBA(dst, w, h)
+		}
+		return pic
+	}
+	if stats != nil {
+		start := time.Now()
+		a.rgba(pixels)
+		stats.converts.Add(1)
+		stats.convertNS.Add(time.Since(start).Nanoseconds())
+	} else {
+		a.rgba(pixels)
+	}
+	pic.RGBA = func(dst []byte) []byte {
+		if cap(dst) < len(pixels) {
+			dst = make([]byte, len(pixels))
+		} else {
+			dst = dst[:len(pixels)]
+		}
+		copy(dst, pixels)
+		if stats != nil {
+			stats.rgbaCopyBytes.Add(int64(len(pixels)))
+		}
+		return dst
+	}
+	return pic
 }
 
 func (a *ffmpegAVI) read(size uint32) ([]byte, error) {

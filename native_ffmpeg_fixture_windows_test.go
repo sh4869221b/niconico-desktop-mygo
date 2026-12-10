@@ -237,9 +237,15 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 						}
 					case "measure":
 						if at >= 5*time.Second {
+							if gpu != nil && gpu.transport != nil && measurement.firstCPU == nil {
+								t.Logf("stage=transport-start %s", gpu.transport())
+							}
 							children, err := fixtureChildren()
 							if err == nil {
 								err = measurement.sample(at, children, t.Logf)
+							}
+							if measurement.written && gpu != nil && gpu.transport != nil {
+								t.Logf("stage=transport-end %s", gpu.transport())
 							}
 							if err != nil || measurement.written {
 								requestClose(err)
@@ -311,6 +317,9 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 	}
 	if !reachedPlayback {
 		t.Fatal("the fixture window closed before playback advanced")
+	}
+	if gpu != nil && gpu.transport != nil {
+		t.Logf("stage=transport-total %s", gpu.transport())
 	}
 	if gpu != nil && !gpu.rendered {
 		t.Fatal("the rendering path was not observed")

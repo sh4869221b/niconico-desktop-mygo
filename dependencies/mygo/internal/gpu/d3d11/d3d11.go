@@ -959,6 +959,7 @@ func (r *Renderer) imageView(img *scene.Image) (view uintptr) {
 		if err := r.newTexture(t, img.W, img.H, formatR8G8B8A8Unorm, pix, 4); err != nil {
 			return 0
 		}
+		countFixtureVideoUpload(img, img.W*img.H*4, 1)
 		t.ver = img.Version()
 		r.images[img.ID()] = t
 		img.Uploaded()
@@ -967,12 +968,14 @@ func (r *Renderer) imageView(img *scene.Image) (view uintptr) {
 			if err := r.newTexture(t, img.W, img.H, formatR8G8B8A8Unorm, pix, 4); err != nil {
 				return 0
 			}
+			countFixtureVideoUpload(img, img.W*img.H*4, 1)
 			t.ver = img.Version()
 			img.Uploaded()
 		}
 	} else if t.ver != img.Version() {
 		if pix := img.Pixels(); pix != nil {
 			call(r.ctx, ctxUpdateSubresource, t.tex, 0, 0, uintptr(unsafe.Pointer(&pix[0])), uintptr(img.W*4), 0)
+			countFixtureVideoUpload(img, img.W*img.H*4, 1)
 			t.ver = img.Version()
 			img.Uploaded()
 		}

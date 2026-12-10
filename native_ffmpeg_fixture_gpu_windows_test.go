@@ -5,8 +5,9 @@ package main
 import "sync/atomic"
 
 type gpuFixture struct {
-	required bool
-	proven   atomic.Int32
-	rendered bool
-	arm      func()
+	required  bool
+	proven    atomic.Int32
+	rendered  bool
+	arm       func()
+	transport func() string
 }

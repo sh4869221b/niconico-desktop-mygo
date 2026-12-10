@@ -278,7 +278,9 @@ func (e *ffmpegEngine) decode(ctx context.Context, run, previous *ffmpegRun, at 
 	finished := make(chan struct{})
 	var readErr error
 	go func() {
-		readErr = e.tools.read(ctx, e.input, at, rate, info.fps, packets, format)
+		tools := e.tools
+		tools.matrix = info.matrix
+		readErr = tools.read(ctx, e.input, at, rate, info.fps, packets, format)
 		close(finished)
 		close(format)
 		close(packets)
@@ -287,7 +289,7 @@ func (e *ffmpegEngine) decode(ctx context.Context, run, previous *ffmpegRun, at 
 		run.cancel()
 		<-finished // the child has been reaped even after cancellation
 	}()
-	session := ffmpegPlayback{openAudio: func() (ffmpegAudio, error) { return e.audio(ctx) }, output: packets}
+	session := ffmpegPlayback{openAudio: func() (ffmpegAudio, error) { return e.audio(ctx) }, output: packets, stats: e.tools.stats}
 	defer session.closeAudio()
 	select {
 	case f, ok := <-format:
@@ -374,11 +376,17 @@ func (e *ffmpegEngine) publish(run *ffmpegRun, at time.Duration, state media.Sta
 	}
 	wake := e.wake
 	changed := e.state != state || f != nil
+	if stats := e.tools.stats; stats != nil && state == media.Buffering && e.state != media.Buffering && e.taken != nil && e.playing {
+		stats.buffering.Add(1)
+	}
 	e.state, e.err, e.position = state, err, at
 	if e.info.duration > 0 {
 		e.position = min(e.position, e.info.duration)
 	}
 	if f != nil {
+		if stats := e.tools.stats; stats != nil && e.frame != nil && e.taken != e.frame {
+			stats.replaced.Add(1)
+		}
 		e.frame = f
 	}
 	e.mu.Unlock()

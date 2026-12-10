@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/egoist/mygo/internal/gpu/d3d11"
 	"github.com/egoist/mygo/internal/gpu/d3d11/device"
 	"github.com/egoist/mygo/internal/media"
 	"github.com/egoist/mygo/internal/scene"
@@ -21,6 +22,7 @@ var ffmpegFixtureVideo struct {
 // ObserveFFmpegFixtureRenderer reports the renderer when the fixture's
 // picture reaches it. It is installed only by a tagged synthetic test.
 func ObserveFFmpegFixtureRenderer(observe func(string)) {
+	d3d11.ResetFixtureVideoUploads()
 	ffmpegFixtureVideo.observe = observe
 	ffmpegFixtureVideo.bitmap = nil
 	ffmpegFixtureVideo.renderer = nil
@@ -32,9 +34,14 @@ func observeFFmpegFixturePicture(b *Bitmap, pic media.Picture) {
 		return
 	}
 	ffmpegFixtureVideo.bitmap = b
+	d3d11.TrackFixtureVideoImage(b.img)
 	ffmpegFixtureVideo.memory = "cpu-bgra"
-	if pic.Surface != nil && pic.Surface.Native != 0 {
-		ffmpegFixtureVideo.memory = "d3d11-shared-texture"
+	if pic.Surface != nil {
+		if pic.Surface.Native != 0 {
+			ffmpegFixtureVideo.memory = "d3d11-shared-texture"
+		} else if pic.Surface.Format == scene.SurfaceNV12 {
+			ffmpegFixtureVideo.memory = "cpu-nv12"
+		}
 	}
 }
 
@@ -76,3 +83,5 @@ func observeFFmpegFixtureRenderer(h *windowHost, s *scene.Scene) {
 		return
 	}
 }
+
+func FFmpegFixtureVideoUploads() (int64, int64) { return d3d11.FixtureVideoUploads() }

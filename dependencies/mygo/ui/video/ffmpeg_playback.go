@@ -18,6 +18,7 @@ type ffmpegPlayback struct {
 	openAudio func() (ffmpegAudio, error)
 	output    <-chan ffmpegPacket
 	audio     ffmpegAudio
+	stats     *FFmpegFixtureCounters
 
 	interval, pos, videoEnd time.Duration
 	frames                  [ffmpegFrameQueue]*ffmpegFrame
@@ -73,6 +74,9 @@ func (s *ffmpegPlayback) advance(now time.Time, playing bool, gain float64) (*ff
 	var frame *ffmpegFrame
 	if playing {
 		for s.frameCount > 0 && s.frames[0].at <= s.pos {
+			if s.stats != nil && frame != nil {
+				s.stats.late.Add(1)
+			}
 			frame = s.popFrame()
 		}
 	}
@@ -147,6 +151,9 @@ func (s *ffmpegPlayback) advanceAudio(playing bool, gain float64) error {
 			return nil
 		}
 		if s.submitted > 0 {
+			if s.stats != nil {
+				s.stats.underruns.Add(1)
+			}
 			// WASAPI's clock still runs through silence. Rebase it before
 			// sending the next real sample after an underrun.
 			if s.audioStarted {

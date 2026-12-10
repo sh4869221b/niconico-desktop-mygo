@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/egoist/mygo/internal/scene"
 )
 
 type ffmpegOutputFormat struct {
@@ -25,6 +27,9 @@ type ffmpegOutputFormat struct {
 type ffmpegTools struct {
 	decoder, probe string
 	gpu            *ffmpegGPUDiagnostic
+	nv12           bool
+	matrix         scene.YUVMatrix
+	stats          *FFmpegFixtureCounters
 }
 
 func isFFmpegLoopback(input string) bool {
@@ -62,6 +67,7 @@ var ffmpegHTTP = []string{"-max_alloc", "100663296", "-protocol_whitelist", "htt
 type ffmpegMediaInfo struct {
 	duration time.Duration
 	fps      string
+	matrix   scene.YUVMatrix
 }
 
 func (t ffmpegTools) mediaInfo(ctx context.Context, input string) (ffmpegMediaInfo, error) {
@@ -69,7 +75,7 @@ func (t ffmpegTools) mediaInfo(ctx context.Context, input string) (ffmpegMediaIn
 	defer cancel()
 	info := ffmpegMediaInfo{fps: "30"}
 	args := append([]string{"-v", "error"}, ffmpegHTTP...)
-	args = append(args, "-select_streams", "v:0", "-show_entries", "format=duration:stream=r_frame_rate", "-of", "json", input)
+	args = append(args, "-select_streams", "v:0", "-show_entries", "format=duration:stream=r_frame_rate,color_space,color_range", "-of", "json", input)
 	cmd := ffmpegCommand(ctx, t.probe, args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -87,7 +93,9 @@ func (t ffmpegTools) mediaInfo(ctx context.Context, input string) (ffmpegMediaIn
 	var data struct {
 		Format  struct{ Duration string }
 		Streams []struct {
-			FPS string `json:"r_frame_rate"`
+			FPS   string `json:"r_frame_rate"`
+			Space string `json:"color_space"`
+			Range string `json:"color_range"`
 		}
 	}
 	if readErr != nil || len(out) > limit || waitErr != nil || json.Unmarshal(out, &data) != nil || len(data.Streams) == 0 {
@@ -97,6 +105,13 @@ func (t ffmpegTools) mediaInfo(ctx context.Context, input string) (ffmpegMediaIn
 		info.duration = time.Duration(seconds * float64(time.Second))
 	}
 	if len(data.Streams) > 0 {
+		if t.nv12 {
+			var err error
+			info.matrix, err = ffmpegNV12Matrix(data.Streams[0].Space, data.Streams[0].Range)
+			if err != nil {
+				return info, err
+			}
+		}
 		numerator, denominator, _ := strings.Cut(data.Streams[0].FPS, "/")
 		n, nErr := strconv.ParseUint(numerator, 10, 31)
 		d, dErr := strconv.ParseUint(denominator, 10, 31)
@@ -113,7 +128,11 @@ func (t ffmpegTools) read(ctx context.Context, input string, at time.Duration, r
 		level = "info"
 	}
 	args := append([]string{"-v", level, "-nostdin", "-nostats", "-xerror"}, ffmpegHTTP...)
-	videoFilter := "fps=" + fps + ":start_time=0,format=bgra"
+	pix := "bgra"
+	if t.nv12 {
+		pix = "nv12"
+	}
+	videoFilter := "fps=" + fps + ":start_time=0,format=" + pix
 	audioFilter := "aresample=async=1000:first_pts=0"
 	if at > 0 {
 		// The HLS demuxer in FFmpeg 7.1 can skip a segment's initial
@@ -146,7 +165,11 @@ func (t ffmpegTools) read(ctx context.Context, input string, at time.Duration, r
 	// the muxer waiting for both streams instead of flushing one ahead.
 	args = append(args, "-i", input, "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-map_metadata", "-1",
 		"-vf", videoFilter, "-af", audioFilter, "-c:v", "rawvideo", "-threads:v", "1", "-c:a", "pcm_s16le",
-		"-ac", "2", "-ar", "48000", "-max_interleave_delta", "0", "-flush_packets", "1", "-f", "avi", "pipe:1")
+		"-ac", "2", "-ar", "48000", "-max_interleave_delta", "0", "-flush_packets", "1")
+	if t.nv12 {
+		args = append(args, "-vtag", "NV12")
+	}
+	args = append(args, "-f", "avi", "pipe:1")
 	processCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := ffmpegCommand(processCtx, t.decoder, args...)
@@ -172,7 +195,7 @@ func (t ffmpegTools) read(ctx context.Context, input string, at time.Duration, r
 			return nil
 		}
 	}
-	parseErr := readFFmpegOutput(ctx, stdout, packets, format, confirm)
+	parseErr := t.readOutput(ctx, stdout, packets, format, confirm)
 	if !errors.Is(parseErr, io.EOF) {
 		cancel()
 	}
@@ -193,11 +216,15 @@ func (t ffmpegTools) read(ctx context.Context, input string, at time.Duration, r
 	return parseErr
 }
 
-func readFFmpegOutput(ctx context.Context, stdout io.Reader, packets chan<- ffmpegPacket, format chan<- ffmpegOutputFormat, confirm func() error) error {
+func (t ffmpegTools) readOutput(ctx context.Context, stdout io.Reader, packets chan<- ffmpegPacket, format chan<- ffmpegOutputFormat, confirm func() error) error {
 	a, err := openFFmpegAVI(stdout)
 	if err != nil {
 		return err
 	}
+	if a.nv12 != t.nv12 {
+		return errFFmpegAVI
+	}
+	a.matrix, a.stats = t.matrix, t.stats
 	if confirm != nil {
 		if err := confirm(); err != nil {
 			return err

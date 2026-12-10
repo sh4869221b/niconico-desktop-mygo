@@ -56,6 +56,11 @@ func (s *ffmpegTestAudio) write(pcm []byte, _ float64) error {
 func (s *ffmpegTestAudio) close() { s.closes.Add(1) }
 
 func TestFFmpegHLSFirstPictureLatestSeekAndRelease(t *testing.T) {
+	t.Run("BGRA", func(t *testing.T) { testFFmpegHLSSeekAndRelease(t, false) })
+	t.Run("NV12", func(t *testing.T) { testFFmpegHLSSeekAndRelease(t, true) })
+}
+
+func testFFmpegHLSSeekAndRelease(t *testing.T, nv12 bool) {
 	decoder, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		t.Skip("ffmpeg is needed for the synthetic HLS test")
@@ -100,7 +105,7 @@ func TestFFmpegHLSFirstPictureLatestSeekAndRelease(t *testing.T) {
 		server.Close()
 	}()
 	var starts, closes atomic.Int32
-	engine := newFFmpegEngine(t.Context(), server.URL+"/index.m3u8", ffmpegTools{decoder: decoder, probe: probe}, func(context.Context) (ffmpegAudio, error) {
+	engine := newFFmpegEngine(t.Context(), server.URL+"/index.m3u8", ffmpegTools{decoder: decoder, probe: probe, nv12: nv12}, func(context.Context) (ffmpegAudio, error) {
 		return &ffmpegTestAudio{starts: &starts, closes: &closes}, nil
 	})
 	p := ui.NewEngineVideoPlayer(engine)
