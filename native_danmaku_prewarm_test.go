@@ -51,7 +51,8 @@ func TestDanmakuPrewarmKeepsRenderedFrames(t *testing.T) {
 			r.H = 160
 		case 15:
 			cues = cues[50:]
-			control.cuesChanged, candidate.cuesChanged = true, true
+			control.invalidateLayout()
+			candidate.invalidateLayout()
 		}
 		view.Frame()
 		selected = &control
@@ -116,6 +117,7 @@ func TestDanmakuInvalidationDiscardsPendingPaint(t *testing.T) {
 		{"seek", func(n *nativePlayer) { n.seek(time.Second, "test") }},
 		{"NG edit", func(n *nativePlayer) { n.applyCommentNG(nil) }},
 		{"display setting", func(n *nativePlayer) { (&browser{}).applyNativeDisplay(n, true) }},
+		{"font size", func(n *nativePlayer) { n.danmaku.setFontSize(39) }},
 		{"video switch", func(n *nativePlayer) { (&playerWindow{native: n}).stopNative() }},
 		{"DPI change", func(n *nativePlayer) { n.danmaku.prewarm.setScale(1.5) }},
 	} {

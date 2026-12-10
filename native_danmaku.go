@@ -37,7 +37,7 @@ var commentColors = map[string]uint32{
 }
 
 func parseCommentStyle(commands []string) commentStyle {
-	s := commentStyle{size: 26, rgb: 0xffffff}
+	s := commentStyle{size: defaultDanmakuFontSize, rgb: 0xffffff}
 	var position, size, color bool
 	for _, raw := range commands {
 		cmd := strings.ToLower(strings.TrimSpace(raw))
@@ -201,6 +201,7 @@ type commentMeasure struct {
 
 type danmakuOverlay struct {
 	width, height float32
+	fontSize      danmakuFontSize
 	// The last video time and next comment allow incremental playback. On a seek,
 	// prime the lanes from earlier comments instead of depending on wall-clock time.
 	last     int64
@@ -211,8 +212,22 @@ type danmakuOverlay struct {
 	// A DPI transition can precede the resize notification. Preserve the
 	// current lanes until geometry changes, then discard the old dimensions.
 	metricsScaleChanged bool
-	cuesChanged         bool
+	layoutDirty         bool
 	prewarm             danmakuPrewarm
+}
+
+func (d *danmakuOverlay) invalidateLayout() {
+	d.prewarm.reset()
+	d.layoutDirty = true
+}
+
+func (d *danmakuOverlay) setFontSize(size danmakuFontSize) {
+	if d.fontSize.effective() == size.effective() {
+		return
+	}
+	d.fontSize = size
+	clear(d.measures)
+	d.invalidateLayout()
 }
 
 // The official player lets comments cross the letterbox bars of a narrow
@@ -237,9 +252,9 @@ func (d *danmakuOverlay) draw(ctx *ui.Context, r ui.Rect, comments []danmakuCue,
 		}
 		d.metricsScaleChanged = false
 	}
-	if resized || d.cuesChanged || ms < d.last || ms-d.last >= scrollLifetime {
+	if resized || d.layoutDirty || ms < d.last || ms-d.last >= scrollLifetime {
 		d.prewarm.reset()
-		d.cuesChanged = false
+		d.layoutDirty = false
 		d.width, d.height = r.W, r.H
 		d.lanes.reset(r.H)
 		clear(d.active)
@@ -338,7 +353,8 @@ func (d *danmakuOverlay) measure(c danmakuCue) commentMeasure {
 }
 
 func (d *danmakuOverlay) measureUncached(key commentMeasureKey) commentMeasure {
-	size := max(6, key.size*d.height/360)
+	sizeAt360 := key.size * float32(d.fontSize.effective()) / defaultDanmakuFontSize
+	size := max(6, sizeAt360*d.height/360)
 	font := ui.Font{Family: "Arial", Size: size, Weight: 700, Lang: "ja", LineHeight: 1.15}
 	width, height := ui.ShapeText(key.body, font, 0).Size()
 	if key.fixed {
