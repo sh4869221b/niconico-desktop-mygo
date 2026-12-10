@@ -52,3 +52,19 @@ jobs:
       - name: Exercise the stock Media Foundation regression tests
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: go test -mod=readonly -v github.com/egoist/mygo/ui/video
+      - name: Exercise the generated HLS through the actual player window
+        shell: pwsh
+        run: |
+          foreach ($case in @('balanced', 'timestamp-reset')) {
+            $out = Join-Path $env:RUNNER_TEMP "$case.fixture.json"
+            $err = Join-Path $env:RUNNER_TEMP "$case.fixture.stderr"
+            $process = Start-Process -FilePath "$env:RUNNER_TEMP/fixture.exe" -ArgumentList '--libmpv-fixture', $case -PassThru -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError $err
+            if (-not $process.WaitForExit(70000)) {
+              $process.Kill()
+              throw "$case did not exit within the external deadline"
+            }
+            $receipt = Get-Content -Raw $out | ConvertFrom-Json
+            if ($null -eq $receipt -or $receipt.Case -ne $case) { throw "$case did not produce its fixture receipt" }
+            $receipt | ConvertTo-Json -Compress
+            if ($process.ExitCode -ne 0 -or -not $receipt.Pass) { throw "$case stopped at $($receipt.Stop) with end class $($receipt.EndClass)" }
+          }
