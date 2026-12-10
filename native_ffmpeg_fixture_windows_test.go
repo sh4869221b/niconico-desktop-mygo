@@ -25,26 +25,34 @@ import (
 // TestFFmpegPlaybackFixture enters the regular native player with an
 // isolated browser state. Only the upstream source/catalog come from fixtures.
 func TestFFmpegPlaybackFixture(t *testing.T) {
+	testFFmpegPlaybackFixture(t, nil)
+}
+
+func testFFmpegPlaybackFixture(t *testing.T, guest *guestPlaybackFixture) {
+	t.Helper()
 	root := os.Getenv("MYGO_FFMPEG_FIXTURE_DIR")
-	if root == "" {
-		t.Skip("set MYGO_FFMPEG_FIXTURE_DIR to the generated synthetic media directory")
-	}
-	if !filepath.IsAbs(root) {
-		t.Fatal("fixture directory must be absolute")
-	}
 	set := os.Getenv("MYGO_FFMPEG_FIXTURE_SET")
-	if set != "" && set != "offset" && set != "silent" && !fixtureLongSet(set) {
-		t.Fatal("fixture set must be unset, offset, silent, long, or long-offset")
-	}
 	duration := 20 * time.Second
-	if fixtureLongSet(set) {
-		duration = 180 * time.Second
-	}
-	for _, q := range []string{"economy", "high"} {
-		p := filepath.Join(root, set, q, "index.m3u8")
-		if stat, err := os.Stat(p); err != nil || !stat.Mode().IsRegular() {
-			t.Fatalf("generate the synthetic fixture first (%s)", q)
+	if guest == nil || guest.local {
+		if root == "" {
+			t.Skip("optional playback fixture requires MYGO_FFMPEG_FIXTURE_DIR")
 		}
+		if set != "" && set != "offset" && set != "silent" && !fixtureLongSet(set) {
+			t.Fatal("fixture set must be unset, offset, silent, long, or long-offset")
+		}
+		if fixtureLongSet(set) {
+			duration = 180 * time.Second
+		}
+		for _, q := range []string{"economy", "high"} {
+			p := filepath.Join(root, set, q, "index.m3u8")
+			if stat, err := os.Stat(p); err != nil || !stat.Mode().IsRegular() {
+				t.Fatalf("generate the synthetic fixture first (%s)", q)
+			}
+		}
+	} else {
+		// A bounded guest run measures 5–15 s, then seeks near the end.
+		duration = 90 * time.Second
+		set = ""
 	}
 	backend := nativeBackendSettings{}
 	if executable := os.Getenv("MYGO_FFMPEG_FIXTURE_EXECUTABLE"); executable != "" {
@@ -56,6 +64,9 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 	mode := os.Getenv("MYGO_FFMPEG_FIXTURE_MODE")
 	if mode != "" && mode != "end" && mode != "paused-close" && mode != "measure" && mode != "gpu-reject" && mode != "gpu-seek" && mode != "transport-seek" && mode != "transport-quality" && !fixtureAVMode(mode) {
 		t.Fatal("fixture mode must be unset, end, paused-close, measure, gpu-reject, gpu-seek, transport-seek, transport-quality, avsync, or present-only")
+	}
+	if guest != nil {
+		mode = "guest"
 	}
 	quality := qualityEconomy
 	switch os.Getenv("MYGO_FFMPEG_FIXTURE_QUALITY") {
@@ -69,6 +80,20 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 	probe := openFixtureAV(t, mode, set)
 	if probe != nil {
 		defer probe.stop()
+	}
+	if guest != nil {
+		path := "mf-system-auto"
+		queue := "unavailable"
+		if backend.kind == nativeBackendFFmpeg {
+			path, queue = "ffmpeg-cpu", "ffmpeg-wasapi"
+			if guest.local && os.Getenv("MYGO_FFMPEG_FIXTURE_AUDIO_CLOCK") == "simulated" {
+				queue = "ffmpeg-simulated"
+			}
+			if gpu != nil && gpu.required {
+				path = "ffmpeg-d3d11va-required"
+			}
+		}
+		t.Logf("stage=guest-mode decode_path=%s mf_hardware=unverified audio_queue=%s", path, queue)
 	}
 	var rejected, seekRequested, seekLanded bool
 	var qualityOld *nativePlayer
@@ -100,7 +125,30 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 			playMode: nativePlayback, nativeQuality: quality, nativeBackend: backend,
 			historyDisabled: true, nativeVolume: 30, nativeDisplay: nativeDisplayPreferences{Danmaku: "show"},
 		}
-		b.nativeRelayResolver = func(ctx context.Context, _ screenRoute, _ *http.Cookie, q streamQuality, opaque bool) (nativeSource, string, *hlsRelay, error) {
+		if guest != nil {
+			b.nativeDisplay = nativeDisplayPreferences{Danmaku: "hide", HideComments: true}
+		}
+		b.nativeRelayResolver = func(ctx context.Context, route screenRoute, _ *http.Cookie, q streamQuality, opaque bool) (nativeSource, string, *hlsRelay, error) {
+			if guest != nil && !guest.local {
+				source, local, relay, err := resolveGuestFixture(ctx, route, q)
+				if err != nil {
+					t.Logf("stage=guest-resolve outcome=unavailable http_status=%s", guestHTTPError(err))
+					return nativeSource{}, "", nil, errors.New("guest authorization unavailable")
+				}
+				guest.track = guestTrackKey(source.watch, q)
+				// Keep titles and secondary metadata out of the guest arm.
+				source.title = "公開動画・ゲスト比較"
+				source.watch = watchData{}
+				guest.traffic.watch(relay)
+				relaysMu.Lock()
+				relays = append(relays, relay.host)
+				relaysMu.Unlock()
+				return source, local, relay, nil
+			}
+			if guest != nil {
+				opaque = true
+				guest.track = "local-control"
+			}
 			folder := "economy"
 			if q == qualityHigh {
 				folder = "high"
@@ -122,13 +170,21 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 					return files.RoundTrip(r)
 				})
 			}
+			if err == nil && guest != nil {
+				guest.traffic.watch(relay)
+			}
 			return source, local, relay, err
 		}
 		b.catalog.http = &http.Client{Transport: streamTransportFunc(func(*http.Request) (*http.Response, error) {
 			const metadata = `<nicovideo_thumb_response status="ok"><thumb><title>Synthetic HLS</title></thumb></nicovideo_thumb_response>`
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(metadata))}, nil
 		})}
-		route := routeFor(home + "watch/sm9")
+		id := "sm9"
+		if guest != nil {
+			id = guest.videoID
+			guest.opened = time.Now()
+		}
+		route := routeFor(home + "watch/" + id)
 		b.showPlayer(route.target, route, nativePlayback, "")
 		p := b.player
 		p.win.OnClose(func(*mygo.CloseEvent) {
@@ -181,13 +237,16 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 								rejected = true
 								t.Log("stage=gpu-unavailable-explicit")
 								requestClose(nil)
+							} else if guest != nil {
+								t.Log("stage=guest-result outcome=source-or-start-unavailable")
+								requestClose(errors.New("guest source or decoder startup unavailable"))
 							} else {
 								requestClose(errors.New(n.status))
 							}
 						}
 						return
 					}
-					if staged != n && n.commentGeneration > 0 && !n.commentsLoading {
+					if guest == nil && staged != n && n.commentGeneration > 0 && !n.commentsLoading {
 						var rows []timedComment
 						delay := int64(0)
 						if set == "offset" || set == "long-offset" {
@@ -205,7 +264,12 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 					s := n.stream
 					at := s.Position()
 					if mode != "" && s.Err() != nil {
-						requestClose(s.Err())
+						err := s.Err()
+						if guest != nil {
+							t.Log("stage=guest-result outcome=decoder-error")
+							err = errors.New("guest decoder failed")
+						}
+						requestClose(err)
 						return
 					}
 					if !reachedPlayback && !startupReported && time.Now().After(startupReport) {
@@ -223,6 +287,8 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 						t.Logf("stage=playback-ended position=%v duration=%v", at, s.Duration())
 					}
 					switch mode {
+					case "guest":
+						guest.tick(t, n, gpu, requestClose)
 					case "gpu-reject":
 						if reachedPlayback {
 							requestClose(errors.New("GPU requirement was not enforced"))
@@ -450,6 +516,12 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 			t.Fatal("strict D3D11VA did not fail explicitly")
 		}
 		return
+	}
+	if guest != nil {
+		t.Logf("stage=guest-total %s", guest.traffic.totals())
+		if !guest.measured || !guest.resumed || !ended {
+			t.Fatal("guest comparison did not complete")
+		}
 	}
 	if !reachedPlayback {
 		t.Fatal("the fixture window closed before playback advanced")

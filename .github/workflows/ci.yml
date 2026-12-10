@@ -274,6 +274,53 @@ jobs:
           name: ${{ github.head_ref == 'codex/mygo-ffmpeg-split-audio' && 'MyGo-D3D11VA-Split-PCM-fixture-win-x64' || 'MyGo-D3D11VA-NV12-fixture-win-x64' }}
           path: gpu-fixture/
           if-no-files-found: error
+  guest-fixture:
+    if: github.event_name == 'pull_request' && github.head_ref == 'codex/mygo-guest-backend-diagnostics'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      CGO_ENABLED: "0"
+      GOARCH: amd64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+      - name: Build and hash the guest-only fixture
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory guest-fixture | Out-Null
+          go test -mod=readonly -trimpath -tags 'mygo_measure58,mygo_ffmpeg_gpu' -c -o guest-fixture/mygo-guest-fixture.test.exe .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item tools/ffmpeg_experiment/Run-MyGoGuestComparison.ps1 guest-fixture
+          Copy-Item docs/experiments/mygo-guest-backends.md guest-fixture/README.md
+          Get-ChildItem guest-fixture -File | Sort-Object Name | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)"
+          } | Set-Content guest-fixture/SHA256SUMS.txt -Encoding ascii
+          Get-Content guest-fixture/SHA256SUMS.txt
+      - name: Run all three guest-fixture paths on local synthetic controls
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'mygo-guest-fixture'
+          New-Item -ItemType Directory $root | Out-Null
+          $archive = Join-Path $root 'ffmpeg-essentials.7z'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/8.0/ffmpeg-8.0-essentials_build.7z' -OutFile $archive
+          $expected = '9de2f6b3eaa5e42054a4bc78ba379887ccbfd05bd02cb3233a1582de22db350a'
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) { throw 'FFmpeg fixture dependency checksum mismatch.' }
+          & 7z x $archive "-o$root" -y | Out-Null
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $ffmpeg = Join-Path $root 'ffmpeg-8.0-essentials_build/bin/ffmpeg.exe'
+          $media = Join-Path $root 'media'
+          python ./tools/ffmpeg_experiment/fixture.py $media --ffmpeg $ffmpeg --tone-amplitude 0.36
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python ./tools/ffmpeg_experiment/fixture.py $media --ffmpeg $ffmpeg --video-only
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & ./guest-fixture/Run-MyGoGuestComparison.ps1 -VideoId sm9 -FFmpeg $ffmpeg -Cpu -Quality high -LocalFixtureDir $media
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: MyGo-Guest-Backend-Comparison-win-x64
+          path: guest-fixture/
+          if-no-files-found: error
   release:
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.tag != '')
     needs: windows
