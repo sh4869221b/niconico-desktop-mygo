@@ -12,6 +12,23 @@ FFmpeg の `stage=hardware-decode` は DXGI の指定アダプターを事前確
 
 `ffmpeg -hwaccels` はビルドが持つ実装の一覧です。指定アダプターの不在、ソフトウェアアダプター、D3D11 面を確認できない場合は、独自プレーヤーに `D3D11VA 必須` のエラーを表示します。NV12 に転送できる H.264 8-bit 素材を対象にしています。`hwdownload` はハードウェア入力を要求し、ソフトウェア形式の入力から AVI を開始しません。DXVA2 は今回の比較対象に含めていません。 [FFmpeg の CLI・ハードウェア指定](https://ffmpeg.org/ffmpeg.html) · [hwdownload の実装](https://github.com/FFmpeg/FFmpeg/blob/n7.1.1/libavfilter/vf_hwdownload.c) · [D3D11VA のデバイス選択と転送](https://github.com/FFmpeg/FFmpeg/blob/n7.1.1/libavutil/hwcontext_d3d11va.c)
 
+## 既知の成立条件と CLI の事前確認
+
+実機担当の確認では、Scoop の FFmpeg `n7.1.1-57-g1b48158a23-20250901` と Intel(R) Graphics ドライバー `32.0.101.5813` で、合成の 1280×720・60 fps、H.264 High の fMP4 HLS が D3D11VA で成立しました。CLI の復号器初期化と `pixfmt:d3d11` を確認し、NV12 への転送を必須にした状態で 180 フレーム、復号エラー 0 でした。MyGo の統合経路と GPU 面を維持する経路は別の試験です。
+
+この枝が照合するログも含めて再確認する場合は、用意したローカル合成ファイルを使用します。`$adapter` は比較対象の DXGI アダプター番号、`$media` は合成素材フォルダーです。
+
+```powershell
+& $ffmpeg -hide_banner -loglevel info -xerror -nostats -init_hw_device "d3d11va=mygo:$adapter" `
+  -hwaccel d3d11va -hwaccel_device mygo -hwaccel_output_format d3d11 -c:v h264 `
+  -i (Join-Path $media 'high/index.m3u8') -map '0:v:0' -an `
+  -vf 'showinfo@mygo_hw=checksum=0,hwdownload,format=nv12' -frames:v 180 -f null -
+```
+
+`Using device` の PCI ID と `showinfo@mygo_hw` のフレーム行の `fmt:d3d11` を確認します。ここでの出力先は確認用の null です。実アプリ側の AVI、描画・弾幕、シーク、終了は下の手順で確かめます。
+
+#198 の QPC 同期試験は CPU 復号版の別基準です。実機担当の合成振幅 0.36 の試験で、音声開始と映像提出の差の中央値は通常 24.663 ms、250 ms 遅延素材 280.681 ms、176.75 秒シーク後 22.710 ms でした。既定振幅 0.18 はその環境の検出閾値に届きませんでした。同期比較を繰り返す場合は両方式で同一の振幅 0.36 の合成入力を使い、振幅と検出条件を記録します。この枝の素材・検出器の既定値は変更していません。
+
 ## 同じ H.264/AAC で比較
 
 GitHub Actions の `MyGo-D3D11VA-gpu-fixture-win-x64` を展開し、[従来の合成素材の準備と隔離プロファイル](installed-ffmpeg.md) に従います。既に入っている `ffmpeg.exe` と同じフォルダーの `ffprobe.exe` を使います。比較では音声付きの通常素材を指定します。
