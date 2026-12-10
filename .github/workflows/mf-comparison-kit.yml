@@ -60,14 +60,20 @@ jobs:
           "source_commit=$env:GITHUB_SHA" | Set-Content (Join-Path $kit 'BUILD.txt') -Encoding ascii
           python -B (Join-Path $kit 'mf_compare_kit.py') seal $kit
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $exeHash = python -B (Join-Path $kit 'mf_compare_kit.py') verify $kit
+          python -B (Join-Path $kit 'mf_compare_kit.py') verify $kit
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $zipName = 'MyGo-MF-comparison-win-x64.zip'
           $zip = Join-Path $out $zipName
           Compress-Archive -Path "$kit/*" -DestinationPath $zip
+          $unpacked = Join-Path $env:RUNNER_TEMP 'mf-kit-verification'
+          Expand-Archive -LiteralPath $zip -DestinationPath $unpacked
+          $exeHash = python -B (Join-Path $kit 'mf_compare_kit.py') verify $unpacked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $zipHash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
           "$zipHash  $zipName" | Set-Content (Join-Path $out 'KIT-SHA256.txt') -Encoding ascii
           Copy-Item (Join-Path $kit 'SHA256SUMS.txt') $out
+          Write-Output "$exeHash"
+          Write-Output "$zipHash  $zipName"
           "Source: $env:GITHUB_SHA`n`n``````text`n$exeHash`n$zipHash  $zipName`n``````" >> $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
