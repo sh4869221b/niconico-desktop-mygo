@@ -17,6 +17,7 @@ type FFmpegFixtureOptions struct {
 	NV12, ProofAll  bool
 	Stats           *FFmpegFixtureCounters
 	ObserveHardware func(string)
+	ObserveStartup  func(string)
 }
 
 // OpenFFmpegFixture is linked only by the synthetic Windows fixture.
@@ -56,6 +57,7 @@ func OpenFFmpegFixture(ctx context.Context, input, executable string, options FF
 		}
 	}
 	e := newFFmpegEngine(ctx, input, tools, openFFmpegWASAPI)
+	e.startup = options.ObserveStartup
 	e.workers = &ffmpegWindowsWorkers
 	return ui.NewEngineVideoPlayer(e), nil
 }

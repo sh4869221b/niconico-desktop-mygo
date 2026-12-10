@@ -192,7 +192,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $bin = Join-Path $root 'ffmpeg-8.0-essentials_build/bin'
           $env:Path = "$bin;$env:Path"
-          go test -mod=readonly -count=1 -v github.com/egoist/mygo/ui/video -run '^TestFFmpeg(GPU|HLS|720p60|NV12)'
+          go test -mod=readonly -count=1 -v github.com/egoist/mygo/ui/video -run '^TestFFmpeg(GPU|HLS|720p60|NV12|AudioUnderrun)'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $env:APPDATA = $env:LOCALAPPDATA = Join-Path $root 'profile'
           New-Item -ItemType Directory $env:APPDATA | Out-Null
@@ -216,6 +216,7 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
           $env:MYGO_FFMPEG_FIXTURE_MODE = 'transport-seek'
+          $env:MYGO_FFMPEG_FIXTURE_TRACE = '1'
           & ./gpu-fixture/mygo-ffmpeg-gpu-fixture.test.exe @testArgs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
   release:

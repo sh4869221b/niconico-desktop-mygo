@@ -30,6 +30,7 @@ type ffmpegTools struct {
 	nv12           bool
 	matrix         scene.YUVMatrix
 	stats          *FFmpegFixtureCounters
+	startup        *ffmpegStartup
 }
 
 func isFFmpegLoopback(input string) bool {
@@ -232,11 +233,26 @@ func (t ffmpegTools) readOutput(ctx context.Context, stdout io.Reader, packets c
 	}
 	// Only the fields describing the format cross to the consumer. The
 	// buffered reader and packet index remain owned by this goroutine.
+	t.startup.mark("avi-header", "size=%dx%d audio=%t nv12=%t", a.width, a.height, a.audio, a.nv12)
 	format <- ffmpegOutputFormat{interval: a.interval(), audio: a.audio}
+	defer t.startup.pipePhase("closed")
+	var seenVideo, seenAudio bool
 	for {
+		t.startup.pipePhase("read")
 		packet, err := a.packet()
 		if err != nil {
 			return err
+		}
+		if t.startup != nil {
+			t.startup.pipePacket(packet)
+			switch {
+			case packet.frame != nil && !seenVideo:
+				seenVideo = true
+				t.startup.mark("pipe-first-video", "at=%v", packet.frame.at)
+			case packet.frame == nil && !seenAudio:
+				seenAudio = true
+				t.startup.mark("pipe-first-audio", "bytes=%d after_video_frames=%d", len(packet.pcm), a.frame)
+			}
 		}
 		select {
 		case packets <- packet:

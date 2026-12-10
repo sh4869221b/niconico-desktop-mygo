@@ -59,6 +59,13 @@ func configureGPUFixture(t *testing.T, backend *nativeBackendSettings, mode stri
 		f.proven.Add(1)
 		t.Logf("stage=hardware-decode %s", evidence)
 	}
+	switch os.Getenv("MYGO_FFMPEG_FIXTURE_TRACE") {
+	case "1":
+		options.ObserveStartup = func(stage string) { t.Log(stage) }
+	case "":
+	default:
+		t.Fatal("fixture trace must be unset or 1")
+	}
 	f.transport = func() string {
 		bytes, calls := ui.FFmpegFixtureVideoUploads()
 		return fmt.Sprintf("%s d3d11_upload_bytes=%d d3d11_upload_calls=%d", options.Stats.Summary(), bytes, calls)

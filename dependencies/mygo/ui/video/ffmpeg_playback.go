@@ -19,6 +19,7 @@ type ffmpegPlayback struct {
 	output    <-chan ffmpegPacket
 	audio     ffmpegAudio
 	stats     *FFmpegFixtureCounters
+	startup   *ffmpegStartup
 
 	interval, pos, videoEnd time.Duration
 	frames                  [ffmpegFrameQueue]*ffmpegFrame
@@ -27,6 +28,9 @@ type ffmpegPlayback struct {
 	pcm                     []byte
 
 	hasAudio, audioStarted bool
+	loggedAudioStart       bool
+	audioPoll, underrunAt  time.Time // fixture only
+	tracedUnderruns        int
 	audioBase              time.Duration
 	submitted              int64
 	anchor                 time.Time
@@ -132,16 +136,31 @@ func (s *ffmpegPlayback) advanceAudio(playing bool, gain float64) error {
 			s.hasAudio = s.output != nil
 			return nil
 		}
+		s.startup.mark("audio-open", "pcm_bytes=%d", len(s.pcm))
 		audio, err := s.openAudio()
 		if err != nil {
 			return err
 		}
 		s.audio = audio
+		s.startup.mark("audio-opened", "")
 	}
 
+	var pollStarted time.Time
+	if s.startup != nil {
+		pollStarted = time.Now()
+	}
 	space, pending, played, err := s.audio.status()
 	if err != nil {
 		return err
+	}
+	var pollGap, statusTime time.Duration
+	if s.startup != nil {
+		now := time.Now()
+		statusTime = now.Sub(pollStarted)
+		if !s.audioPoll.IsZero() {
+			pollGap = now.Sub(s.audioPoll)
+		}
+		s.audioPoll = now
 	}
 	s.updateAudioPosition(played)
 	if pending == 0 && played >= ffmpegPCMTime(s.submitted) {
@@ -153,6 +172,12 @@ func (s *ffmpegPlayback) advanceAudio(playing bool, gain float64) error {
 		if s.submitted > 0 {
 			if s.stats != nil {
 				s.stats.underruns.Add(1)
+			}
+			if s.startup != nil && s.tracedUnderruns < 16 {
+				s.tracedUnderruns++
+				s.underrunAt = s.audioPoll
+				s.startup.mark("audio-underrun", "event=%d pos=%v sink_played=%v submitted=%d sink_pending=%d sink_space=%d poll_gap=%v status_time=%v pcm_bytes=%d video_frames=%d pipe_pending=%d %s",
+					s.tracedUnderruns, s.pos, played, s.submitted, pending, space, pollGap, statusTime, len(s.pcm), s.frameCount, len(s.output), s.startup.pipeSummary())
 			}
 			// WASAPI's clock still runs through silence. Rebase it before
 			// sending the next real sample after an underrun.
@@ -184,6 +209,15 @@ func (s *ffmpegPlayback) advanceAudio(playing bool, gain float64) error {
 			return err
 		}
 		s.audioStarted = true
+		if s.startup != nil && !s.loggedAudioStart {
+			s.loggedAudioStart = true
+			s.startup.mark("audio-clock-start", "pending_frames=%d written_frames=%d pcm_bytes_remaining=%d pos=%v", pending, frames, len(s.pcm), s.pos)
+		}
+		if !s.underrunAt.IsZero() {
+			s.startup.mark("audio-refill", "event=%d pos=%v wait=%v written_frames=%d sink_pending=%d pcm_bytes_remaining=%d %s",
+				s.tracedUnderruns, s.pos, time.Since(s.underrunAt).Round(time.Microsecond), frames, pending, len(s.pcm), s.startup.pipeSummary())
+			s.underrunAt = time.Time{}
+		}
 	}
 	return nil
 }

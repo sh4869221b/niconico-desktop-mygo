@@ -29,6 +29,17 @@ foreach ($proof in @('first', 'all')) {
 - `stage=transport-start/end` はメディア位置 5〜15 秒の開始・終了カウンターです。差分から映像ペイロード、アプリの CPU 画素処理と RGBA コピー、D3D11 のアップロード呼び出しと論理バイト数、表示期限を過ぎて飛ばしたフレーム、UI が取る前に上書きしたフレーム、バッファリング開始、音声アンダーランを求めます。`stage=measurement-end` にはアプリと子孫別の CPU 時間、合計ワーキングセット、区間の実時間が出ます。GPU の Video Decode・Copy・3D は同じ区間を WPR で取得します。
 - `gpu-seek` では再生成後の D3D11 面と一時停止、確定位置、弾幕キュー、終了時の回収を確認します。`transport-seek` は GPU のない CI でも同じシーク・弾幕・終了試験を CPU 復号の NV12 搬送で実行します。`end` では完走を確認します。音付き同一素材での実機同期は、既存の [#198](https://github.com/sh4869221b/niconico-desktop-mygo/pull/198) と同じ尺度で別に扱います。CI の合成トーン試験はデコードパイプの時間軸を比較し、スピーカーと画面の同期は判定しません。
 
+## 音声が途切れる箇所を調べる
+
+実機の `295256f` では、`Start-Process -WindowStyle Hidden` で起動すると、#199 を含む全 GPU 条件で D3D11 面を確認した後、初回再生の完了を観測できませんでした。上記の `&` で直接起動した場合は、GPU の BGRA と NV12、CPU 復号の NV12 で完走した計測区間と子プロセスの回収を確認しました。この比較では表示可能なウィンドウが必要です。
+
+同じ 720p60、合成トーン +250 ms、振幅 0.36 の約 5〜15 秒で、GPU 復号の BGRA 1 試行と NV12 2 試行は、いずれも `audio_underruns` と `buffering_starts` が 2 から 7 に増えました。CPU 復号の NV12 では両方とも 0 でした。これは枯渇とバッファリング遷移の件数です。消失サンプル数、耳で聞いた途切れ、A/V のずれはこの数値から求まりません。WASAPI が空で、クロックが書き込み済みサンプルの終端に到達したとき、アプリはその終端で時計を止め、未提出の PCM を保持して再充填します。PCM がすでに Go のキューにあれば、枯渇を数えてもバッファリング状態に入らずに再開できます。
+
+通常と +250 ms の合成素材は `python .\fixture.py $media --ffmpeg $ffmpeg --tone-amplitude 0.36` で作成できます。これは素材生成用の指定で、アプリの音量設定は変更しません。上のコマンドを直接実行し、再現の切り分けをするときだけ `$env:MYGO_FFMPEG_FIXTURE_TRACE = '1'` を加えます。`offset` と通常素材、GPU と CPU 復号、両画素形式を同じ条件で比較します。CPU 復号では `MYGO_FFMPEG_FIXTURE_GPU_ADAPTER` と `MYGO_FFMPEG_FIXTURE_GPU_PROOF` を環境から取り除きます。性能値を集める回は `MYGO_FFMPEG_FIXTURE_TRACE` も取り除きます。
+
+- `pipe-startup-packet` は各世代の先頭 12 AVI パケットの通過順と、フレーム番号／PCM サンプル数から再構成した時刻です。続く `engine-first-picture`、`ui-first-picture`、`presentation-handoff`、`audio-clock-start` はエンジン、描画、音声の開始を区別します。`queue-wait-picture/audio/controls` は入力キューで待ちが発生した最初の状態です。
+- `audio-underrun` と `audio-refill` は各世代の先頭 16 件について、同じ単調時計、メディア位置、WASAPI の残フレームとポーリング間隔、Go の PCM・映像キュー、AVI パイプの読み取り中／配送待ちとその時間を出します。`read` は FFmpeg の出力待ち、パイプ転送、Go の解析と BGRA 処理を含み、GPU 読み戻し単体の計測ではありません。`deliver` は Go 内の有界チャネルへ配送するまでの待ちを示します。枯渇位置が 2 秒の素材セグメント境界に揃うかは、このログで調べます。PCM・映像・URL は記録しません。 [試験に使用した FFmpeg リビジョンの AVI インターリーブ処理](https://github.com/FFmpeg/FFmpeg/blob/1b48158a23/libavformat/mux.c#L886)
+
 ## どこでコピーされるか
 
 | 720p60 の映像ペイロード | 1 フレーム | 60 フレーム／秒 |

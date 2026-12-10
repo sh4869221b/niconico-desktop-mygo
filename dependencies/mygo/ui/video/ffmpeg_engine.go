@@ -29,6 +29,7 @@ type ffmpegEngine struct {
 	tools   ffmpegTools
 	audio   func(context.Context) (ffmpegAudio, error)
 	workers *sync.WaitGroup
+	startup func(string)
 
 	mu                        sync.Mutex
 	run                       *ffmpegRun
@@ -41,12 +42,14 @@ type ffmpegEngine struct {
 	rate, volume              float64
 	playing, muted, loop      bool
 	preparing, probed, closed bool
+	generation                uint64
 }
 
 type ffmpegRun struct {
 	cancel  context.CancelFunc
 	done    chan struct{}
 	control chan struct{}
+	startup *ffmpegStartup
 }
 
 var (
@@ -66,19 +69,25 @@ func (e *ffmpegEngine) SetWake(wake func()) {
 
 func (e *ffmpegEngine) Frame(time.Time) (media.Picture, bool, bool) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if e.run == nil && !e.closed {
 		e.restartLocked(0)
 	}
 	if e.frame == nil {
+		e.mu.Unlock()
 		return media.Picture{}, false, false
 	}
 	changed := e.taken != e.frame
-	if e.taken == nil {
+	first := e.taken == nil
+	if first {
 		e.signalLocked()
 	}
 	e.taken = e.frame
-	return e.frame.picture, changed, true
+	picture, run := e.frame.picture, e.run
+	e.mu.Unlock()
+	if first {
+		run.startup.mark("ui-first-picture", "")
+	}
+	return picture, changed, true
 }
 
 func (e *ffmpegEngine) Interval() time.Duration { return 0 }
@@ -152,9 +161,13 @@ func (e *ffmpegEngine) PrepareStart(at time.Duration) {
 
 func (e *ffmpegEngine) PresentStart() {
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	run, wasPreparing := e.run, e.preparing
 	e.preparing = false
 	e.signalLocked()
+	e.mu.Unlock()
+	if run != nil && wasPreparing {
+		run.startup.mark("presentation-handoff", "")
+	}
 }
 
 func (e *ffmpegEngine) SetLoop(loop bool) {
@@ -224,6 +237,10 @@ func (e *ffmpegEngine) restartLocked(at time.Duration) {
 	}
 	ctx, cancel := context.WithCancel(e.ctx)
 	run := &ffmpegRun{cancel: cancel, done: make(chan struct{}), control: make(chan struct{}, 1)}
+	if e.startup != nil {
+		e.generation++
+		run.startup = &ffmpegStartup{log: e.startup, generation: e.generation, start: time.Now()}
+	}
 	e.run, e.frame, e.taken, e.err = run, nil, nil, nil
 	e.position, e.state = max(at, 0), media.Buffering
 	if e.preparing || previous == nil {
@@ -249,6 +266,7 @@ func (e *ffmpegEngine) decode(ctx context.Context, run, previous *ffmpegRun, at 
 	if ctx.Err() != nil {
 		return
 	}
+	run.startup.mark("decode-start", "at=%v", at)
 	e.mu.Lock()
 	info, probed := e.info, e.probed
 	e.mu.Unlock()
@@ -280,6 +298,7 @@ func (e *ffmpegEngine) decode(ctx context.Context, run, previous *ffmpegRun, at 
 	go func() {
 		tools := e.tools
 		tools.matrix = info.matrix
+		tools.startup = run.startup
 		readErr = tools.read(ctx, e.input, at, rate, info.fps, packets, format)
 		close(finished)
 		close(format)
@@ -289,7 +308,7 @@ func (e *ffmpegEngine) decode(ctx context.Context, run, previous *ffmpegRun, at 
 		run.cancel()
 		<-finished // the child has been reaped even after cancellation
 	}()
-	session := ffmpegPlayback{openAudio: func() (ffmpegAudio, error) { return e.audio(ctx) }, output: packets, stats: e.tools.stats}
+	session := ffmpegPlayback{openAudio: func() (ffmpegAudio, error) { return e.audio(ctx) }, output: packets, stats: e.tools.stats, startup: run.startup}
 	defer session.closeAudio()
 	select {
 	case f, ok := <-format:
@@ -302,6 +321,7 @@ func (e *ffmpegEngine) decode(ctx context.Context, run, previous *ffmpegRun, at 
 			return
 		}
 		session.interval, session.hasAudio = f.interval, f.audio
+		run.startup.mark("playback-format", "interval=%v audio=%t", f.interval, f.audio)
 	case <-ctx.Done():
 		return
 	}
@@ -309,15 +329,20 @@ func (e *ffmpegEngine) decode(ctx context.Context, run, previous *ffmpegRun, at 
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
 	timer.Stop()
+	var loggedGate, loggedWaitingPicture, loggedWaitingAudio bool
 	for ctx.Err() == nil {
 		playing, gain := e.controls(run)
 		now := time.Now()
+		hadFirst := session.first
 		frame, state, err := session.advance(now, playing, gain)
 		if err != nil {
 			e.publish(run, at+scaleFFmpegTime(session.pos, rate), media.Failed, nil, err)
 			return
 		}
 		if session.first {
+			if !hadFirst {
+				run.startup.mark("engine-first-picture", "frames=%d pcm_bytes=%d", session.frameCount, len(session.pcm))
+			}
 			e.publish(run, at+scaleFFmpegTime(session.pos, rate), state, frame, nil)
 		}
 		if state == media.Ended {
@@ -334,12 +359,26 @@ func (e *ffmpegEngine) decode(ctx context.Context, run, previous *ffmpegRun, at 
 			timer.Reset(5 * time.Millisecond)
 			clock = timer.C
 		}
+		input := session.input()
+		if run.startup != nil && input == nil && session.output != nil && clock == nil {
+			switch {
+			case !session.first && !loggedWaitingPicture:
+				loggedWaitingPicture = true
+				run.startup.mark("queue-wait-picture", "frames=%d pcm_bytes=%d pipe_pending=%d", session.frameCount, len(session.pcm), len(packets))
+			case playing && !loggedWaitingAudio:
+				loggedWaitingAudio = true
+				run.startup.mark("queue-wait-audio", "frames=%d pcm_bytes=%d pipe_pending=%d pos=%v", session.frameCount, len(session.pcm), len(packets), session.pos)
+			case session.first && !playing && !loggedGate:
+				loggedGate = true
+				run.startup.mark("queue-wait-controls", "frames=%d pcm_bytes=%d pipe_pending=%d", session.frameCount, len(session.pcm), len(packets))
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-run.control:
 		case <-clock:
-		case packet, ok := <-session.input():
+		case packet, ok := <-input:
 			if !ok {
 				if readErr != nil {
 					e.publish(run, at+scaleFFmpegTime(session.pos, rate), media.Failed, nil, readErr)

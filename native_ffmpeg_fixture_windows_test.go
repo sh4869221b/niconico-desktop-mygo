@@ -124,6 +124,8 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 			defer tick.Stop()
 			defer close(observerDone)
 			deadline := time.Now().Add(duration + 40*time.Second)
+			startupReport := time.Now().Add(3 * time.Second)
+			var startupReported bool
 			var staged *nativePlayer
 			for {
 				select {
@@ -176,6 +178,12 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 					}
 					s := n.stream
 					at := s.Position()
+					if !reachedPlayback && !startupReported && time.Now().After(startupReport) {
+						startupReported = true
+						rendered := gpu != nil && gpu.rendered
+						t.Logf("stage=startup-ui-state position=%v ready=%t preparing=%t paused=%t renderer_seen=%t failed=%t",
+							at, s.Ready(), s.Preparing(), s.Paused(), rendered, s.Err() != nil)
+					}
 					if !reachedPlayback && at > 250*time.Millisecond && !s.Preparing() {
 						reachedPlayback = true
 						t.Logf("stage=playback position=%v duration=%v", at, s.Duration())
