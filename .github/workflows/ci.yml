@@ -165,7 +165,7 @@ jobs:
           c++ -std=c++17 -Wall -Wextra -Werror -O2 tools/ffmpeg_experiment/process_tone.cpp -o "$RUNNER_TEMP/mygo-tone-check"
           "$RUNNER_TEMP/mygo-tone-check"
   ffmpeg-gpu-fixture:
-    if: github.event_name == 'pull_request' && (github.head_ref == 'codex/mygo-ffmpeg-nv12' || github.head_ref == 'codex/mygo-ffmpeg-split-audio' || github.head_ref == 'codex/mygo-ffmpeg-seek-diagnostic')
+    if: github.event_name == 'pull_request' && (github.head_ref == 'codex/mygo-ffmpeg-nv12' || github.head_ref == 'codex/mygo-ffmpeg-split-audio' || github.head_ref == 'codex/mygo-ffmpeg-seek-diagnostic' || github.head_ref == 'codex/mygo-ffmpeg-certified-video-seek')
     runs-on: windows-latest
     timeout-minutes: 10
     env:
@@ -191,6 +191,8 @@ jobs:
           Copy-Item docs/experiments/ffmpeg-split-playback.md gpu-fixture/README.md
           Copy-Item tools/ffmpeg_experiment/compare_seek_prefix.py gpu-fixture
           Copy-Item docs/experiments/ffmpeg-seek-diagnostic.md gpu-fixture
+          Copy-Item tools/ffmpeg_experiment/prepare_video_seek.py gpu-fixture
+          Copy-Item docs/experiments/ffmpeg-certified-video-seek.md gpu-fixture
       - name: Build the PID-scoped WASAPI probe and test its detector
         if: github.head_ref == 'codex/mygo-ffmpeg-split-audio'
         shell: cmd
@@ -282,9 +284,25 @@ jobs:
           python ./tools/ffmpeg_experiment/fixture.py $media --ffmpeg $ffmpeg --avsync-long --tone-amplitude 0.36
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & ./gpu-fixture/Run-MyGoSplitComparison.ps1 -FFmpeg $ffmpeg -FixtureDir $media -Cpu -SimulatedAudio -Plan SeekBoundary -OffsetOnly
+      - name: Verify split playback uses only certified video windows and safely retries range failures
+        if: github.head_ref == 'codex/mygo-ffmpeg-certified-video-seek'
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'mygo-d3d11va'
+          $bin = Join-Path $root 'ffmpeg-8.0-essentials_build/bin'
+          $ffmpeg = Join-Path $bin 'ffmpeg.exe'
+          $ffprobe = Join-Path $bin 'ffprobe.exe'
+          $media = Join-Path $root 'certified-media'
+          python ./tools/ffmpeg_experiment/fixture.py $media --ffmpeg $ffmpeg --avsync-long --certified-seek-source --tone-amplitude 0.36
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python ./tools/ffmpeg_experiment/prepare_video_seek.py "$media/long-offset/high/index.m3u8" --ffmpeg $ffmpeg --ffprobe $ffprobe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & ./gpu-fixture/Run-MyGoSplitComparison.ps1 -FFmpeg $ffmpeg -FixtureDir $media -Cpu -SimulatedAudio -Plan SeekMid -Transport Split -OffsetOnly -CertifiedVideoSeek
+          & ./gpu-fixture/Run-MyGoSplitComparison.ps1 -FFmpeg $ffmpeg -FixtureDir $media -Cpu -SimulatedAudio -Plan SeekBoundary -Transport Split -OffsetOnly -CertifiedVideoSeek
+          & ./gpu-fixture/Run-MyGoSplitComparison.ps1 -FFmpeg $ffmpeg -FixtureDir $media -Cpu -SimulatedAudio -Plan SeekBoundary -Transport Split -OffsetOnly -CertifiedVideoSeek -FailCertifiedRange
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ${{ github.head_ref == 'codex/mygo-ffmpeg-split-audio' && 'MyGo-D3D11VA-Split-PCM-fixture-win-x64' || github.head_ref == 'codex/mygo-ffmpeg-seek-diagnostic' && 'MyGo-D3D11VA-Seek-diagnostic-win-x64' || 'MyGo-D3D11VA-NV12-fixture-win-x64' }}
+          name: ${{ github.head_ref == 'codex/mygo-ffmpeg-split-audio' && 'MyGo-D3D11VA-Split-PCM-fixture-win-x64' || github.head_ref == 'codex/mygo-ffmpeg-seek-diagnostic' && 'MyGo-D3D11VA-Seek-diagnostic-win-x64' || github.head_ref == 'codex/mygo-ffmpeg-certified-video-seek' && 'MyGo-Certified-Video-Seek-win-x64' || 'MyGo-D3D11VA-NV12-fixture-win-x64' }}
           path: gpu-fixture/
           if-no-files-found: error
   release:

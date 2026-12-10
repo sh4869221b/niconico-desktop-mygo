@@ -5,6 +5,8 @@ package main
 import "sync/atomic"
 
 type gpuFixture struct {
+	acceptWindow   atomic.Int32
+	registerPlan   func(string, *certifiedVideoSeek) func()
 	required       bool
 	split          bool
 	proven         atomic.Int32
