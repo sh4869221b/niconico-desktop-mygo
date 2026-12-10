@@ -18,12 +18,22 @@ type ffmpegGPUDiagnostic struct {
 	ordinal        uint32
 	vendor, device uint32
 	verified       func(time.Duration)
+	proofAll       bool
 }
 
 func (g *ffmpegGPUDiagnostic) decoderArgs(args []string, filter string) ([]string, string) {
+	const show = "showinfo@mygo_hw=checksum=0"
+	filter = "hwdownload,format=nv12," + filter
+	if g.proofAll {
+		filter = show + "," + filter
+	} else {
+		// split shares frame references. The proof arm ends after one frame,
+		// while hwdownload in the playback arm still requires hardware frames.
+		filter = "split=2[proof][playback];[proof]trim=end_frame=1," + show + ",nullsink;[playback]" + filter
+	}
 	return append(args, "-init_hw_device", "d3d11va=mygo:"+strconv.FormatUint(uint64(g.ordinal), 10),
 		"-hwaccel:v:0", "d3d11va", "-hwaccel_device:v:0", "mygo", "-hwaccel_output_format:v:0", "d3d11",
-		"-c:v:0", "h264"), "showinfo@mygo_hw=checksum=0,hwdownload,format=nv12," + filter
+		"-c:v:0", "h264"), filter
 }
 
 type ffmpegGPUTrace struct {

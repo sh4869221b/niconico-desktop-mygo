@@ -151,7 +151,7 @@ jobs:
           path: measure58-package/
           if-no-files-found: error
   ffmpeg-gpu-fixture:
-    if: github.event_name == 'pull_request' && github.head_ref == 'codex/mygo-ffmpeg-d3d11va'
+    if: github.event_name == 'pull_request' && github.head_ref == 'codex/mygo-ffmpeg-nv12'
     runs-on: windows-latest
     timeout-minutes: 10
     env:
@@ -175,7 +175,7 @@ jobs:
           Get-Content gpu-fixture/SHA256SUMS.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: MyGo-D3D11VA-gpu-fixture-win-x64
+          name: MyGo-D3D11VA-NV12-fixture-win-x64
           path: gpu-fixture/
           if-no-files-found: error
       - name: Exercise unavailable D3D11VA and the CPU control
@@ -192,7 +192,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $bin = Join-Path $root 'ffmpeg-8.0-essentials_build/bin'
           $env:Path = "$bin;$env:Path"
-          go test -mod=readonly -count=1 -v github.com/egoist/mygo/ui/video -run '^TestFFmpeg(GPU|HLS)'
+          go test -mod=readonly -count=1 -v github.com/egoist/mygo/ui/video -run '^TestFFmpeg(GPU|HLS|720p60|NV12|AudioUnderrun|PacketIntake)'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $env:APPDATA = $env:LOCALAPPDATA = Join-Path $root 'profile'
           New-Item -ItemType Directory $env:APPDATA | Out-Null
@@ -208,7 +208,15 @@ jobs:
           & ./gpu-fixture/mygo-ffmpeg-gpu-fixture.test.exe @testArgs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Remove-Item Env:MYGO_FFMPEG_FIXTURE_GPU_ADAPTER
-          $env:MYGO_FFMPEG_FIXTURE_MODE = 'paused-close'
+          $env:MYGO_FFMPEG_FIXTURE_MODE = 'measure'
+          foreach ($pixels in @('bgra', 'nv12')) {
+            Write-Output "720p60 CPU fixture transport: $pixels"
+            $env:MYGO_FFMPEG_FIXTURE_PIXELS = $pixels
+            & ./gpu-fixture/mygo-ffmpeg-gpu-fixture.test.exe @testArgs
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          $env:MYGO_FFMPEG_FIXTURE_MODE = 'transport-seek'
+          $env:MYGO_FFMPEG_FIXTURE_TRACE = '1'
           & ./gpu-fixture/mygo-ffmpeg-gpu-fixture.test.exe @testArgs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
   release:

@@ -120,20 +120,23 @@ func (m *fixtureMeasurement) sample(at time.Duration, children map[uint32]string
 	if len(procs) != len(m.firstCPU) {
 		return errors.New("process set changed during the measurement window")
 	}
-	var cpu time.Duration
+	var cpu, appCPU time.Duration
 	for pid, total := range procs {
 		initial, ok := m.firstCPU[pid]
 		if !ok || total < initial {
 			return errors.New("process set changed during the measurement window")
 		}
 		cpu += total - initial
+		if pid == uint32(os.Getpid()) {
+			appCPU = total - initial
+		}
 	}
 	m.samples++
 	m.peakBytes = max(m.peakBytes, workingSet)
 	if at >= 15*time.Second {
 		m.written = true
-		print("stage=measurement-end utc=%s media_start=%.3fs media_end=%.3fs wall=%.3fs cpu=%.3fs peak_working_set_mib=%.1f processes=%d samples=%d",
-			time.Now().UTC().Format(time.RFC3339Nano), m.firstPosition.Seconds(), at.Seconds(), time.Since(m.started).Seconds(), cpu.Seconds(),
+		print("stage=measurement-end utc=%s media_start=%.3fs media_end=%.3fs wall=%.3fs cpu=%.3fs app_cpu=%.3fs children_cpu=%.3fs peak_working_set_mib=%.1f processes=%d samples=%d",
+			time.Now().UTC().Format(time.RFC3339Nano), m.firstPosition.Seconds(), at.Seconds(), time.Since(m.started).Seconds(), cpu.Seconds(), appCPU.Seconds(), (cpu - appCPU).Seconds(),
 			float64(m.peakBytes)/(1<<20), len(procs), m.samples)
 	}
 	return nil

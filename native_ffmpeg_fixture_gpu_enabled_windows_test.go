@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strconv"
 	"testing"
@@ -15,6 +16,14 @@ import (
 func configureGPUFixture(t *testing.T, backend *nativeBackendSettings, mode string) *gpuFixture {
 	t.Helper()
 	index := os.Getenv("MYGO_FFMPEG_FIXTURE_GPU_ADAPTER")
+	pixels := os.Getenv("MYGO_FFMPEG_FIXTURE_PIXELS")
+	if pixels != "" && pixels != "bgra" && pixels != "nv12" {
+		t.Fatal("fixture pixels must be bgra or nv12")
+	}
+	proof := os.Getenv("MYGO_FFMPEG_FIXTURE_GPU_PROOF")
+	if proof != "" && proof != "first" && proof != "all" {
+		t.Fatal("fixture GPU proof must be first or all")
+	}
 	f := &gpuFixture{required: index != ""}
 	f.arm = func() {
 		ui.ObserveFFmpegFixtureRenderer(func(info string) {
@@ -22,26 +31,49 @@ func configureGPUFixture(t *testing.T, backend *nativeBackendSettings, mode stri
 			f.rendered = true
 		})
 	}
-	if !f.required {
-		if mode == "gpu-reject" || mode == "gpu-seek" {
-			t.Fatal("set MYGO_FFMPEG_FIXTURE_GPU_ADAPTER")
+	if !f.required && (mode == "gpu-reject" || mode == "gpu-seek" || proof != "") {
+		t.Fatal("set MYGO_FFMPEG_FIXTURE_GPU_ADAPTER")
+	}
+	if backend.kind != nativeBackendFFmpeg {
+		if f.required || pixels != "" || mode == "transport-seek" {
+			t.Fatal("set MYGO_FFMPEG_FIXTURE_EXECUTABLE for an FFmpeg transport")
 		}
 		return f
 	}
-	if backend.kind != nativeBackendFFmpeg {
-		t.Fatal("set MYGO_FFMPEG_FIXTURE_EXECUTABLE for D3D11VA")
+
+	options := video.FFmpegFixtureOptions{NV12: pixels == "nv12", ProofAll: proof == "all", Stats: new(video.FFmpegFixtureCounters)}
+	name := ffmpegBackendName
+	if f.required {
+		n, err := strconv.ParseUint(index, 10, 32)
+		if err != nil {
+			t.Fatal("D3D11VA adapter must be a numeric DXGI ordinal")
+		}
+		ordinal := uint32(n)
+		options.Adapter = &ordinal
+		name = "FFmpeg D3D11VA / WASAPI"
 	}
-	n, err := strconv.ParseUint(index, 10, 32)
-	if err != nil {
-		t.Fatal("D3D11VA adapter must be a numeric DXGI ordinal")
+	if options.NV12 {
+		name += " (NV12)"
+	}
+	options.ObserveHardware = func(evidence string) {
+		f.proven.Add(1)
+		t.Logf("stage=hardware-decode %s", evidence)
+	}
+	switch os.Getenv("MYGO_FFMPEG_FIXTURE_TRACE") {
+	case "1":
+		options.ObserveStartup = func(stage string) { t.Log(stage) }
+	case "":
+	default:
+		t.Fatal("fixture trace must be unset or 1")
+	}
+	f.transport = func() string {
+		bytes, calls := ui.FFmpegFixtureVideoUploads()
+		return fmt.Sprintf("%s d3d11_upload_bytes=%d d3d11_upload_calls=%d", options.Stats.Summary(), bytes, calls)
 	}
 	backend.fixture = &nativeBackendFixture{
-		name: "FFmpeg D3D11VA / WASAPI",
+		name: name,
 		open: func(ctx context.Context, input, path string) (*ui.VideoPlayer, error) {
-			return video.OpenFFmpegD3D11Fixture(ctx, input, path, uint32(n), func(evidence string) {
-				f.proven.Add(1)
-				t.Logf("stage=hardware-decode %s", evidence)
-			})
+			return video.OpenFFmpegFixture(ctx, input, path, options)
 		},
 	}
 	return f

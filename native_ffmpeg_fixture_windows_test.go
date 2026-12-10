@@ -53,8 +53,8 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 		}
 	}
 	mode := os.Getenv("MYGO_FFMPEG_FIXTURE_MODE")
-	if mode != "" && mode != "end" && mode != "paused-close" && mode != "measure" && mode != "gpu-reject" && mode != "gpu-seek" {
-		t.Fatal("fixture mode must be unset, end, paused-close, measure, gpu-reject, or gpu-seek")
+	if mode != "" && mode != "end" && mode != "paused-close" && mode != "measure" && mode != "gpu-reject" && mode != "gpu-seek" && mode != "transport-seek" {
+		t.Fatal("fixture mode must be unset, end, paused-close, measure, gpu-reject, gpu-seek, or transport-seek")
 	}
 	quality := qualityEconomy
 	switch os.Getenv("MYGO_FFMPEG_FIXTURE_QUALITY") {
@@ -124,6 +124,8 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 			defer tick.Stop()
 			defer close(observerDone)
 			deadline := time.Now().Add(duration + 40*time.Second)
+			startupReport := time.Now().Add(3 * time.Second)
+			var startupReported bool
 			var staged *nativePlayer
 			for {
 				select {
@@ -176,6 +178,12 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 					}
 					s := n.stream
 					at := s.Position()
+					if !reachedPlayback && !startupReported && time.Now().After(startupReport) {
+						startupReported = true
+						rendered := gpu != nil && gpu.rendered
+						t.Logf("stage=startup-ui-state position=%v ready=%t preparing=%t paused=%t renderer_seen=%t failed=%t",
+							at, s.Ready(), s.Preparing(), s.Paused(), rendered, s.Err() != nil)
+					}
 					if !reachedPlayback && at > 250*time.Millisecond && !s.Preparing() {
 						reachedPlayback = true
 						t.Logf("stage=playback position=%v duration=%v", at, s.Duration())
@@ -189,19 +197,19 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 						if reachedPlayback {
 							requestClose(errors.New("GPU requirement was not enforced"))
 						}
-					case "gpu-seek":
+					case "gpu-seek", "transport-seek":
 						const target = 11250 * time.Millisecond
 						if !seekRequested && reachedPlayback && at >= 2*time.Second {
 							seekRequested = true
 							s.Pause()
 							n.seek(target, "fixture-gpu")
-							t.Logf("stage=gpu-seek-request target=%v", target)
+							t.Logf("stage=fixture-seek-request target=%v", target)
 						}
 						if seekRequested && !seekLanded {
 							position, known := s.ConfirmedPosition()
 							if known && position >= target-50*time.Millisecond && position <= target+50*time.Millisecond && s.Paused() {
 								seekLanded = true
-								t.Logf("stage=gpu-seek-landed position=%v comment_cues=%d", position, len(n.comments))
+								t.Logf("stage=fixture-seek-landed position=%v comment_cues=%d", position, len(n.comments))
 								if len(n.comments) == 0 {
 									requestClose(errors.New("synthetic comment cues were not installed"))
 								} else {
@@ -237,9 +245,15 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 						}
 					case "measure":
 						if at >= 5*time.Second {
+							if gpu != nil && gpu.transport != nil && measurement.firstCPU == nil {
+								t.Logf("stage=transport-start %s", gpu.transport())
+							}
 							children, err := fixtureChildren()
 							if err == nil {
 								err = measurement.sample(at, children, t.Logf)
+							}
+							if measurement.written && gpu != nil && gpu.transport != nil {
+								t.Logf("stage=transport-end %s", gpu.transport())
 							}
 							if err != nil || measurement.written {
 								requestClose(err)
@@ -312,13 +326,19 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 	if !reachedPlayback {
 		t.Fatal("the fixture window closed before playback advanced")
 	}
+	if gpu != nil && gpu.transport != nil {
+		t.Logf("stage=transport-total %s", gpu.transport())
+	}
 	if gpu != nil && !gpu.rendered {
 		t.Fatal("the rendering path was not observed")
 	}
 	if gpu != nil && gpu.required && gpu.proven.Load() == 0 {
 		t.Fatal("no D3D11 hardware frame was verified")
 	}
-	if mode == "gpu-seek" && (!seekLanded || gpu.proven.Load() < 2) {
+	if (mode == "gpu-seek" || mode == "transport-seek") && !seekLanded {
+		t.Fatal("the paused seek did not land in the replacement generation")
+	}
+	if mode == "gpu-seek" && gpu.proven.Load() < 2 {
 		t.Fatal("the initial and seek generations did not both verify D3D11VA")
 	}
 }

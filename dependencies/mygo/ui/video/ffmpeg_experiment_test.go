@@ -4,6 +4,7 @@ package video
 
 import (
 	"context"
+	"encoding/binary"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -56,6 +57,11 @@ func (s *ffmpegTestAudio) write(pcm []byte, _ float64) error {
 func (s *ffmpegTestAudio) close() { s.closes.Add(1) }
 
 func TestFFmpegHLSFirstPictureLatestSeekAndRelease(t *testing.T) {
+	t.Run("BGRA", func(t *testing.T) { testFFmpegHLSSeekAndRelease(t, false) })
+	t.Run("NV12", func(t *testing.T) { testFFmpegHLSSeekAndRelease(t, true) })
+}
+
+func testFFmpegHLSSeekAndRelease(t *testing.T, nv12 bool) {
 	decoder, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		t.Skip("ffmpeg is needed for the synthetic HLS test")
@@ -70,7 +76,7 @@ func TestFFmpegHLSFirstPictureLatestSeekAndRelease(t *testing.T) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, decoder, "-v", "error", "-f", "lavfi", "-i",
 		"color=red:size=96x64:rate=25:duration=2", "-f", "lavfi", "-i", "color=blue:size=96x64:rate=25:duration=2",
-		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4",
+		"-f", "lavfi", "-i", `aevalsrc=0.3*sin(2*PI*if(lt(t\,2)\,440\,880)*t):s=48000:d=4`,
 		"-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]", "-map", "[v]", "-map", "2:a",
 		"-c:v", "libx264", "-threads:v", "1", "-g", "25", "-sc_threshold", "0", "-c:a", "aac",
 		"-f", "hls", "-hls_segment_type", "fmp4", "-hls_time", "1", "-hls_playlist_type", "vod",
@@ -100,8 +106,9 @@ func TestFFmpegHLSFirstPictureLatestSeekAndRelease(t *testing.T) {
 		server.Close()
 	}()
 	var starts, closes atomic.Int32
-	engine := newFFmpegEngine(t.Context(), server.URL+"/index.m3u8", ffmpegTools{decoder: decoder, probe: probe}, func(context.Context) (ffmpegAudio, error) {
-		return &ffmpegTestAudio{starts: &starts, closes: &closes}, nil
+	firstPCM := make(chan []byte, 4)
+	engine := newFFmpegEngine(t.Context(), server.URL+"/index.m3u8", ffmpegTools{decoder: decoder, probe: probe, nv12: nv12}, func(context.Context) (ffmpegAudio, error) {
+		return &ffmpegSeekTestAudio{ffmpegTestAudio: ffmpegTestAudio{starts: &starts, closes: &closes}, first: firstPCM}, nil
 	})
 	p := ui.NewEngineVideoPlayer(engine)
 	defer p.Close()
@@ -143,7 +150,13 @@ func TestFFmpegHLSFirstPictureLatestSeekAndRelease(t *testing.T) {
 		}
 		return starts.Load() > 0 && p.Position() >= 400*time.Millisecond
 	})
+	if got := ffmpegFirstToneCrossings(t, firstPCM); got < 12 || got > 23 {
+		t.Fatalf("expected initial 440 Hz PCM, got %d crossings in 20 ms", got)
+	}
 	p.Pause()
+	engine.mu.Lock()
+	previousRun := engine.run
+	engine.mu.Unlock()
 
 	block.Store(true)
 	p.Seek(200 * time.Millisecond)
@@ -161,11 +174,19 @@ func TestFFmpegHLSFirstPictureLatestSeekAndRelease(t *testing.T) {
 		at, confirmed := p.ConfirmedPosition()
 		return confirmed && at == 3100*time.Millisecond && pixelMatches(false)
 	})
-	if !p.Paused() {
-		t.Fatal("replacement seek resumed a paused video")
+	if !p.Paused() || starts.Load() != 1 || len(firstPCM) != 0 {
+		t.Fatal("replacement seek resumed a paused video or submitted PCM")
+	}
+	select {
+	case <-previousRun.done:
+	default:
+		t.Fatal("replacement picture arrived before the old generation was reaped")
 	}
 
 	p.Play()
+	if got := ffmpegFirstToneCrossings(t, firstPCM); got < 28 || got > 41 {
+		t.Fatalf("expected only the new generation's 880 Hz PCM, got %d crossings in 20 ms", got)
+	}
 	waitForFFmpeg(t, func() bool { win.Frame(); return p.Ended() })
 	if starts.Load() < 2 || closes.Load() != 2 || !pixelMatches(false) {
 		t.Fatalf("expected drained final picture and two released audio streams, starts=%d closes=%d", starts.Load(), closes.Load())
@@ -194,6 +215,43 @@ func TestFFmpegHLSFirstPictureLatestSeekAndRelease(t *testing.T) {
 	case <-run.done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("closing a paused engine retained the reader or FFmpeg process")
+	}
+}
+
+type ffmpegSeekTestAudio struct {
+	ffmpegTestAudio
+	first chan<- []byte
+	pcm   []byte
+}
+
+func (s *ffmpegSeekTestAudio) write(pcm []byte, gain float64) error {
+	const firstBytes = (ffmpegSampleRate / 50) * ffmpegBlockAlign
+	if len(s.pcm) < firstBytes {
+		s.pcm = append(s.pcm, pcm[:min(len(pcm), firstBytes-len(s.pcm))]...)
+		if len(s.pcm) == firstBytes {
+			s.first <- s.pcm
+		}
+	}
+	return s.ffmpegTestAudio.write(pcm, gain)
+}
+
+func ffmpegFirstToneCrossings(t *testing.T, samples <-chan []byte) int {
+	t.Helper()
+	select {
+	case pcm := <-samples:
+		crossings := 0
+		positive := int16(binary.LittleEndian.Uint16(pcm)) > 0
+		for i := ffmpegBlockAlign; i < len(pcm); i += ffmpegBlockAlign {
+			next := int16(binary.LittleEndian.Uint16(pcm[i:])) > 0
+			if next != positive {
+				crossings++
+			}
+			positive = next
+		}
+		return crossings
+	case <-time.After(5 * time.Second):
+		t.Fatal("expected audio from the selected seek generation")
+		return 0
 	}
 }
 
