@@ -30,6 +30,8 @@ type ffmpegTools struct {
 	gpu            *ffmpegGPUDiagnostic
 	nv12           bool
 	split          bool
+	videoSeek      func(context.Context, time.Duration, string) (string, func(), time.Duration)
+	seekFirstPTS   time.Duration
 	splitGate      chan struct{} // shared by replacements in the Windows fixture
 	matrix         scene.YUVMatrix
 	stats          *FFmpegFixtureCounters
@@ -212,6 +214,16 @@ func (t ffmpegTools) readAVI(ctx context.Context, input string, at time.Duration
 		confirm = func() error {
 			if err := trace.confirm(ctx); err != nil {
 				return err
+			}
+			if t.seekFirstPTS != 0 {
+				seconds, err := strconv.ParseFloat(trace.firstPTSTime, 64)
+				gap := math.Abs(seconds - t.seekFirstPTS.Seconds())
+				if err != nil || gap > 0.00015 {
+					return errors.New("FFmpeg certified window retained an unexpected source timestamp")
+				}
+			}
+			if trace.firstPTSTime != "" {
+				t.startup.mark("hardware-source-pts", "pts_time_s=%s retained=%t", trace.firstPTSTime, hardwareTrim != "")
 			}
 			if t.gpu.verified != nil {
 				t.gpu.verified(at)

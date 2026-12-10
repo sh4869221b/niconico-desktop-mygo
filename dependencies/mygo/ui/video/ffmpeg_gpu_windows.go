@@ -21,6 +21,9 @@ type FFmpegFixtureOptions struct {
 	Stats              *FFmpegFixtureCounters
 	ObserveHardware    func(string)
 	ObserveStartup     func(string)
+	// VideoSeek selects a preverified loopback input for this fixture only.
+	// Audio always uses the original input and origin.
+	VideoSeek func(context.Context, time.Duration, string) (string, func(), time.Duration)
 }
 
 // A quality replacement creates a new player. Delay its split decoders
@@ -38,7 +41,7 @@ func OpenFFmpegFixture(ctx context.Context, input, executable string, options FF
 	}
 	tools.nv12, tools.stats = options.NV12, options.Stats
 	if options.SplitAudio {
-		tools.split, tools.splitGate = true, ffmpegFixtureSplitGate
+		tools.split, tools.splitGate, tools.videoSeek = true, ffmpegFixtureSplitGate, options.VideoSeek
 	}
 	if options.Adapter != nil {
 		ordinal := *options.Adapter

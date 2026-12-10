@@ -43,6 +43,7 @@ func (g *ffmpegGPUDiagnostic) decoderArgs(args []string, trim, filter string) ([
 
 type ffmpegGPUTrace struct {
 	expected       string
+	firstPTSTime   string
 	adapter, frame bool
 	proven         chan struct{}
 	line           []byte
@@ -94,11 +95,21 @@ func (s *ffmpegGPUTrace) inspect(line string) {
 	if strings.HasPrefix(prefix, "[AVHWDeviceContext @ ") && strings.HasPrefix(rest, s.expected) {
 		s.adapter = true
 	}
-	if strings.HasPrefix(prefix, "[showinfo@mygo_hw @ ") && strings.HasPrefix(rest, "n:") {
+	if !s.frame && strings.HasPrefix(prefix, "[showinfo@mygo_hw @ ") && strings.HasPrefix(rest, "n:") {
+		var ptsTime string
+		hardware := false
 		for _, field := range strings.Fields(rest) {
 			if field == "fmt:d3d11" {
-				s.frame = true
+				hardware = true
 			}
+			if value, ok := strings.CutPrefix(field, "pts_time:"); ok {
+				if parsed, err := strconv.ParseFloat(value, 64); err == nil && parsed >= -86400 && parsed <= 86400 {
+					ptsTime = value
+				}
+			}
+		}
+		if hardware {
+			s.frame, s.firstPTSTime = true, ptsTime
 		}
 	}
 	if s.adapter && s.frame {

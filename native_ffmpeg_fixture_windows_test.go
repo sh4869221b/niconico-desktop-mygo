@@ -69,6 +69,8 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 		t.Fatal("fixture quality must be economy or high")
 	}
 	gpu := configureGPUFixture(t, &backend, mode)
+	failRange := os.Getenv("MYGO_FFMPEG_FIXTURE_CERTIFIED_RANGE_FAILURE") == "1"
+	expectFull := os.Getenv("MYGO_FFMPEG_FIXTURE_CERTIFIED_EXPECT_FULL") == "1"
 	probe := openFixtureAV(t, mode, set)
 	if probe != nil {
 		defer probe.stop()
@@ -112,6 +114,14 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 			source := nativeSource{title: "合成 HLS • " + backend.name() + " • " + folder, playlist: u.String()}
 			local, relay, err := startHLSRelay(ctx, source, opaque)
 			if err == nil {
+				if gpu != nil && gpu.registerPlan != nil {
+					plan, err := loadCertifiedVideoSeek(filepath.Join(root, set, folder), failRange)
+					if err != nil {
+						t.Log("stage=certified-source mode=full-prefix reason=unverified-local-fixture")
+					} else {
+						context.AfterFunc(ctx, gpu.registerPlan(local, plan))
+					}
+				}
 				relaysMu.Lock()
 				relays = append(relays, relay.host)
 				relaysMu.Unlock()
@@ -486,6 +496,15 @@ func TestFFmpegPlaybackFixture(t *testing.T) {
 	}
 	if (mode == "gpu-seek" || mode == "boundary-seek" && gpu.required) && gpu.proven.Load() < 2 {
 		t.Fatal("the initial and seek generations did not both verify D3D11VA")
+	}
+	if gpu != nil && gpu.registerPlan != nil && (mode == "transport-seek" || mode == "gpu-seek" || mode == "boundary-seek") {
+		if got, want := gpu.acceptWindow.Load(), int32(1); failRange || expectFull {
+			if got != 0 {
+				t.Fatal("the invalid or incomplete window escaped fallback")
+			}
+		} else if got != want {
+			t.Fatalf("expected one certified window, got %d", got)
+		}
 	}
 	if mode == "transport-quality" && (!qualityLanded || (gpu.required && gpu.proven.Load() < 2)) {
 		t.Fatal("quality replacement did not restore playback and verify its requested decoder")

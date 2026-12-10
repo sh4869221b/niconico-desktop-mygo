@@ -7,11 +7,14 @@ param(
     [switch]$Cpu,
     [switch]$SimulatedAudio,
     [switch]$Lifecycle,
-    [ValidateSet('Comparison', 'AVSyncShort', 'AVSyncLong', 'SeekBoundary')][string]$Plan = 'Comparison',
+    [ValidateSet('Comparison', 'AVSyncShort', 'AVSyncLong', 'SeekBoundary', 'SeekMid')][string]$Plan = 'Comparison',
     [ValidateSet('Both', 'Joint', 'Split')][string]$Transport = 'Both',
     [switch]$SplitFirst,
     [switch]$OffsetOnly,
-    [switch]$TrimBeforeReadback
+    [switch]$TrimBeforeReadback,
+    [switch]$CertifiedVideoSeek,
+    [switch]$FailCertifiedRange,
+    [switch]$ExpectFullPrefix
 )
 
 Set-StrictMode -Version Latest
@@ -22,6 +25,11 @@ if (-not $Cpu -and -not $PSBoundParameters.ContainsKey('Adapter')) {
 if ($Plan -like 'AVSync*' -and ($Lifecycle -or $Pixels -ne 'nv12')) {
     throw 'A/V plans use NV12 and include lifecycle checks appropriate to the plan.'
 }
+if ($CertifiedVideoSeek -and ($Transport -ne 'Split' -or $Plan -notlike 'Seek*')) {
+    throw 'Select -Transport Split with -Plan SeekMid or SeekBoundary.'
+}
+if ($FailCertifiedRange -and -not $CertifiedVideoSeek) { throw 'Range rejection needs a certified seek test.' }
+if ($CertifiedVideoSeek -and -not $Cpu) { $TrimBeforeReadback = $true }
 if ($TrimBeforeReadback -and $Cpu) { throw 'Trim-before-readback needs D3D11VA.' }
 if (-not [System.IO.Path]::IsPathFullyQualified($FFmpeg)) {
     throw 'Pass the absolute path to the installed ffmpeg.exe, alongside ffprobe.exe.'
@@ -55,6 +63,9 @@ $Settings = @{
     MYGO_FFMPEG_FIXTURE_AUDIO_CLOCK = $(if ($SimulatedAudio) { 'simulated' } else { $null })
     MYGO_FFMPEG_FIXTURE_AUDIO_PROBE = $Probe
     MYGO_FFMPEG_FIXTURE_TRIM_BEFORE_READBACK = $(if ($TrimBeforeReadback) { '1' } else { $null })
+    MYGO_FFMPEG_FIXTURE_CERTIFIED_VIDEO_SEEK = $(if ($CertifiedVideoSeek) { '1' } else { $null })
+    MYGO_FFMPEG_FIXTURE_CERTIFIED_RANGE_FAILURE = $(if ($FailCertifiedRange) { '1' } else { $null })
+    MYGO_FFMPEG_FIXTURE_CERTIFIED_EXPECT_FULL = $(if ($ExpectFullPrefix) { '1' } else { $null })
     MYGO_FFMPEG_FIXTURE_AUDIO_PIPE = $null
     MYGO_FFMPEG_FIXTURE_MODE = $null
 }
@@ -78,6 +89,7 @@ try {
         'AVSyncShort' { @('', 'offset') }
         'AVSyncLong' { @('long', 'long-offset') }
         'SeekBoundary' { @('long', 'long-offset') }
+        'SeekMid' { @('long', 'long-offset') }
         default { @('offset') }
     }
     if ($OffsetOnly) { $Sets = @($Sets | Where-Object { $_ -like '*offset' }) }
@@ -94,6 +106,8 @@ try {
                 Run-Fixture 'measure'
             } elseif ($Plan -eq 'SeekBoundary') {
                 Run-Fixture 'boundary-seek'
+            } elseif ($Plan -eq 'SeekMid') {
+                if ($Cpu) { Run-Fixture 'transport-seek' } else { Run-Fixture 'gpu-seek' }
             } elseif ($SimulatedAudio) {
                 Run-Fixture 'present-only'
             } else {

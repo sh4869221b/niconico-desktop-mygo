@@ -79,7 +79,7 @@ func (e *ffmpegEngine) decodeSplit(ctx context.Context, run *ffmpegRun, at time.
 		}()
 	}
 	start("video", func() error {
-		return tools.readAVI(children, e.input, at, rate, info.fps, info.origin, videoOut, format)
+		return tools.readSplitVideo(children, e.input, at, rate, info, videoOut, format)
 	}, func() {
 		close(format)
 		close(videoOut)
