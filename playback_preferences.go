@@ -16,8 +16,9 @@ const (
 )
 
 type playbackPreferences struct {
-	Player        playbackMode    `json:"player"`
-	NativeQuality json.RawMessage `json:"nativeQuality,omitempty"`
+	Player          playbackMode    `json:"player"`
+	NativeQuality   json.RawMessage `json:"nativeQuality,omitempty"`
+	DanmakuFontSize danmakuFontSize `json:"danmakuFontSize,omitempty"`
 }
 
 func loadPlayback(path string) (playbackPreferences, error) {

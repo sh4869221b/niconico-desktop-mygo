@@ -104,6 +104,7 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 	p.stopNative()
 	ctx, cancel := context.WithCancel(context.Background())
 	n := newNativeAttempt(route, route.startTime(), false, cancel)
+	n.danmaku.fontSize = b.danmakuFontSize
 	n.quality, n.qualityRestore = quality, restore
 	if restore != nil {
 		restore.apply(n)

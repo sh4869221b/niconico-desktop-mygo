@@ -110,6 +110,8 @@ type browser struct {
 	announcedResultEpoch         uint64
 	nativeDisplay                nativeDisplayPreferences
 	nativeDisplayNotice          string
+	danmakuFontSize              danmakuFontSize
+	danmakuFontNotice            string
 	nativeMuted                  bool
 	nativeAudioNotice            string
 	nativeAudioSaves             *nativeAudioSaver
@@ -165,6 +167,7 @@ func (b *browser) start(initial string) {
 		b.searchDefault = loadSearchSort(b.searchSortPath)
 		if prefs, err := loadPlayback(b.playbackPath); err == nil {
 			b.playMode, b.nativeQuality = prefs.Player, prefs.streamQuality()
+			b.danmakuFontSize = prefs.DanmakuFontSize
 		} else {
 			b.playbackNotice = "再生設定を読み込めませんでした。既定の公式プレーヤーを使います。"
 			b.playbackBlocked = true

@@ -62,8 +62,7 @@ func (n *nativePlayer) applyCommentNG(blocked map[commentAuthor]bool) {
 		}
 		n.filteredCues, n.comments = filtered, filtered
 	}
-	n.danmaku.prewarm.reset()
-	n.danmaku.cuesChanged = true
+	n.danmaku.invalidateLayout()
 	n.follow.positioned = false
 }
 

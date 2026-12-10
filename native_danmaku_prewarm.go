@@ -52,7 +52,7 @@ func (d *danmakuOverlay) prepareFrame(r ui.Rect, scale float32, cues []danmakuCu
 }
 
 func (d *danmakuOverlay) prepareUpcoming(cues []danmakuCue, ms int64, withinBudget func() bool) {
-	if d.cuesChanged || d.last != ms {
+	if d.layoutDirty || d.last != ms {
 		return
 	}
 	p := &d.prewarm
