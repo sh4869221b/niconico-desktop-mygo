@@ -21,7 +21,7 @@ func (t ffmpegTools) readPCM(ctx context.Context, input, origin string, at time.
 	// Each chunk carries 20 ms at most. The queue can backpressure this
 	// decoder independently of the video pipe, without buffering a track.
 	const chunkBytes = ffmpegSampleRate * ffmpegBlockAlign / 50
-	return t.runReader(ctx, args, nil, func(stdout io.Reader) error {
+	return t.runReader(ctx, "split-pcm", args, nil, func(stdout io.Reader) error {
 		first := true
 		for {
 			buf := make([]byte, chunkBytes)

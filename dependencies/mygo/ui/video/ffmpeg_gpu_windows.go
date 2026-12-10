@@ -20,6 +20,7 @@ type FFmpegFixtureOptions struct {
 	Stats           *FFmpegFixtureCounters
 	ObserveHardware func(string)
 	ObserveStartup  func(string)
+	ObserveFailure  func(stage, categories string)
 }
 
 // A quality replacement creates a new player. Delay its split decoders
@@ -35,7 +36,7 @@ func OpenFFmpegFixture(ctx context.Context, input, executable string, options FF
 	if err != nil {
 		return nil, err
 	}
-	tools.nv12, tools.stats = options.NV12, options.Stats
+	tools.nv12, tools.stats, tools.observeFailure = options.NV12, options.Stats, options.ObserveFailure
 	if options.SplitAudio {
 		tools.split, tools.splitGate = true, ffmpegFixtureSplitGate
 	}
