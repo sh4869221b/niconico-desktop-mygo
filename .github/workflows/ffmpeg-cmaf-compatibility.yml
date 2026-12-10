@@ -1,0 +1,53 @@
+name: Windows portable FFmpeg CMAF compatibility
+on:
+  push:
+    branches: [codex/mygo-ffmpeg-cmaf-compatibility]
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Verify and extract the pinned upstream-listed BtbN archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-07-31-14-10'
+          $name = 'ffmpeg-n7.1.5-12-g1fdbca85aa-win64-gpl-shared-7.1.zip'
+          $digest = '3e61e96b44bce30f0fad9fc31955be7fe4d6690d6a5a2b65c62494e262f8369e'
+          $manifestDigest = '8051fa7760c174bde7adedbf7b5e6a123d145846affc2a0e69c25b2c5cea7d54'
+          $root = Join-Path $env:RUNNER_TEMP 'cmaf-portable'
+          New-Item -ItemType Directory $root | Out-Null
+          $list = Join-Path $root 'checksums.sha256'
+          $zip = Join-Path $root $name
+          Invoke-WebRequest "$base/checksums.sha256" -OutFile $list
+          if ((Get-FileHash $list -Algorithm SHA256).Hash.ToLowerInvariant() -cne $manifestDigest) {
+            throw 'Distributor checksum-manifest SHA-256 mismatch.'
+          }
+          $entries = @(Get-Content $list | Where-Object {
+            $_ -match ('^' + $digest + '\s+\*?' + [regex]::Escape($name) + '$')
+          })
+          if ($entries.Count -ne 1) { throw 'Archive SHA-256 is missing from the distributor manifest.' }
+          Invoke-WebRequest "$base/$name" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne $digest) {
+            throw 'Distributor archive SHA-256 mismatch.'
+          }
+          Write-Output "verified_archive_sha256=$digest"
+          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $root 'extracted')
+          $folder = @(Get-ChildItem (Join-Path $root 'extracted') -Directory)
+          if ($folder.Count -ne 1) { throw 'Unexpected archive layout.' }
+          $notices = @(Get-ChildItem $folder[0].FullName -File -Recurse | Where-Object { $_.Name -match 'license|copying|notice' })
+          if ($notices.Count -eq 0) { throw 'No distributor license or notice file was found.' }
+          Write-Output "archive_notices=$($notices.Name -join ',')"
+          Add-Content $env:GITHUB_ENV "MYGO_CMAF_PORTABLE_BIN=$(Join-Path $folder[0].FullName 'bin')"
+      - name: Test matching stock FFmpeg and FFprobe with default extension checks
+        shell: pwsh
+        run: |
+          $ffmpeg = Join-Path $env:MYGO_CMAF_PORTABLE_BIN 'ffmpeg.exe'
+          $ffprobe = Join-Path $env:MYGO_CMAF_PORTABLE_BIN 'ffprobe.exe'
+          Write-Output "ffmpeg_exe_sha256=$((Get-FileHash $ffmpeg -Algorithm SHA256).Hash.ToLowerInvariant())"
+          Write-Output "ffprobe_exe_sha256=$((Get-FileHash $ffprobe -Algorithm SHA256).Hash.ToLowerInvariant())"
+          python ./tools/ffmpeg_experiment/check_cmaf_compatibility.py --ffmpeg $ffmpeg --ffprobe $ffprobe --expect-version-prefix 'n7.1.5-12-g1fdbca85aa'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
