@@ -24,6 +24,7 @@ type ffmpegOutputFormat struct {
 
 type ffmpegTools struct {
 	decoder, probe string
+	gpu            *ffmpegGPUDiagnostic
 }
 
 func isFFmpegLoopback(input string) bool {
@@ -107,7 +108,11 @@ func (t ffmpegTools) mediaInfo(ctx context.Context, input string) (ffmpegMediaIn
 }
 
 func (t ffmpegTools) read(ctx context.Context, input string, at time.Duration, rate float64, fps string, packets chan<- ffmpegPacket, format chan<- ffmpegOutputFormat) error {
-	args := append([]string{"-v", "error", "-nostdin", "-xerror"}, ffmpegHTTP...)
+	level := "error"
+	if t.gpu != nil {
+		level = "info"
+	}
+	args := append([]string{"-v", level, "-nostdin", "-nostats", "-xerror"}, ffmpegHTTP...)
 	videoFilter := "fps=" + fps + ":start_time=0,format=bgra"
 	audioFilter := "aresample=async=1000:first_pts=0"
 	if at > 0 {
@@ -132,6 +137,11 @@ func (t ffmpegTools) read(ctx context.Context, input string, at time.Duration, r
 		}
 		audioFilter += fmt.Sprintf(",atempo=%.8f", rate)
 	}
+	var trace *ffmpegGPUTrace
+	if t.gpu != nil {
+		args, videoFilter = t.gpu.decoderArgs(args, videoFilter)
+		trace = newFFmpegGPUTrace(t.gpu)
+	}
 	// The bounded reader needs audio and video in timestamp order. Leave
 	// the muxer waiting for both streams instead of flushing one ahead.
 	args = append(args, "-i", input, "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-map_metadata", "-1",
@@ -140,6 +150,9 @@ func (t ffmpegTools) read(ctx context.Context, input string, at time.Duration, r
 	processCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := ffmpegCommand(processCtx, t.decoder, args...)
+	if trace != nil {
+		cmd.Stderr = trace
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return errors.New("FFmpeg could not create the decoder pipe")
@@ -147,11 +160,31 @@ func (t ffmpegTools) read(ctx context.Context, input string, at time.Duration, r
 	if err := cmd.Start(); err != nil {
 		return errors.New("ffmpeg.exe を実行できませんでした。インストールを確認してください。")
 	}
-	parseErr := readFFmpegOutput(ctx, stdout, packets, format)
+	var confirm func() error
+	if trace != nil {
+		confirm = func() error {
+			if err := trace.confirm(ctx); err != nil {
+				return err
+			}
+			if t.gpu.verified != nil {
+				t.gpu.verified(at)
+			}
+			return nil
+		}
+	}
+	parseErr := readFFmpegOutput(ctx, stdout, packets, format, confirm)
 	if !errors.Is(parseErr, io.EOF) {
 		cancel()
 	}
-	if waitErr := cmd.Wait(); waitErr != nil && (errors.Is(parseErr, io.EOF) || errors.Is(parseErr, io.ErrUnexpectedEOF)) {
+	waitErr := cmd.Wait()
+	if trace != nil && ctx.Err() == nil {
+		select {
+		case <-trace.proven:
+		default:
+			return errFFmpegGPUNeeded
+		}
+	}
+	if waitErr != nil && (errors.Is(parseErr, io.EOF) || errors.Is(parseErr, io.ErrUnexpectedEOF)) {
 		return fmt.Errorf("FFmpeg decoder failed (%w)", waitErr)
 	}
 	if errors.Is(parseErr, io.EOF) {
@@ -160,10 +193,15 @@ func (t ffmpegTools) read(ctx context.Context, input string, at time.Duration, r
 	return parseErr
 }
 
-func readFFmpegOutput(ctx context.Context, stdout io.Reader, packets chan<- ffmpegPacket, format chan<- ffmpegOutputFormat) error {
+func readFFmpegOutput(ctx context.Context, stdout io.Reader, packets chan<- ffmpegPacket, format chan<- ffmpegOutputFormat, confirm func() error) error {
 	a, err := openFFmpegAVI(stdout)
 	if err != nil {
 		return err
+	}
+	if confirm != nil {
+		if err := confirm(); err != nil {
+			return err
+		}
 	}
 	// Only the fields describing the format cross to the consumer. The
 	// buffered reader and packet index remain owned by this goroutine.

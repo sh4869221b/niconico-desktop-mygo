@@ -1,0 +1,107 @@
+//go:build linux || (windows && (amd64 || arm64))
+
+package video
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+)
+
+var errFFmpegGPUNeeded = errors.New("D3D11VA 必須: ハードウェア復号面を確認できませんでした。")
+
+type ffmpegGPUDiagnostic struct {
+	ordinal        uint32
+	vendor, device uint32
+	verified       func(time.Duration)
+}
+
+func (g *ffmpegGPUDiagnostic) decoderArgs(args []string, filter string) ([]string, string) {
+	return append(args, "-init_hw_device", "d3d11va=mygo:"+strconv.FormatUint(uint64(g.ordinal), 10),
+		"-hwaccel:v:0", "d3d11va", "-hwaccel_device:v:0", "mygo", "-hwaccel_output_format:v:0", "d3d11",
+		"-c:v:0", "h264"), "showinfo@mygo_hw=checksum=0,hwdownload,format=nv12," + filter
+}
+
+type ffmpegGPUTrace struct {
+	expected       string
+	adapter, frame bool
+	proven         chan struct{}
+	line           []byte
+	oversize       bool
+}
+
+func newFFmpegGPUTrace(g *ffmpegGPUDiagnostic) *ffmpegGPUTrace {
+	return &ffmpegGPUTrace{
+		expected: fmt.Sprintf("Using device %04x:%04x (", g.vendor, g.device),
+		proven:   make(chan struct{}), line: make([]byte, 0, 4096),
+	}
+}
+
+// Keep stderr out of application logs. The only data that survives the
+// pipe are two exact observations: the configured adapter and a d3d11 frame.
+func (s *ffmpegGPUTrace) Write(p []byte) (int, error) {
+	n := len(p)
+	for len(p) > 0 {
+		end := bytes.IndexByte(p, '\n')
+		rest := p
+		if end >= 0 {
+			rest, p = p[:end], p[end+1:]
+		} else {
+			p = nil
+		}
+		if !s.oversize && len(s.line)+len(rest) <= cap(s.line) {
+			s.line = append(s.line, rest...)
+		} else {
+			s.oversize = true
+		}
+		if end >= 0 {
+			if !s.oversize {
+				s.inspect(string(s.line))
+			}
+			s.line, s.oversize = s.line[:0], false
+		}
+	}
+	return n, nil
+}
+
+func (s *ffmpegGPUTrace) inspect(line string) {
+	if s.adapter && s.frame {
+		return
+	}
+	prefix, rest, ok := strings.Cut(line, "] ")
+	if !ok {
+		return
+	}
+	if strings.HasPrefix(prefix, "[AVHWDeviceContext @ ") && strings.HasPrefix(rest, s.expected) {
+		s.adapter = true
+	}
+	if strings.HasPrefix(prefix, "[showinfo@mygo_hw @ ") && strings.HasPrefix(rest, "n:") {
+		for _, field := range strings.Fields(rest) {
+			if field == "fmt:d3d11" {
+				s.frame = true
+			}
+		}
+	}
+	if s.adapter && s.frame {
+		close(s.proven)
+	}
+}
+
+func (s *ffmpegGPUTrace) confirm(ctx context.Context) error {
+	// Looks at stderr after the AVI header, whose production requires
+	// filter negotiation. The diagnostic can never supply an unproven frame.
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	select {
+	case <-s.proven:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return errFFmpegGPUNeeded
+	}
+}

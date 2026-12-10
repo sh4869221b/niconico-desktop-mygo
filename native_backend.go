@@ -19,12 +19,21 @@ const (
 	ffmpegBackendName                 = "FFmpeg / WASAPI"
 )
 
+type nativeBackendFixture struct {
+	name string
+	open func(context.Context, string, string) (*ui.VideoPlayer, error)
+}
+
 type nativeBackendSettings struct {
 	kind       nativeBackend
 	executable string
+	fixture    *nativeBackendFixture
 }
 
 func (s nativeBackendSettings) name() string {
+	if s.fixture != nil {
+		return s.fixture.name
+	}
 	if s.kind == nativeBackendFFmpeg {
 		return ffmpegBackendName
 	}
@@ -46,6 +55,9 @@ func (s nativeBackendSettings) check() error {
 }
 
 func (s nativeBackendSettings) open(ctx context.Context, input string) (*ui.VideoPlayer, error) {
+	if s.fixture != nil {
+		return s.fixture.open(ctx, input, s.executable)
+	}
 	if s.kind == nativeBackendFFmpeg {
 		return openNativeFFmpeg(ctx, input, s.executable)
 	}
