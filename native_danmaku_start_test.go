@@ -115,7 +115,7 @@ func TestStartMeasuresKeepUIPlacement(t *testing.T) {
 	}
 	var base, candidate danmakuOverlay
 	var selected *danmakuOverlay
-	var cache map[commentMeasureKey]commentMeasure
+	var cache *danmakuStartBatch
 	view := ui.NewTester(func(c *ui.Context) {
 		if selected != nil {
 			selected.drawWithStartMetrics(c, r, cues, 0, cache)
@@ -127,10 +127,10 @@ func TestStartMeasuresKeepUIPlacement(t *testing.T) {
 	selected = nil
 	view.Frame()
 	selected = &candidate
-	cache = work.snapshot()
+	cache = &danmakuStartBatch{entries: work.snapshot(), throughMS: startMetricsWindow.Milliseconds()}
 	view.Frame()
 	after := view.Image()
-	if len(cache) != 0 || !reflect.DeepEqual(base.active, candidate.active) || !bytes.Equal(before.Pix, after.Pix) {
+	if len(cache.entries) != 0 || !reflect.DeepEqual(base.active, candidate.active) || !bytes.Equal(before.Pix, after.Pix) {
 		t.Fatal("prepared dimensions changed placement, counts or pixels")
 	}
 }
@@ -151,5 +151,107 @@ func TestStartMeasuresLateArrivalKeepsNormalInstall(t *testing.T) {
 	n.installComments(nil)
 	if !old.cancelled.Load() || len(n.comments) != 1 || len(n.commentRows) != 1 || n.comments[0].start != -1000 {
 		t.Fatal("late comments or stale result changed ordinary installation")
+	}
+}
+
+func TestStartMetricsSurviveUntilLaterOpeningFrames(t *testing.T) {
+	r := ui.Rect{W: 520, H: 292.5}
+	cues := makeDanmakuCues([]timedComment{
+		{Body: "開幕", VposMs: 0},
+		{Body: "100 ms 固定 👩‍💻", VposMs: 100, Commands: []string{"ue"}},
+		{Body: "境界の固定 مرحبا", VposMs: 179, Commands: []string{"shita"}},
+	})
+	geometry := startView(r, 1280, 720, 1, 26)
+	w := &danmakuStartWork{view: geometry}
+	w.run(startMeasureKeys(cues, 0, nil), sharedDanmakuExtent, func() bool { return true })
+	if w.published.Load() != 3 {
+		t.Fatal("opening batch did not include later cues")
+	}
+	n := &nativePlayer{startMetrics: w}
+	var ref danmakuOverlay
+	var selected *danmakuOverlay
+	var start *danmakuStartBatch
+	var ms int64
+	view := ui.NewTester(func(c *ui.Context) {
+		if selected != nil {
+			selected.drawWithStartMetrics(c, r, cues, ms, start)
+		}
+	}, 600, 360)
+	for i, at := range []int64{0, 100, 167, 192} {
+		ms = at
+		selected = &ref
+		start = nil
+		view.Frame()
+		before := view.Image()
+		selected = nil
+		view.Frame()
+		selected = &n.danmaku
+		start = n.useStartMetrics(geometry, time.Duration(at)*time.Millisecond)
+		if start == nil {
+			t.Fatalf("lost the opening batch at %d ms", at)
+		}
+		view.Frame()
+		after := view.Image()
+		if !reflect.DeepEqual(ref.active, n.danmaku.active) || !bytes.Equal(before.Pix, after.Pix) {
+			t.Fatalf("order, placement or pixels changed at %d ms", at)
+		}
+		for j, cue := range cues {
+			want := cue.start > at
+			if _, ok := start.entries[cue.measureKey()]; ok != want {
+				t.Fatalf("cue %d retained=%t at %d ms, want %t", j, ok, at, want)
+			}
+		}
+		n.danmaku.prepareUpcomingWithStart(cues, at, func() bool { return true }, start)
+		if len(n.danmaku.prewarm.prepared) != 0 {
+			t.Fatal("ordinary prewarm repeated an opening measurement")
+		}
+		if (n.startMetrics == nil) != (i == 3) {
+			t.Fatalf("unexpected lifetime at %d ms", at)
+		}
+	}
+	if n.useStartMetrics(geometry, 200*time.Millisecond) != nil {
+		t.Fatal("expired batch returned after the crossing frame")
+	}
+}
+
+func TestStartMetricsDiscardAdoptedBatchOnChanges(t *testing.T) {
+	r := ui.Rect{W: 750, H: 500}
+	geometry := startView(r, 1280, 720, 1, 26)
+	context := 5 * time.Second
+	for _, c := range []struct {
+		name     string
+		change   func(*nativePlayer) danmakuStartView
+		position time.Duration
+	}{
+		{"viewport", func(*nativePlayer) danmakuStartView { return startView(ui.Rect{W: 720, H: 440}, 1280, 720, 1, 26) }, context + 100*time.Millisecond},
+		{"DPI", func(*nativePlayer) danmakuStartView { return startView(r, 1280, 720, 2, 26) }, context + 100*time.Millisecond},
+		{"video resolution", func(*nativePlayer) danmakuStartView { return startView(r, 1920, 1080, 1, 26) }, context + 100*time.Millisecond},
+		{"font", func(*nativePlayer) danmakuStartView { return startView(r, 1280, 720, 1, 39) }, context + 100*time.Millisecond},
+		{"comment generation", func(n *nativePlayer) danmakuStartView { n.commentGeneration++; return geometry }, context + 100*time.Millisecond},
+		{"target", func(n *nativePlayer) danmakuStartView { n.startTarget = 0; return geometry }, context + 100*time.Millisecond},
+		{"seek", func(n *nativePlayer) danmakuStartView { n.seek(time.Second, "test"); return geometry }, context + 100*time.Millisecond},
+		{"reload or quality change", func(n *nativePlayer) danmakuStartView { p := playerWindow{native: n}; p.stopNative(); return geometry }, context + 100*time.Millisecond},
+		{"NG", func(n *nativePlayer) danmakuStartView { n.applyCommentNG(nil); return geometry }, context + 100*time.Millisecond},
+		{"exit", func(n *nativePlayer) danmakuStartView { p := playerWindow{native: n}; p.stopNative(); return geometry }, context + 100*time.Millisecond},
+		{"position moved backward", func(*nativePlayer) danmakuStartView { return geometry }, context - 16*time.Millisecond},
+		{"position jumped forward", func(*nativePlayer) danmakuStartView { return geometry }, context + 600*time.Millisecond},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := &danmakuStartWork{view: geometry, target: context, generation: 4, batch: &danmakuStartBatch{
+				entries:   map[commentMeasureKey]commentMeasure{{body: "fixed", fixed: true}: {width: 10, height: 10}},
+				throughMS: (context + startMetricsWindow).Milliseconds(),
+			}, last: context}
+			w.cancelled.Store(true) // Background collection has already stopped.
+			n := &nativePlayer{startMetrics: w, startTarget: context, commentGeneration: 4, cancel: func() {}}
+			actual := c.change(n)
+			if n.useStartMetrics(actual, c.position) != nil || n.startMetrics != nil {
+				t.Fatal("retained an invalidated batch")
+			}
+		})
+	}
+	key := commentMeasureKey{body: "same label", fixed: true}
+	b := &danmakuStartBatch{entries: map[commentMeasureKey]commentMeasure{key: {width: 23, height: 19}}, throughMS: 180}
+	if _, ok := b.lookup(danmakuCue{start: 181}, key); ok {
+		t.Fatal("a cue outside the opening range used the batch")
 	}
 }

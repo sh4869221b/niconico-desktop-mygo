@@ -242,7 +242,7 @@ func (d *danmakuOverlay) draw(ctx *ui.Context, r ui.Rect, comments []danmakuCue,
 	d.drawWithStartMetrics(ctx, r, comments, ms, nil)
 }
 
-func (d *danmakuOverlay) drawWithStartMetrics(ctx *ui.Context, r ui.Rect, comments []danmakuCue, ms int64, start map[commentMeasureKey]commentMeasure) {
+func (d *danmakuOverlay) drawWithStartMetrics(ctx *ui.Context, r ui.Rect, comments []danmakuCue, ms int64, start *danmakuStartBatch) {
 	if r.W < 10 || r.H < 30 {
 		return
 	}
@@ -341,17 +341,20 @@ func (d *danmakuOverlay) measure(c danmakuCue) commentMeasure {
 	return d.measureWithStart(c, nil)
 }
 
-func (d *danmakuOverlay) measureWithStart(c danmakuCue, start map[commentMeasureKey]commentMeasure) commentMeasure {
+func (d *danmakuOverlay) measureWithStart(c danmakuCue, start *danmakuStartBatch) commentMeasure {
 	key := c.measureKey()
 	if m, ok := d.cachedMeasure(key); ok {
+		if _, ok := start.lookup(c, key); ok {
+			delete(start.entries, key)
+		}
 		return m
 	}
-	m, prepared := d.prewarm.prepared[key]
+	m, prepared := start.lookup(c, key)
 	if prepared {
+		delete(start.entries, key)
 		delete(d.prewarm.prepared, key)
-	} else if opening, ok := start[key]; ok {
-		m = opening
-		delete(start, key)
+	} else if m, prepared = d.prewarm.prepared[key]; prepared {
+		delete(d.prewarm.prepared, key)
 	} else {
 		m = d.measureUncached(key)
 	}

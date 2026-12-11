@@ -631,11 +631,18 @@ func drawNativeVideo(c *ui.Context, n *nativePlayer, current time.Duration, bloc
 		}
 		ms := current.Milliseconds()
 		r := n.commentViewport
-		var start map[commentMeasureKey]commentMeasure
+		var start *danmakuStartBatch
 		if n.startMetrics != nil {
-			start = n.useStartMetrics(startView(r, vw, vh, c.RenderScale(), n.danmaku.fontSize), current)
+			if ui.CanMeasureSystemTextApart() {
+				start = n.useStartMetrics(startView(r, vw, vh, c.RenderScale(), n.danmaku.fontSize), current)
+			} else {
+				n.cancelStartMetrics()
+			}
 		}
 		n.danmaku.drawWithStartMetrics(c, danmakuBounds(r, videoBounds(r, vw, vh)), n.comments, ms, start)
+		if start != nil && len(start.entries) == 0 {
+			n.cancelStartMetrics()
+		}
 		revision, frame := n.danmaku.prewarm.revision, c.Now()
 		// Prepare after building the current overlay, using the rectangle
 		// resolved by layout and only during ordinary playback.
@@ -646,7 +653,7 @@ func drawNativeVideo(c *ui.Context, n *nativePlayer, current time.Duration, bloc
 				c.Invalidate()
 			}
 			if canPrepare && n.stream == s && n.showComments && s.Playing() && !s.Preparing() && !s.Buffering() {
-				n.danmaku.prepareFrame(danmakuBounds(r, videoBounds(r, vw, vh)), painter.Scale(), n.comments, ms, frame, revision)
+				n.danmaku.prepareFrameWithStart(danmakuBounds(r, videoBounds(r, vw, vh)), painter.Scale(), n.comments, ms, frame, revision, start)
 			}
 		})
 	})

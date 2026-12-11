@@ -58,6 +58,23 @@ type danmakuStartWork struct {
 	// for completion and can consume a partial batch.
 	published atomic.Int32
 	items     [startMetricsLimit]danmakuStartItem
+
+	// Only the UI thread owns the adopted batch and the playback position.
+	batch *danmakuStartBatch
+	last  time.Duration
+}
+
+type danmakuStartBatch struct {
+	entries   map[commentMeasureKey]commentMeasure
+	throughMS int64
+}
+
+func (b *danmakuStartBatch) lookup(cue danmakuCue, key commentMeasureKey) (commentMeasure, bool) {
+	if b == nil || cue.start > b.throughMS {
+		return commentMeasure{}, false
+	}
+	m, ok := b.entries[key]
+	return m, ok
 }
 
 func startMeasureKeys(cues []danmakuCue, target time.Duration, blocked map[commentAuthor]bool) []commentMeasureKey {
@@ -153,21 +170,47 @@ func (n *nativePlayer) prepareStartMetrics(view danmakuStartView, blocked map[co
 	}()
 }
 
-func (n *nativePlayer) useStartMetrics(view danmakuStartView, current time.Duration) map[commentMeasureKey]commentMeasure {
+func (n *nativePlayer) useStartMetrics(view danmakuStartView, current time.Duration) *danmakuStartBatch {
 	w := n.startMetrics
-	if w == nil || view.width < 10 || view.height < 30 {
+	if w == nil {
 		return nil
 	}
-	defer n.cancelStartMetrics()
-	if !ui.CanMeasureSystemTextApart() || !w.reusable(view, n.commentGeneration, n.startTarget, current) {
+	if w.batch == nil && (view.width < 10 || view.height < 30) {
+		return nil // The first drawable viewport is still unknown.
+	}
+	if !w.reusable(view, n.commentGeneration, n.startTarget, current) {
+		n.cancelStartMetrics()
 		return nil
 	}
-	return w.snapshot()
+	end := w.target + startMetricsWindow
+	if w.batch == nil {
+		// Only transfer the already-published prefix, then stop the worker.
+		// Later frames use the UI's batch without checking the worker again.
+		entries := w.snapshot()
+		if len(entries) == 0 {
+			n.cancelStartMetrics()
+			return nil
+		}
+		w.batch = &danmakuStartBatch{entries: entries, throughMS: end.Milliseconds()}
+		w.cancelled.Store(true)
+	}
+	w.last = current
+	if current > end {
+		// The first frame after the boundary may be the first to reach
+		// the last cue in the batch. Keep it for this draw only.
+		n.cancelStartMetrics()
+	}
+	return w.batch
 }
 
 func (w *danmakuStartWork) reusable(view danmakuStartView, generation uint64, target, current time.Duration) bool {
-	return !w.cancelled.Load() && w.view.matches(view) && w.generation == generation && w.target == target &&
-		current >= target-startMetricsWindow && current <= target+startMetricsWindow
+	if !w.view.matches(view) || w.generation != generation || w.target != target {
+		return false
+	}
+	if w.batch != nil {
+		return w.last <= target+startMetricsWindow && current >= w.last && current-w.last <= startMetricsWindow
+	}
+	return !w.cancelled.Load() && current >= target-startMetricsWindow && current <= target+startMetricsWindow
 }
 
 func (w *danmakuStartWork) snapshot() map[commentMeasureKey]commentMeasure {
