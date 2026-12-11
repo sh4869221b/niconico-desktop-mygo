@@ -41,6 +41,8 @@ type videoEngine struct {
 	muted, shown bool
 	preparing    media.StartPreparer
 	startImage   *scene.Image
+	startHold    func(int, int) bool
+	startHeld    bool
 	// rt and frame are the window and its frame that last built the
 	// video, built the frame since which it showed in each.
 	rt    *engine
@@ -130,7 +132,7 @@ func (v *videoEngine) close() {
 		return
 	}
 	v.closed = true
-	v.preparing, v.startImage = nil, nil
+	v.preparing, v.startImage, v.startHold = nil, nil, nil
 	v.e.SetWake(nil)
 	v.e.Close()
 	v.state = media.Ended
@@ -193,8 +195,17 @@ func (v *videoEngine) advance(c *context, p *VideoPlayer) {
 		return
 	}
 	if pic, changed, ok := v.e.Frame(c.now); ok {
+		if v.startHold != nil && v.preparing != nil && !v.ready {
+			if v.startHold(pic.W, pic.H) {
+				v.startHeld = true
+				v.askNext(c, p)
+				return
+			}
+			v.startHold = nil
+		}
 		v.ready = true
-		if changed {
+		if changed || v.startHeld {
+			v.startHeld = false
 			p.bitmap.showPicture(pic)
 		}
 		if v.preparing != nil {

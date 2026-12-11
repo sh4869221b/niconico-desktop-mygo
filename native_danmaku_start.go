@@ -14,6 +14,9 @@ const (
 	startMetricsScan   = 256
 	startMetricsBudget = 220 * time.Millisecond
 	startMetricsWindow = 180 * time.Millisecond
+	startGateMin       = 32
+	startGateLimit     = 900 * time.Millisecond
+	startGateStall     = 55 * time.Millisecond
 )
 
 // At most one batch, even when a closed window's last native shaping call
@@ -54,6 +57,10 @@ type danmakuStartWork struct {
 	generation uint64
 	source     *nativeCommentData
 	cancelled  atomic.Bool
+	finished   atomic.Bool
+	total      int32
+	started    time.Time
+	progressAt atomic.Int64
 	// The worker publishes a prefix of immutable items. The UI never waits
 	// for completion and can consume a partial batch.
 	published atomic.Int32
@@ -119,6 +126,7 @@ func (w *danmakuStartWork) run(keys []commentMeasureKey, extent danmakuExtent, w
 		if m.width > 0 && m.width < 1e6 && m.height > 0 && m.height < 1e6 {
 			i := w.published.Load()
 			w.items[i] = danmakuStartItem{key, m}
+			w.progressAt.Store(int64(time.Since(w.started)))
 			if w.published.Add(1) == startMetricsLimit {
 				return
 			}
@@ -153,11 +161,13 @@ func (n *nativePlayer) prepareStartMetrics(view danmakuStartView, blocked map[co
 	default:
 		return
 	}
-	w := &danmakuStartWork{view: view, target: n.startTarget, generation: n.commentGeneration, source: data}
+	w := &danmakuStartWork{view: view, target: n.startTarget, generation: n.commentGeneration, source: data,
+		total: int32(len(keys)), started: time.Now()}
 	n.startMetrics = w
 	go func() {
 		defer func() { <-startMetricsWorker }()
-		deadline := time.Now().Add(startMetricsBudget)
+		defer w.finished.Store(true)
+		deadline := w.started.Add(startMetricsBudget)
 		if w.cancelled.Load() {
 			return
 		}
@@ -167,6 +177,7 @@ func (n *nativePlayer) prepareStartMetrics(view danmakuStartView, blocked map[co
 		}
 		defer close()
 		w.run(keys, extent, func() bool { return time.Now().Before(deadline) })
+		w.finished.Store(true)
 	}()
 }
 
@@ -223,4 +234,33 @@ func (w *danmakuStartWork) snapshot() map[commentMeasureKey]commentMeasure {
 		out[item.key] = item.extent
 	}
 	return out
+}
+
+// The video engine opens the gate permanently on its first false result.
+// The deadline measures extra wait from the first ready video picture.
+type danmakuStartGate struct{ deadline time.Time }
+
+func (g *danmakuStartGate) hold(now time.Time, age time.Duration, ready, total int32, finished bool) bool {
+	if finished || total < startGateMin || ready <= 0 || ready >= total || age < 0 || age >= startGateStall {
+		return false
+	}
+	if g.deadline.IsZero() {
+		g.deadline = now.Add(startGateLimit)
+	}
+	return now.Before(g.deadline)
+}
+
+func (n *nativePlayer) holdStartPicture(width, height int) bool {
+	w := n.startMetrics
+	if w == nil || n.startTarget != 0 || n.pauseRequested || !n.showComments ||
+		n.stagedComments != w.source || !n.stream.Playing() || !ui.CanMeasureSystemTextApart() {
+		return false
+	}
+	actual := startView(n.startViewport, width, height, w.view.scale, n.danmaku.fontSize)
+	if !w.reusable(actual, n.commentGeneration, n.startTarget, n.startTarget) {
+		return false
+	}
+	now := time.Now()
+	return n.startGate.hold(now, now.Sub(w.started)-time.Duration(w.progressAt.Load()),
+		w.published.Load(), w.total, w.finished.Load())
 }

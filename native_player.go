@@ -61,6 +61,9 @@ type nativePlayer struct {
 	displayPending        bool
 
 	startTarget                            time.Duration
+	startGate                              danmakuStartGate
+	startViewport                          ui.Rect
+	startWindowWidth, startWindowHeight    float32
 	startMetrics                           *danmakuStartWork
 	startMetricsAllowed, startMetricsTried bool
 
@@ -161,7 +164,7 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 					n.stream.SetMuted(restore.muted)
 				}
 				n.startTarget = n.startAt
-				n.startMetricsAllowed = n.stream.PrepareStart(n.startAt)
+				n.startMetricsAllowed = n.stream.PrepareStartWithHold(n.startAt, n.holdStartPicture)
 				if n.startMetricsAllowed {
 					n.startAt = 0
 				}
@@ -585,6 +588,7 @@ func (n *nativePlayer) seek(at time.Duration, source string) {
 }
 
 func (n *nativePlayer) togglePlayback() {
+	n.cancelStartMetrics()
 	n.danmaku.prewarm.reset()
 	n.scrub.Cancel()
 	if n.stream != nil {
@@ -604,6 +608,11 @@ func drawNativeVideo(c *ui.Context, n *nativePlayer, current time.Duration, bloc
 	s := n.stream
 	ui.Box(c).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
 		vw, vh := s.Size()
+		windowW, windowH := c.Size()
+		if w := n.startMetrics; s.Preparing() && w != nil && (w.view.scale != c.RenderScale() ||
+			windowW != n.startWindowWidth || windowH != n.startWindowHeight) {
+			n.cancelStartMetrics()
+		}
 		view := ui.Video(c, s).Fill().Fit(ui.Contain).Background(ui.RGB(0, 0, 0))
 		if s.Ready() && vw > 0 && vh > 0 {
 			view.HitTest(func(x, y float32, r ui.Rect) bool {
@@ -618,6 +627,8 @@ func drawNativeVideo(c *ui.Context, n *nativePlayer, current time.Duration, bloc
 			if n.showComments && s.Preparing() && n.stagedComments != nil {
 				view.DrawOver(func(painter *ui.Painter, r ui.Rect) {
 					if n.stream == s && s.Preparing() {
+						n.startViewport = r
+						n.startWindowWidth, n.startWindowHeight = windowW, windowH
 						n.prepareStartMetrics(startView(r, vw, vh, painter.Scale(), n.danmaku.fontSize), blocked)
 					}
 				})

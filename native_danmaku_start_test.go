@@ -255,3 +255,43 @@ func TestStartMetricsDiscardAdoptedBatchOnChanges(t *testing.T) {
 		t.Fatal("a cue outside the opening range used the batch")
 	}
 }
+
+func TestStartGateWaitsOnlyForDenseRecentProgress(t *testing.T) {
+	now := time.Unix(20, 0)
+	for _, c := range []struct {
+		name         string
+		age          time.Duration
+		ready, total int32
+		done         bool
+	}{
+		{"ordinary", 0, 2, 8, false},
+		{"no comments", 0, 0, 0, false},
+		{"not yet received or failed", 0, 0, 112, true},
+		{"not yet making progress", 0, 0, 112, false},
+		{"already prepared", 0, 112, 112, false},
+		{"worker finished without all entries", 0, 9, 112, true},
+		{"stalled", startGateStall, 17, 112, false},
+		{"invalid clock", -time.Millisecond, 17, 112, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var gate danmakuStartGate
+			if gate.hold(now, c.age, c.ready, c.total, c.done) || !gate.deadline.IsZero() {
+				t.Fatal("unnecessary startup wait")
+			}
+		})
+	}
+	var completed, stalled, capped danmakuStartGate
+	if !completed.hold(now, 8*time.Millisecond, 8, 112, false) ||
+		!completed.hold(now.Add(30*time.Millisecond), 5*time.Millisecond, 40, 112, false) ||
+		completed.hold(now.Add(60*time.Millisecond), 0, 112, 112, false) {
+		t.Fatal("progress did not keep the hold until completion")
+	}
+	if !stalled.hold(now, 0, 8, 112, false) || stalled.hold(now.Add(startGateStall), startGateStall, 8, 112, false) {
+		t.Fatal("lack of progress did not release the hold")
+	}
+	if !capped.hold(now, 0, 8, 112, false) ||
+		!capped.hold(now.Add(startGateLimit-time.Millisecond), 0, 111, 112, false) ||
+		capped.hold(now.Add(startGateLimit), 0, 111, 112, false) {
+		t.Fatal("hold exceeded its cap")
+	}
+}
