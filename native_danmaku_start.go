@@ -1,0 +1,183 @@
+package main
+
+import (
+	"slices"
+	"sync/atomic"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
+
+const (
+	startMetricsMin    = 8
+	startMetricsLimit  = 128
+	startMetricsScan   = 256
+	startMetricsBudget = 220 * time.Millisecond
+	startMetricsWindow = 180 * time.Millisecond
+)
+
+// At most one batch, even when a closed window's last native shaping call
+// has not returned. The player never waits for a slot.
+var startMetricsWorker = make(chan struct{}, 1)
+
+type danmakuStartView struct {
+	width, height, scale    float32
+	videoWidth, videoHeight int
+	font                    danmakuFontSize
+}
+
+func startView(r ui.Rect, vw, vh int, scale float32, font danmakuFontSize) danmakuStartView {
+	videoW, videoH := vw, vh
+	if vw <= 0 || vh <= 0 {
+		vw, vh = 1280, 720
+		videoW, videoH = 0, 0
+	}
+	bounds := danmakuBounds(r, videoBounds(r, vw, vh))
+	return danmakuStartView{bounds.W, bounds.H, scale, videoW, videoH, font.effective()}
+}
+
+func (s danmakuStartView) matches(actual danmakuStartView) bool {
+	if s.videoWidth == 0 {
+		s.videoWidth, s.videoHeight = actual.videoWidth, actual.videoHeight
+	}
+	return actual.videoWidth > 0 && s == actual
+}
+
+type danmakuStartItem struct {
+	key    commentMeasureKey
+	extent commentMeasure
+}
+
+type danmakuStartWork struct {
+	view       danmakuStartView
+	target     time.Duration
+	generation uint64
+	source     *nativeCommentData
+	cancelled  atomic.Bool
+	// The worker publishes a prefix of immutable items. The UI never waits
+	// for completion and can consume a partial batch.
+	published atomic.Int32
+	items     [startMetricsLimit]danmakuStartItem
+}
+
+func startMeasureKeys(cues []danmakuCue, target time.Duration, blocked map[commentAuthor]bool) []commentMeasureKey {
+	at := target.Milliseconds()
+	first, _ := slices.BinarySearchFunc(cues, at-scrollLifetime, func(c danmakuCue, start int64) int {
+		switch {
+		case c.start < start:
+			return -1
+		case c.start > start:
+			return 1
+		}
+		return 0
+	})
+	var keys []commentMeasureKey
+	seen := make(map[commentMeasureKey]struct{})
+	for _, cue := range cues[first:min(first+startMetricsScan, len(cues))] {
+		if cue.start > at+startMetricsWindow.Milliseconds() || len(keys) == startMetricsLimit {
+			break
+		}
+		if cue.end <= at || len(cue.body) > 1024 || blocked[cue.author] {
+			continue
+		}
+		key := cue.measureKey()
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+func (w *danmakuStartWork) run(keys []commentMeasureKey, extent danmakuExtent, withinBudget func() bool) {
+	for _, key := range keys {
+		if w.cancelled.Load() || !withinBudget() {
+			return
+		}
+		m := measureDanmaku(key, w.view.width, w.view.height, w.view.font, extent)
+		if w.cancelled.Load() {
+			return
+		}
+		if m.width > 0 && m.width < 1e6 && m.height > 0 && m.height < 1e6 {
+			i := w.published.Load()
+			w.items[i] = danmakuStartItem{key, m}
+			if w.published.Add(1) == startMetricsLimit {
+				return
+			}
+		}
+	}
+}
+
+func (n *nativePlayer) cancelStartMetrics() {
+	if w := n.startMetrics; w != nil {
+		w.cancelled.Store(true)
+		n.startMetrics = nil
+	}
+}
+
+func (n *nativePlayer) prepareStartMetrics(view danmakuStartView, blocked map[commentAuthor]bool) {
+	if w := n.startMetrics; w != nil && (w.view.width != view.width || w.view.height != view.height || w.view.scale != view.scale || w.view.font != view.font ||
+		w.view.videoWidth != 0 && view.videoWidth != 0 && w.view != view) {
+		n.cancelStartMetrics()
+	}
+	data := n.stagedComments
+	if !n.startMetricsAllowed || n.startMetricsTried || !n.showComments || data == nil || len(data.cues) < startMetricsMin ||
+		view.width < 10 || view.height < 30 || !ui.CanMeasureSystemTextApart() {
+		return
+	}
+	n.startMetricsTried = true
+	keys := startMeasureKeys(data.cues, n.startTarget, blocked)
+	if len(keys) < startMetricsMin {
+		return
+	}
+	select {
+	case startMetricsWorker <- struct{}{}:
+	default:
+		return
+	}
+	w := &danmakuStartWork{view: view, target: n.startTarget, generation: n.commentGeneration, source: data}
+	n.startMetrics = w
+	go func() {
+		defer func() { <-startMetricsWorker }()
+		deadline := time.Now().Add(startMetricsBudget)
+		if w.cancelled.Load() {
+			return
+		}
+		extent, close := ui.MeasureSystemTextApart()
+		if extent == nil {
+			return
+		}
+		defer close()
+		w.run(keys, extent, func() bool { return time.Now().Before(deadline) })
+	}()
+}
+
+func (n *nativePlayer) useStartMetrics(view danmakuStartView, current time.Duration) map[commentMeasureKey]commentMeasure {
+	w := n.startMetrics
+	if w == nil || view.width < 10 || view.height < 30 {
+		return nil
+	}
+	defer n.cancelStartMetrics()
+	if !ui.CanMeasureSystemTextApart() || !w.reusable(view, n.commentGeneration, n.startTarget, current) {
+		return nil
+	}
+	return w.snapshot()
+}
+
+func (w *danmakuStartWork) reusable(view danmakuStartView, generation uint64, target, current time.Duration) bool {
+	return !w.cancelled.Load() && w.view.matches(view) && w.generation == generation && w.target == target &&
+		current >= target-startMetricsWindow && current <= target+startMetricsWindow
+}
+
+func (w *danmakuStartWork) snapshot() map[commentMeasureKey]commentMeasure {
+	count := w.published.Load()
+	if count == 0 || w.cancelled.Load() {
+		return nil
+	}
+	out := make(map[commentMeasureKey]commentMeasure, count)
+	for _, item := range w.items[:count] {
+		out[item.key] = item.extent
+	}
+	return out
+}

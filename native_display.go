@@ -74,6 +74,7 @@ func loadNativeDisplay(path string) (nativeDisplayPreferences, error) {
 }
 
 func (b *browser) applyNativeDisplay(n *nativePlayer, reduceMotion bool) {
+	n.cancelStartMetrics()
 	n.danmaku.prewarm.reset()
 	n.showComments = b.nativeDisplay.Danmaku == "show" || b.nativeDisplay.Danmaku != "hide" && !reduceMotion
 	n.hideCommentPanel, n.showOverview = b.nativeDisplay.HideComments, b.nativeDisplay.ShowOverview
@@ -97,6 +98,7 @@ func (b *browser) saveNativeDisplay() {
 func (b *browser) changeDanmakuFontSize(size danmakuFontSize) {
 	b.danmakuFontSize = size
 	if p := b.player; p != nil && p.native != nil {
+		p.native.cancelStartMetrics()
 		p.native.danmaku.setFontSize(size)
 		if p.win != nil {
 			p.win.Invalidate()
