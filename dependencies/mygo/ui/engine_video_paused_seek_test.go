@@ -108,3 +108,67 @@ func TestPausedVideoRequestsAcceptedSeekPictureWithoutInput(t *testing.T) {
 		t.Fatal("continued building views after target transfer")
 	}
 }
+
+type heldStartupPicture struct {
+	silentSeekPicture
+	prepares, presents int
+	volume             float64
+}
+
+func (e *heldStartupPicture) PrepareStart(time.Duration) { e.prepares++ }
+func (e *heldStartupPicture) PresentStart()              { e.presents++ }
+func (e *heldStartupPicture) SetVolume(v float64)        { e.volume = v }
+func (e *heldStartupPicture) Frame(time.Time) (media.Picture, bool, bool) {
+	e.polls++
+	return media.Picture{W: 1, H: 1, RGBA: func(dst []byte) []byte { return append(dst[:0], 20, 40, 60, 255) }}, e.polls == 1, true
+}
+
+func TestVideoStartHoldUsesStillPictureBeforeReleasingAudio(t *testing.T) {
+	for _, pause := range []bool{false, true} {
+		e := &heldStartupPicture{}
+		stream := NewEngineVideoPlayer(e)
+		defer stream.Close()
+		stream.SetVolume(0.37)
+		ready := false
+		polls := 0
+		if !stream.PrepareStartWithHold(0, func(w, h int) bool {
+			polls++
+			if w != 1 || h != 1 {
+				t.Fatalf("gate observed dimensions %dx%d", w, h)
+			}
+			return !ready && !stream.Paused()
+		}) {
+			t.Fatal("engine did not prepare")
+		}
+		view := NewTester(func(c *Context) { Video(c, stream).Fill() }, 100, 100)
+		if stream.Ready() || e.presents != 0 || e.plays != 0 || e.prepares != 1 || polls == 0 {
+			t.Fatal("picture or playback escaped the startup hold")
+		}
+		if pause {
+			stream.Pause()
+		} else {
+			ready = true
+		}
+		view.Advance(time.Second / 30)
+		width, _ := stream.Size()
+		if stream.Preparing() {
+			// The headless renderer may not acknowledge a native startup
+			// surface. Simulate the acknowledgement only after the image
+			// is actually available to the renderer.
+			if stream.eng.startImage == nil || stream.eng.startImage != stream.bitmap.img || e.presents != 0 || e.plays != 0 {
+				t.Fatal("released playback before handing the ready image to the renderer")
+			}
+			stream.eng.presentedStart()
+		}
+		if !stream.Ready() || width != 1 || e.presents != 1 || e.volume != 0.37 || stream.Paused() != pause ||
+			(e.plays > 0) == pause {
+			t.Fatalf("first still frame did not release the ordinary handshake: ready=%v, presents=%v, plays=%v, pause=%v",
+				stream.Ready(), e.presents, e.plays, pause)
+		}
+		after := polls
+		view.Frame()
+		if polls != after {
+			t.Fatal("startup gate ran again after first Present")
+		}
+	}
+}

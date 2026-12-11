@@ -64,6 +64,7 @@ func (b *browser) fetchNativeComments(p *playerWindow, n *nativePlayer) {
 	if n.commentsLoading || !b.acceptsNativeMetadata(p, n, false, n.commentGeneration) {
 		return
 	}
+	n.cancelStartMetrics()
 	n.commentGeneration++
 	generation := n.commentGeneration
 	n.commentsLoading = true

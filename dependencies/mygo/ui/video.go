@@ -262,6 +262,14 @@ func (p *VideoPlayer) Ready() bool {
 // pause and mute states can be changed while it prepares. It reports
 // whether the system engine supports this mode. Call before showing Video.
 func (p *VideoPlayer) PrepareStart(at time.Duration) bool {
+	return p.PrepareStartWithHold(at, nil)
+}
+
+// PrepareStartWithHold is like PrepareStart, and asks hold whether to keep
+// the first ready picture hidden for another video tick. The predicate runs
+// on the UI thread and must return immediately. Returning false completes
+// this hold; the normal first-Present handshake then releases the audio.
+func (p *VideoPlayer) PrepareStartWithHold(at time.Duration, hold func(width, height int) bool) bool {
 	v := p.eng
 	if v == nil || v.closed || v.shown || v.preparing != nil {
 		return false
@@ -271,6 +279,7 @@ func (p *VideoPlayer) PrepareStart(at time.Duration) bool {
 		return false
 	}
 	v.preparing = preparer
+	v.startHold = hold
 	preparer.PrepareStart(max(0, at))
 	return true
 }

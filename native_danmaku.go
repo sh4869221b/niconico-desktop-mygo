@@ -239,6 +239,10 @@ func danmakuBounds(view, picture ui.Rect) ui.Rect {
 	return picture
 }
 func (d *danmakuOverlay) draw(ctx *ui.Context, r ui.Rect, comments []danmakuCue, ms int64) {
+	d.drawWithStartMetrics(ctx, r, comments, ms, nil)
+}
+
+func (d *danmakuOverlay) drawWithStartMetrics(ctx *ui.Context, r ui.Rect, comments []danmakuCue, ms int64, start *danmakuStartBatch) {
 	if r.W < 10 || r.H < 30 {
 		return
 	}
@@ -275,7 +279,7 @@ func (d *danmakuOverlay) draw(ctx *ui.Context, r ui.Rect, comments []danmakuCue,
 		c := comments[d.next]
 		d.next++
 		style := c.style
-		m := d.measure(c)
+		m := d.measureWithStart(c, start)
 		width, height := m.width, m.height
 		if width <= 0 || height <= 0 {
 			continue
@@ -334,12 +338,22 @@ func (d *danmakuOverlay) cachedMeasure(key commentMeasureKey) (commentMeasure, b
 }
 
 func (d *danmakuOverlay) measure(c danmakuCue) commentMeasure {
+	return d.measureWithStart(c, nil)
+}
+
+func (d *danmakuOverlay) measureWithStart(c danmakuCue, start *danmakuStartBatch) commentMeasure {
 	key := c.measureKey()
 	if m, ok := d.cachedMeasure(key); ok {
+		if _, ok := start.lookup(c, key); ok {
+			delete(start.entries, key)
+		}
 		return m
 	}
-	m, prepared := d.prewarm.prepared[key]
+	m, prepared := start.lookup(c, key)
 	if prepared {
+		delete(start.entries, key)
+		delete(d.prewarm.prepared, key)
+	} else if m, prepared = d.prewarm.prepared[key]; prepared {
 		delete(d.prewarm.prepared, key)
 	} else {
 		m = d.measureUncached(key)
@@ -353,23 +367,35 @@ func (d *danmakuOverlay) measure(c danmakuCue) commentMeasure {
 }
 
 func (d *danmakuOverlay) measureUncached(key commentMeasureKey) commentMeasure {
-	sizeAt360 := key.size * float32(d.fontSize.effective()) / defaultDanmakuFontSize
-	size := max(6, sizeAt360*d.height/360)
+	return measureDanmaku(key, d.width, d.height, d.fontSize, sharedDanmakuExtent)
+}
+
+type danmakuExtent func(string, ui.Font, float32, bool) (float32, float32)
+
+func measureDanmaku(key commentMeasureKey, viewWidth, viewHeight float32, fontSize danmakuFontSize, extent danmakuExtent) commentMeasure {
+	sizeAt360 := key.size * float32(fontSize.effective()) / defaultDanmakuFontSize
+	size := max(6, sizeAt360*viewHeight/360)
 	font := ui.Font{Family: "Arial", Size: size, Weight: 700, Lang: "ja", LineHeight: 1.15}
-	width, height := ui.ShapeText(key.body, font, 0).Size()
+	width, height := extent(key.body, font, 0, false)
 	if key.fixed {
 		// Fixed comments should remain readable even when a line is wider than the picture.
-		if width > d.width-4 || height > d.height-4 {
-			font.Size *= max(0.15, min((d.width-4)/width, (d.height-4)/height))
-			width, height = ui.ShapeText(key.body, font, 0).Size()
+		if width > viewWidth-4 || height > viewHeight-4 {
+			font.Size *= max(0.15, min((viewWidth-4)/width, (viewHeight-4)/height))
+			width, height = extent(key.body, font, 0, false)
 		}
 		if strings.Contains(key.body, "\n") {
-			layout := ui.ShapeRichTextWith([]ui.Span{{Text: key.body}}, font, ui.TextShape{Width: width + 0.5, Align: ui.Center})
-			width, height = commentExtent(layout)
+			width, height = extent(key.body, font, width+0.5, true)
 		}
 	}
 
-	return commentMeasure{width, height, font.Size, d.width}
+	return commentMeasure{width, height, font.Size, viewWidth}
+}
+
+func sharedDanmakuExtent(body string, font ui.Font, width float32, centered bool) (float32, float32) {
+	if !centered {
+		return ui.ShapeText(body, font, width).Size()
+	}
+	return commentExtent(ui.ShapeRichTextWith([]ui.Span{{Text: body}}, font, ui.TextShape{Width: width, Align: ui.Center}))
 }
 
 func commentExtent(layout *ui.TextLayout) (w, h float32) {

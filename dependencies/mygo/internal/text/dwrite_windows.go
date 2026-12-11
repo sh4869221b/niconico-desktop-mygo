@@ -40,7 +40,7 @@ import (
 // renderers apply (scene.TextParams).
 
 func newEngine() engine {
-	e, err := newDWrite()
+	e, err := newDWrite(factoryTypeShared)
 	if err != nil {
 		log.Printf("mygo: %v: text will not show", err)
 		return &stubEngine{}
@@ -252,6 +252,7 @@ const (
 	errNotSufficientBuffer         = 0x8007007A
 	errNoInterface                 = 0x80004002
 	factoryTypeShared              = 0
+	factoryTypeIsolated            = 1
 	paletteIndexForeground         = 0xFFFF
 	maxLayoutHeight        float32 = 1 << 24
 )
@@ -355,14 +356,14 @@ var methods sync.Map // methodKey → func
 // method returns method i of COM object obj as a function of type F, for
 // methods with floating point arguments: syscall does not pass them on
 // ARM64, purego does.
-func method[F any](obj uintptr, i int) F {
+func method[F any](cache *sync.Map, obj uintptr, i int) F {
 	key := methodKey{vtable(obj, i), reflect.TypeFor[F]()}
-	if f, ok := methods.Load(key); ok {
+	if f, ok := cache.Load(key); ok {
 		return f.(F)
 	}
 	var f F
 	purego.RegisterFunc(&f, key.fn)
-	methods.Store(key, f)
+	cache.Store(key, f)
 	return f
 }
 
@@ -399,6 +400,8 @@ var dwGeneric = map[string][]string{
 }
 
 type dwrite struct {
+	drawing []dwRun
+	methods *sync.Map
 	shapeScratch
 	nativeFonts
 	factory  uintptr // IDWriteFactory
@@ -520,11 +523,12 @@ type fontKey struct {
 	cell bool
 }
 
-func newDWrite() (*dwrite, error) {
+func newDWrite(factoryType uintptr) (*dwrite, error) {
 	if err := procDWriteCreate.Find(); err != nil {
 		return nil, err
 	}
 	e := &dwrite{
+		methods:   &methods,
 		exists:    map[string]bool{},
 		formats:   map[formatKey]uintptr{},
 		fallbacks: map[string]uintptr{},
@@ -537,7 +541,10 @@ func newDWrite() (*dwrite, error) {
 		thin:      map[uintptr]bool{},
 		aliases:   map[string]string{},
 	}
-	hr, _, _ := procDWriteCreate.Call(factoryTypeShared, uintptr(unsafe.Pointer(&iidIDWriteFactory)), uintptr(unsafe.Pointer(&e.factory)))
+	if factoryType == factoryTypeIsolated {
+		e.methods = &sync.Map{}
+	}
+	hr, _, _ := procDWriteCreate.Call(factoryType, uintptr(unsafe.Pointer(&iidIDWriteFactory)), uintptr(unsafe.Pointer(&e.factory)))
 	if failed(hr) || e.factory == 0 {
 		return nil, fmt.Errorf("DWriteCreateFactory failed (HRESULT %#08x)", uint32(hr))
 	}
@@ -545,6 +552,7 @@ func newDWrite() (*dwrite, error) {
 	e.factory3 = queryInterface(e.factory, &iidIDWriteFactory3)
 	e.factory5 = queryInterface(e.factory, &iidIDWriteFactory5)
 	if hr := call(e.factory, factoryGetSystemFontCollection, uintptr(unsafe.Pointer(&e.system)), 0); failed(hr) {
+		e.close()
 		return nil, fmt.Errorf("IDWriteFactory::GetSystemFontCollection failed (HRESULT %#08x)", uint32(hr))
 	}
 	buf := make([]uint16, 85)
@@ -703,7 +711,7 @@ func (e *dwrite) format(style Style) uintptr {
 	}
 	name := utf16z(family)
 	var format uintptr
-	hr := method[func(this uintptr, family *uint16, coll uintptr, weight, style, stretch uintptr, size float32, locale *uint16, out *uintptr) uintptr](e.factory, factoryCreateTextFormat)(
+	hr := method[func(this uintptr, family *uint16, coll uintptr, weight, style, stretch uintptr, size float32, locale *uint16, out *uintptr) uintptr](e.methods, e.factory, factoryCreateTextFormat)(
 		e.factory, &name[0], e.collection(custom), uintptr(key.weight), dwStyle(key.italic), fontStretchNormal, key.size, &e.localeName(key.lang)[0], &format)
 	if failed(hr) {
 		return 0
@@ -769,7 +777,7 @@ func (e *dwrite) fallback(list string) uintptr {
 	for _, f := range families {
 		name := utf16z(f.name)
 		names := []*uint16{&name[0]}
-		method[func(this uintptr, ranges *[2]uint32, nRanges uint32, names **uint16, nNames uint32, coll uintptr, locale, base *uint16, scale float32) uintptr](builder, fallbackAddMapping)(
+		method[func(this uintptr, ranges *[2]uint32, nRanges uint32, names **uint16, nNames uint32, coll uintptr, locale, base *uint16, scale float32) uintptr](e.methods, builder, fallbackAddMapping)(
 			builder, &all, 1, &names[0], 1, e.collection(f.custom), nil, nil, 1)
 		runtime.KeepAlive(name)
 	}
@@ -929,11 +937,10 @@ type cellShifts map[uint32]float32
 // collects them in drawing: a static COM object whose methods are created
 // once (callbacks are never freed).
 var (
-	rendererOnce sync.Once
-	rendererVtbl [10]uintptr
-	rendererObj  struct{ vtbl *[10]uintptr }
-	drawMu       sync.Mutex
-	drawing      []dwRun
+	rendererOnce  sync.Once
+	rendererVtbl  [10]uintptr
+	rendererObj   struct{ vtbl *[10]uintptr }
+	rendererReady atomic.Bool
 )
 
 func textRenderer() uintptr {
@@ -951,6 +958,7 @@ func textRenderer() uintptr {
 			syscall.NewCallback(rendererDrawInlineObject),
 		}
 		rendererObj.vtbl = &rendererVtbl
+		rendererReady.Store(true)
 	})
 	return uintptr(unsafe.Pointer(&rendererObj))
 }
@@ -992,7 +1000,7 @@ func rendererDrawGlyphRun(this, context, a2, a3, a4, a5, a6, a7 uintptr) uintptr
 	if runtime.GOARCH == "arm64" {
 		run, desc = a3, a4
 	}
-	collect((*dwGlyphRun)(ptr(run)), (*dwGlyphRunDescription)(ptr(desc)))
+	collect((*[]dwRun)(ptr(context)), (*dwGlyphRun)(ptr(run)), (*dwGlyphRunDescription)(ptr(desc)))
 	return 0
 }
 
@@ -1012,7 +1020,7 @@ type dwRun struct {
 	clusters []uint16 // the first glyph of the cluster of each code unit
 }
 
-func collect(run *dwGlyphRun, desc *dwGlyphRunDescription) {
+func collect(drawing *[]dwRun, run *dwGlyphRun, desc *dwGlyphRunDescription) {
 	n := int(run.glyphCount)
 	r := dwRun{face: run.fontFace, size: run.fontEmSize, rtl: run.bidiLevel&1 != 0, pos: desc.textPosition, n: desc.textLength}
 	if n > 0 {
@@ -1025,7 +1033,7 @@ func collect(run *dwGlyphRun, desc *dwGlyphRunDescription) {
 	if desc.clusterMap != nil && desc.textLength > 0 {
 		r.clusters = slices.Clone(unsafe.Slice(desc.clusterMap, desc.textLength))
 	}
-	drawing = append(drawing, r)
+	*drawing = append(*drawing, r)
 }
 
 func (e *dwrite) shape(text []rune, style Style, spans []Span, width float32, rtl, wholeWords bool) []shapedLine {
@@ -1058,7 +1066,7 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 	var objects layoutObjects
 	defer objects.unpin()
 	var layout uintptr
-	hr := method[func(this uintptr, text *uint16, n uint32, format uintptr, width, height float32, out *uintptr) uintptr](e.factory, factoryCreateTextLayout)(
+	hr := method[func(this uintptr, text *uint16, n uint32, format uintptr, width, height float32, out *uintptr) uintptr](e.methods, e.factory, factoryCreateTextLayout)(
 		e.factory, &u16[0], uint32(len(u16)), format, wrapAt, maxLayoutHeight, &layout)
 	if failed(hr) {
 		return nil
@@ -1074,7 +1082,7 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 	call(layout, formatSetWordWrapping, wrapping)
 	if style.tabStop > 0 {
 		// Every stop at multiples of it, from the start of each line.
-		method[func(this uintptr, stop float32) uintptr](layout, formatSetIncrementalTab)(layout, style.tabStop)
+		method[func(this uintptr, stop float32) uintptr](e.methods, layout, formatSetIncrementalTab)(layout, style.tabStop)
 	}
 	e.typeset(&objects, layout, style, spans, text)
 	if rtl {
@@ -1098,11 +1106,12 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 		}
 	}
 
-	drawMu.Lock()
-	drawing = drawing[:0]
-	method[func(this, context, renderer uintptr, x, y float32) uintptr](layout, layoutDraw)(layout, 0, textRenderer(), 0, 0)
-	runs := slices.Clone(drawing)
-	drawMu.Unlock()
+	// DirectWrite synchronously returns each run to the drawing context
+	// supplied by its owner. Separate engines never serialize here.
+	e.drawing = e.drawing[:0]
+	method[func(this, context, renderer uintptr, x, y float32) uintptr](e.methods, layout, layoutDraw)(
+		layout, uintptr(unsafe.Pointer(&e.drawing)), textRenderer(), 0, 0)
+	runs := slices.Clone(e.drawing)
 	runs = tabRuns(layout, u16, runs)
 
 	lines := make([]shapedLine, len(metrics))
@@ -1367,7 +1376,7 @@ func (e *dwrite) typeset(objects *layoutObjects, layout uintptr, style Style, sp
 			call(layout, layoutSetFontStyle, fontStyleItalic, r)
 		}
 		if sp.Size > 0 {
-			method[func(this uintptr, size float32, r uintptr) uintptr](layout, layoutSetFontSize)(layout, sp.Size, r)
+			method[func(this uintptr, size float32, r uintptr) uintptr](e.methods, layout, layoutSetFontSize)(layout, sp.Size, r)
 		}
 		e.spacing(layout, sp.LetterSpacing, sp.SpacingSet, r)
 		e.typography(layout, sp.Features, r)
@@ -1477,7 +1486,7 @@ func (e *dwrite) spacing(layout uintptr, spacing float32, set bool, r uintptr) {
 	}
 	// IDWriteTextLayout1 came with Windows 8.
 	if l1 := queryInterface(layout, &iidIDWriteTextLayout1); l1 != 0 {
-		method[func(this uintptr, leading, trailing, minAdvance float32, r uintptr) uintptr](l1, layout1SetCharacterSpacing)(l1, 0, spacing, 0, r)
+		method[func(this uintptr, leading, trailing, minAdvance float32, r uintptr) uintptr](e.methods, l1, layout1SetCharacterSpacing)(l1, 0, spacing, 0, r)
 		release(l1)
 	}
 }
@@ -1590,14 +1599,14 @@ func (e *dwrite) settings() {
 		e.params = 0
 		return
 	}
-	gamma := method[func(uintptr) float32](e.params, paramsGetGamma)(e.params)
-	contrast := method[func(uintptr) float32](e.params, paramsGetEnhancedContrast)(e.params)
+	gamma := method[func(uintptr) float32](e.methods, e.params, paramsGetGamma)(e.params)
+	contrast := method[func(uintptr) float32](e.methods, e.params, paramsGetEnhancedContrast)(e.params)
 	gray := contrast
 	if p1 := queryInterface(e.params, &iidIDWriteRendParams1); p1 != 0 {
-		gray = method[func(uintptr) float32](p1, params1GetGrayscaleEnhancedContrast)(p1)
+		gray = method[func(uintptr) float32](e.methods, p1, params1GetGrayscaleEnhancedContrast)(p1)
 		release(p1)
 	}
-	e.clearLevel = method[func(uintptr) float32](e.params, paramsGetClearTypeLevel)(e.params)
+	e.clearLevel = method[func(uintptr) float32](e.methods, e.params, paramsGetClearTypeLevel)(e.params)
 	geometry := call(e.params, paramsGetPixelGeometry)
 	e.text = scene.TextParams{GammaRatios: scene.GammaRatios(gamma), Contrast: gray, SubpixelContrast: contrast}
 	e.bgr = geometry == pixelGeometryBGR
@@ -1638,7 +1647,7 @@ func (e *dwrite) mode(f *Font, scale float32) (mode, gridFit uintptr) {
 	}
 	defer release(face)
 	var m, g uint32
-	hr := method[func(this uintptr, size, dpiX, dpiY float32, transform uintptr, sideways int32, threshold, measuring, params uintptr, mode, gridFit *uint32) uintptr](face, index)(
+	hr := method[func(this uintptr, size, dpiX, dpiY float32, transform uintptr, sideways int32, threshold, measuring, params uintptr, mode, gridFit *uint32) uintptr](e.methods, face, index)(
 		face, f.Size, 96*scale, 96*scale, 0, 0, outlineThresholdAntialiased, measuringModeNatural, e.params, &m, &g)
 	if failed(hr) || m == 0 {
 		return mode, gridFit
@@ -1893,10 +1902,10 @@ func (e *dwrite) analyzeAs(run *dwGlyphRun, x, y float32, mode, gridFit uintptr,
 		if e.factory3 != 0 {
 			f, index = e.factory3, factory3CreateGlyphRunAnalysis
 		}
-		hr = method[func(this uintptr, run *dwGlyphRun, transform, rendering, measuring, gridFit, antialias uintptr, x, y float32, out *uintptr) uintptr](f, index)(
+		hr = method[func(this uintptr, run *dwGlyphRun, transform, rendering, measuring, gridFit, antialias uintptr, x, y float32, out *uintptr) uintptr](e.methods, f, index)(
 			f, run, 0, mode, measuringModeNatural, gridFit, antialias, x, y, &a)
 	} else {
-		hr = method[func(this uintptr, run *dwGlyphRun, pixelsPerDip float32, transform, rendering, measuring uintptr, x, y float32, out *uintptr) uintptr](e.factory, factoryCreateGlyphRunAnalysis)(
+		hr = method[func(this uintptr, run *dwGlyphRun, pixelsPerDip float32, transform, rendering, measuring uintptr, x, y float32, out *uintptr) uintptr](e.methods, e.factory, factoryCreateGlyphRunAnalysis)(
 			e.factory, run, 1, 0, mode, measuringModeNatural, x, y, &a)
 	}
 	if failed(hr) || a == 0 {
@@ -1952,7 +1961,7 @@ func (e *dwrite) colorGlyph(run *dwGlyphRun, dx float32) (bitmap, bool) {
 		return bitmap{}, false
 	}
 	var layers uintptr
-	hr := method[func(this uintptr, x, y float32, run *dwGlyphRun, desc, measuring, transform, palette uintptr, out *uintptr) uintptr](e.factory2, factory2TranslateColorGlyphRun)(
+	hr := method[func(this uintptr, x, y float32, run *dwGlyphRun, desc, measuring, transform, palette uintptr, out *uintptr) uintptr](e.methods, e.factory2, factory2TranslateColorGlyphRun)(
 		e.factory2, dx, 0, run, 0, measuringModeNatural, 0, 0, &layers)
 	if failed(hr) || layers == 0 {
 		return bitmap{}, false

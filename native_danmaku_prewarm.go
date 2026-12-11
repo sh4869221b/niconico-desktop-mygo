@@ -38,6 +38,10 @@ func (p *danmakuPrewarm) setScale(scale float32) bool {
 }
 
 func (d *danmakuOverlay) prepareFrame(r ui.Rect, scale float32, cues []danmakuCue, ms int64, frame time.Time, revision uint64) {
+	d.prepareFrameWithStart(r, scale, cues, ms, frame, revision, nil)
+}
+
+func (d *danmakuOverlay) prepareFrameWithStart(r ui.Rect, scale float32, cues []danmakuCue, ms int64, frame time.Time, revision uint64, start *danmakuStartBatch) {
 	p := &d.prewarm
 	if revision != p.revision || frame == p.frame {
 		return
@@ -48,10 +52,14 @@ func (d *danmakuOverlay) prepareFrame(r ui.Rect, scale float32, cues []danmakuCu
 		return
 	}
 	deadline := time.Now().Add(danmakuMeasureBudget)
-	d.prepareUpcoming(cues, ms, func() bool { return time.Now().Before(deadline) })
+	d.prepareUpcomingWithStart(cues, ms, func() bool { return time.Now().Before(deadline) }, start)
 }
 
 func (d *danmakuOverlay) prepareUpcoming(cues []danmakuCue, ms int64, withinBudget func() bool) {
+	d.prepareUpcomingWithStart(cues, ms, withinBudget, nil)
+}
+
+func (d *danmakuOverlay) prepareUpcomingWithStart(cues []danmakuCue, ms int64, withinBudget func() bool, start *danmakuStartBatch) {
 	if d.layoutDirty || d.last != ms {
 		return
 	}
@@ -63,6 +71,9 @@ func (d *danmakuOverlay) prepareUpcoming(cues []danmakuCue, ms int64, withinBudg
 			break
 		}
 		key := cue.measureKey()
+		if _, ok := start.lookup(cue, key); ok {
+			continue
+		}
 		if _, ok := d.cachedMeasure(key); ok {
 			continue
 		}

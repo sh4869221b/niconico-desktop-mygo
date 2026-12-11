@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode"
 	"unsafe"
 
@@ -549,6 +550,11 @@ type cached struct {
 
 var shared = sync.OnceValue(newSystem)
 
+var sharedCustomFonts atomic.Bool
+
+// CanIsolateSystemFonts reports whether a system-font-only measurement can be reused.
+func CanIsolateSystemFonts() bool { return !sharedCustomFonts.Load() }
+
 func newSystem() *System {
 	s := &System{
 		fonts:     map[Style]*Font{},
@@ -919,6 +925,9 @@ func (s *System) RegisterFont(data []byte, family string) error {
 	defer s.mu.Unlock()
 	if err := s.engine().register(data, family); err != nil {
 		return err
+	}
+	if s == Shared() {
+		sharedCustomFonts.Store(true)
 	}
 	s.fontsChanged()
 	return nil

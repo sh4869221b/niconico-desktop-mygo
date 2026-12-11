@@ -39,6 +39,11 @@ func (f *commentFollow) row(at time.Duration, comments []timedComment, rows []in
 
 // Rebuild both views only when the comment response or the local NG list changes.
 func (n *nativePlayer) applyCommentNG(blocked map[commentAuthor]bool) {
+	n.cancelStartMetrics()
+	n.filterCommentNG(blocked)
+}
+
+func (n *nativePlayer) filterCommentNG(blocked map[commentAuthor]bool) {
 	n.commentRows = n.commentRows[:0]
 	for i, row := range n.allComments {
 		if !blocked[row.author] {

@@ -60,6 +60,13 @@ type nativePlayer struct {
 	showKeys              bool
 	displayPending        bool
 
+	startTarget                            time.Duration
+	startGate                              danmakuStartGate
+	startViewport                          ui.Rect
+	startWindowWidth, startWindowHeight    float32
+	startMetrics                           *danmakuStartWork
+	startMetricsAllowed, startMetricsTried bool
+
 	metadataCtx                      context.Context
 	metadataRoute                    screenRoute
 	metadataWatch                    watchData
@@ -79,6 +86,7 @@ type nativeCommentData struct {
 
 func (p *playerWindow) stopNative() {
 	if n := p.native; n != nil {
+		n.cancelStartMetrics()
 		n.danmaku.prewarm.reset()
 		n.scrub.Cancel()
 		n.cancel()
@@ -155,7 +163,9 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 					n.stream.SetVolume(restore.volume)
 					n.stream.SetMuted(restore.muted)
 				}
-				if n.stream.PrepareStart(n.startAt) {
+				n.startTarget = n.startAt
+				n.startMetricsAllowed = n.stream.PrepareStartWithHold(n.startAt, n.holdStartPicture)
+				if n.startMetricsAllowed {
 					n.startAt = 0
 				}
 				if n.pauseRequested {
@@ -193,6 +203,7 @@ func newNativeAttempt(route screenRoute, at time.Duration, paused bool, cancel c
 
 func (n *nativePlayer) failStream(message string) {
 	traceNativeFailure58(message)
+	n.cancelStartMetrics()
 	n.danmaku.prewarm.reset()
 	n.scrub.Cancel()
 	if n.startAt > 0 {
@@ -253,7 +264,10 @@ func (n *nativePlayer) installComments(blocked map[commentAuthor]bool) {
 		n.stagedComments = nil
 		n.allComments, n.allCues, n.commentNotice = data.rows, data.cues, data.notice
 		n.filteredCues = nil
-		n.applyCommentNG(blocked)
+		if w := n.startMetrics; w != nil && w.source != data {
+			n.cancelStartMetrics()
+		}
+		n.filterCommentNG(blocked)
 	}
 }
 
@@ -422,7 +436,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 		body.FillWidth().Grow(1).MinHeight(0).Gap(8).Padding(0, 8).AlignItems(ui.Stretch).Children(func() {
 			ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
 				b.drawNativeVideoInfo(c, n, h, p.previousViewAt)
-				drawNativeVideo(c, n, current)
+				drawNativeVideo(c, n, current, b.commentNG.blocked)
 			})
 			if n.hideCommentPanel {
 				return
@@ -562,6 +576,8 @@ func formatPlaybackDuration(d time.Duration) string {
 }
 
 func (n *nativePlayer) seek(at time.Duration, source string) {
+	n.startMetricsAllowed = false
+	n.cancelStartMetrics()
 	n.danmaku.prewarm.reset()
 	n.scrub.Cancel()
 	if n.stream != nil {
@@ -572,6 +588,7 @@ func (n *nativePlayer) seek(at time.Duration, source string) {
 }
 
 func (n *nativePlayer) togglePlayback() {
+	n.cancelStartMetrics()
 	n.danmaku.prewarm.reset()
 	n.scrub.Cancel()
 	if n.stream != nil {
@@ -587,10 +604,15 @@ func toggleNativePlayback(s *ui.VideoPlayer) {
 	}
 }
 
-func drawNativeVideo(c *ui.Context, n *nativePlayer, current time.Duration) {
+func drawNativeVideo(c *ui.Context, n *nativePlayer, current time.Duration, blocked map[commentAuthor]bool) {
 	s := n.stream
 	ui.Box(c).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
 		vw, vh := s.Size()
+		windowW, windowH := c.Size()
+		if w := n.startMetrics; s.Preparing() && w != nil && (w.view.scale != c.RenderScale() ||
+			windowW != n.startWindowWidth || windowH != n.startWindowHeight) {
+			n.cancelStartMetrics()
+		}
 		view := ui.Video(c, s).Fill().Fit(ui.Contain).Background(ui.RGB(0, 0, 0))
 		if s.Ready() && vw > 0 && vh > 0 {
 			view.HitTest(func(x, y float32, r ui.Rect) bool {
@@ -602,6 +624,15 @@ func drawNativeVideo(c *ui.Context, n *nativePlayer, current time.Duration) {
 			}
 		}
 		if !n.showComments || !s.Ready() || s.Preparing() || len(n.comments) == 0 {
+			if n.showComments && s.Preparing() && n.stagedComments != nil {
+				view.DrawOver(func(painter *ui.Painter, r ui.Rect) {
+					if n.stream == s && s.Preparing() {
+						n.startViewport = r
+						n.startWindowWidth, n.startWindowHeight = windowW, windowH
+						n.prepareStartMetrics(startView(r, vw, vh, painter.Scale(), n.danmaku.fontSize), blocked)
+					}
+				})
+			}
 			n.danmaku.prewarm.reset()
 			return
 		}
@@ -611,7 +642,18 @@ func drawNativeVideo(c *ui.Context, n *nativePlayer, current time.Duration) {
 		}
 		ms := current.Milliseconds()
 		r := n.commentViewport
-		n.danmaku.draw(c, danmakuBounds(r, videoBounds(r, vw, vh)), n.comments, ms)
+		var start *danmakuStartBatch
+		if n.startMetrics != nil {
+			if ui.CanMeasureSystemTextApart() {
+				start = n.useStartMetrics(startView(r, vw, vh, c.RenderScale(), n.danmaku.fontSize), current)
+			} else {
+				n.cancelStartMetrics()
+			}
+		}
+		n.danmaku.drawWithStartMetrics(c, danmakuBounds(r, videoBounds(r, vw, vh)), n.comments, ms, start)
+		if start != nil && len(start.entries) == 0 {
+			n.cancelStartMetrics()
+		}
 		revision, frame := n.danmaku.prewarm.revision, c.Now()
 		// Prepare after building the current overlay, using the rectangle
 		// resolved by layout and only during ordinary playback.
@@ -622,7 +664,7 @@ func drawNativeVideo(c *ui.Context, n *nativePlayer, current time.Duration) {
 				c.Invalidate()
 			}
 			if canPrepare && n.stream == s && n.showComments && s.Playing() && !s.Preparing() && !s.Buffering() {
-				n.danmaku.prepareFrame(danmakuBounds(r, videoBounds(r, vw, vh)), painter.Scale(), n.comments, ms, frame, revision)
+				n.danmaku.prepareFrameWithStart(danmakuBounds(r, videoBounds(r, vw, vh)), painter.Scale(), n.comments, ms, frame, revision, start)
 			}
 		})
 	})
