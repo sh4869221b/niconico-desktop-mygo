@@ -9,7 +9,7 @@ import (
 const (
 	danmakuLookaheadMS      = 2500
 	danmakuMeasuresPerFrame = 4
-	danmakuPreparedLimit    = 64
+	danmakuPreparedLimit    = 96
 	danmakuScanLimit        = 128
 	danmakuMeasureBudget    = 350 * time.Microsecond
 )

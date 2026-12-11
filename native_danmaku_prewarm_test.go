@@ -109,6 +109,46 @@ func TestDanmakuPrewarmPromotesPreparedDimensions(t *testing.T) {
 	}
 }
 
+func TestDanmakuPrewarmRetains96Dimensions(t *testing.T) {
+	const limit = 96
+	cues := benchmarkCues(false, true)[:limit+1]
+	for i := range cues {
+		start := 1000 + int64(i)
+		cues[i].end += start - cues[i].start
+		cues[i].start = start
+	}
+	var d danmakuOverlay
+	var ms int64
+	r := ui.Rect{W: 320, H: 180}
+	view := ui.NewTester(func(c *ui.Context) { d.draw(c, r, cues, ms) }, 420, 250)
+	view.Frame()
+	for range (len(cues) + 3) / 4 {
+		d.prepareUpcoming(cues, ms, func() bool { return true })
+	}
+	if got := len(d.prewarm.prepared); got != limit {
+		t.Fatalf("retained %d dimensions, want %d", got, limit)
+	}
+	if _, ok := d.prewarm.prepared[cues[limit-1].measureKey()]; !ok {
+		t.Fatal("96th dimension was not prepared")
+	}
+	nextKey := cues[limit].measureKey()
+	if _, ok := d.prewarm.prepared[nextKey]; ok {
+		t.Fatal("97th dimension exceeded the cache limit")
+	}
+
+	firstKey := cues[0].measureKey()
+	want := d.prewarm.prepared[firstKey]
+	ms = cues[0].start
+	view.Frame()
+	if got, ok := d.measures[firstKey]; !ok || got != want || len(d.prewarm.prepared) != limit-1 {
+		t.Fatal("drawing the first cue did not consume its prepared dimension")
+	}
+	d.prepareUpcoming(cues, ms, func() bool { return true })
+	if _, ok := d.prewarm.prepared[nextKey]; !ok || len(d.prewarm.prepared) != limit {
+		t.Fatal("97th dimension did not use the slot freed by drawing")
+	}
+}
+
 func TestDanmakuInvalidationDiscardsPendingPaint(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -149,6 +189,10 @@ func TestDanmakuPrewarmBudgets(t *testing.T) {
 	}
 
 	d.prewarm.reset()
+	// Give the retention test enough eligible cues within the lookahead.
+	for i := range cues {
+		cues[i].start = 100 + int64(i)
+	}
 	for range 50 {
 		d.prepareUpcoming(cues, 0, func() bool { return true })
 	}
@@ -157,9 +201,6 @@ func TestDanmakuPrewarmBudgets(t *testing.T) {
 	}
 
 	d.prewarm.reset()
-	for i := range cues {
-		cues[i].start = 100 + int64(i)
-	}
 	d.measures = make(map[commentMeasureKey]commentMeasure)
 	for _, cue := range cues[:danmakuScanLimit] {
 		d.measures[cue.measureKey()] = commentMeasure{fitWidth: d.width}
