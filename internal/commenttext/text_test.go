@@ -76,3 +76,14 @@ func TestShortTextReusesStorageAndTruncationDropsOriginal(t *testing.T) {
 		t.Fatal("truncation retained the large original storage")
 	}
 }
+
+func FuzzFormatMatchesRewrite(f *testing.F) {
+	for _, s := range []string{strings.Repeat("界", 241), strings.Repeat("あ", 4096) + "\x00", strings.Repeat("行\n", 64), "\t\r\n\n\r", "\xff\x00  \n", "　歌詞　🎵"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		if List(s) != rewrite(s, 4096, 64, true) || Overlay(s) != rewrite(s, 240, 12, false) {
+			t.Fatal("fast path changed formatted text")
+		}
+	})
+}

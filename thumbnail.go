@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"image"
-	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -23,7 +22,7 @@ const (
 )
 
 func normalizeThumbnailURL(raw string) string {
-	if len(raw) > 2048 {
+	if raw == "" || len(raw) > 2048 {
 		return ""
 	}
 	u, err := url.Parse(raw)
@@ -80,8 +79,8 @@ func newThumbnails(invalidate func()) *thumbnails {
 
 func (s *thumbnails) setVisible(items []card) {
 	s.wanted = s.wanted[:0]
-	for _, item := range items {
-		if target := item.thumbnail; target != "" && !slices.Contains(s.wanted, target) {
+	for i := range items {
+		if target := items[i].thumbnail; target != "" && !slices.Contains(s.wanted, target) {
 			s.wanted = append(s.wanted, target)
 		}
 	}
@@ -126,9 +125,10 @@ func (s *thumbnails) store(target string, img *ui.Bitmap) {
 	s.cache[target] = thumbnailEntry{img, time.Now().Add(time.Minute), s.access}
 	if len(s.cache) > thumbnailCacheSize {
 		var oldest string
+		var used uint64
 		for key, entry := range s.cache {
-			if oldest == "" || entry.used < s.cache[oldest].used {
-				oldest = key
+			if oldest == "" || entry.used < used {
+				oldest, used = key, entry.used
 			}
 		}
 		delete(s.cache, oldest)
@@ -163,7 +163,7 @@ func fetchThumbnail(ctx context.Context, client *http.Client, target string) *ui
 	if res.StatusCode != http.StatusOK || res.ContentLength > thumbnailByteLimit {
 		return nil
 	}
-	data, err := io.ReadAll(io.LimitReader(res.Body, thumbnailByteLimit+1))
+	data, err := readBounded(res.Body, res.ContentLength, thumbnailByteLimit)
 	if err != nil || ctx.Err() != nil || len(data) > thumbnailByteLimit {
 		return nil
 	}
@@ -188,8 +188,12 @@ func (s *thumbnails) retry(target string) {
 	s.start()
 }
 func thumbnailFallback(item card, s *thumbnails) (string, string) {
+	return thumbnailPlaceholder(item, s, routeFor(item.link).kind)
+}
+
+func thumbnailPlaceholder(item card, s *thumbnails, kind screenKind) (string, string) {
 	symbol := "▤"
-	if routeFor(item.link).kind == screenVideo {
+	if kind == screenVideo {
 		symbol = "▶"
 	}
 	if item.masked {

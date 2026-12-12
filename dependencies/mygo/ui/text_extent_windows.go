@@ -16,20 +16,6 @@ func MeasureSystemTextApart() (extent func(string, Font, float32, bool) (float32
 		return nil, nil
 	}
 	return func(content string, font Font, width float32, centered bool) (float32, float32) {
-		params := text.Params{Text: content, Style: font.style(), Width: width, KeepSpaces: true}
-		if centered {
-			params.Align = text.Center
-			params.Spans = encodeSpans([]Span{{Text: content}})
-		}
-		layout := s.Shape(params)
-		if !centered {
-			return layout.Width, layout.Height
-		}
-		var w, h float32
-		for _, line := range layout.Lines {
-			w = max(w, line.X+line.Width)
-			h = max(h, line.Y+line.Height)
-		}
-		return w, h
+		return measureTextExtent(s, content, font, width, centered)
 	}, close
 }

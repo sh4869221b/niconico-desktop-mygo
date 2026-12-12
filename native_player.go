@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -476,7 +477,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 					s.SetVolume(volume / 100)
 					b.saveNativeAudio()
 				}
-				ui.Text(c, fmt.Sprintf("音量 %d%%", int(volume+0.5))).Width(68).TextAlign(ui.End)
+				ui.Text(c, "音量 "+strconv.Itoa(int(volume+0.5))+"%").Width(68).TextAlign(ui.End)
 				mute := "ミュート"
 				if s.Muted() {
 					mute = "ミュート解除"
@@ -735,10 +736,24 @@ func (b *browser) drawNativeVideoInfo(c *ui.Context, n *nativePlayer, height flo
 func formatPlaybackTime(d time.Duration) string {
 	s := int(max(0, d) / time.Second)
 	if s >= 3600 {
-		return fmt.Sprintf("%d:%02d:%02d", s/3600, s/60%60, s%60)
+		var buf [24]byte
+		text := strconv.AppendInt(buf[:0], int64(s/3600), 10)
+		text = appendClockField(text, s/60%60)
+		return string(appendClockField(text, s%60))
 	}
-	return fmt.Sprintf("%d:%02d", s/60, s%60)
+	return formatMinutes(s)
 }
+
+// Catalog lengths keep total minutes even for videos longer than one hour.
+func formatMinutes(s int) string {
+	var buf [24]byte
+	return string(appendClockField(strconv.AppendInt(buf[:0], int64(s/60), 10), s%60))
+}
+
+func appendClockField(dst []byte, n int) []byte {
+	return append(dst, ':', '0'+byte(n/10), '0'+byte(n%10))
+}
+
 func videoBounds(r ui.Rect, w, h int) ui.Rect {
 	if w <= 0 || h <= 0 || r.W <= 0 || r.H <= 0 {
 		return r

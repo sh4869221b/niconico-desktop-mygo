@@ -1,9 +1,13 @@
 package main
 
 import (
-	"github.com/egoist/mygo/ui"
+	"cmp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/egoist/mygo/ui"
 )
 
 func TestDanmakuCommands(t *testing.T) {
@@ -165,6 +169,58 @@ func TestDanmakuFirstFreeRun(t *testing.T) {
 				}
 			} else if y != float32(want*2) || lanes.overflow[topComment] != 0 {
 				t.Fatalf("mask %08b, slots %d: got y=%v, want %d", mask, slots, y, want*2)
+			}
+		}
+	}
+}
+
+func TestDanmakuMergePreservesStableTies(t *testing.T) {
+	for _, reverse := range []bool{false, true} {
+		var rows []timedComment
+		for i := range 480 {
+			row := timedComment{VposMs: int64(i/3) * 50, Body: strconv.Itoa(i)}
+			if i%3 == 0 {
+				row.Commands = []string{"ue"}
+			} else if i%7 == 0 {
+				row.Commands = []string{"shita"}
+			}
+			if i%19 == 0 {
+				row.Body = " "
+			}
+			rows = append(rows, row)
+		}
+		if reverse {
+			slices.Reverse(rows)
+		}
+		var want []danmakuCue
+		for i := range rows {
+			want = append(want, makeDanmakuCues(rows[i:i+1])...)
+		}
+		slices.SortStableFunc(want, func(a, b danmakuCue) int { return cmp.Compare(a.start, b.start) })
+		if got := makeDanmakuCues(rows); !slices.Equal(got, want) {
+			t.Fatalf("mixed cue order changed, reversed=%t", reverse)
+		}
+	}
+}
+
+func TestSharedDanmakuExtentMatchesShapedText(t *testing.T) {
+	font := ui.Font{Family: "Arial", Size: 29, Weight: 700, Lang: "ja", LineHeight: 1.15}
+	for _, body := range []string{"  固定　コメント  ", "音符 🎵\n歌詞 e\u0301\n👩‍💻 مرحبا", "aaa\n　　\n短い行"} {
+		for _, width := range []float32{0, 180, 601.5} {
+			for _, centered := range []bool{false, true} {
+				var w, h float32
+				if centered {
+					layout := ui.ShapeRichTextWith([]ui.Span{{Text: body}}, font, ui.TextShape{Width: width, Align: ui.Center})
+					for _, line := range layout.Lines() {
+						w = max(w, line.Rect.X+line.Rect.W)
+						h = max(h, line.Rect.Y+line.Rect.H)
+					}
+				} else {
+					w, h = ui.ShapeText(body, font, width).Size()
+				}
+				if gotW, gotH := sharedDanmakuExtent(body, font, width, centered); gotW != w || gotH != h {
+					t.Fatalf("%q at %v centered=%t: got %v x %v, want %v x %v", body, width, centered, gotW, gotH, w, h)
+				}
 			}
 		}
 	}

@@ -47,10 +47,15 @@ func IsVideoHost(host string) bool {
 	return false
 }
 
+// ValidSearchTerm checks a keyword or tag without building the destination URL.
+func ValidSearchTerm(query string) bool {
+	return strings.TrimSpace(query) != "" && query != "." && query != ".." && utf8.RuneCountInString(query) <= 500 &&
+		!strings.ContainsFunc(query, unicode.IsControl)
+}
+
 // Search builds a search URL while preserving the exact term.
 func Search(query string, byTag bool) string {
-	if strings.TrimSpace(query) == "" || query == "." || query == ".." || utf8.RuneCountInString(query) > 500 ||
-		strings.ContainsFunc(query, unicode.IsControl) {
+	if !ValidSearchTerm(query) {
 		return ""
 	}
 	mode := "search"

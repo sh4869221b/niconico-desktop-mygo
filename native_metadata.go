@@ -74,6 +74,10 @@ func (b *browser) fetchNativeComments(p *playerWindow, n *nativePlayer) {
 		defer cancel()
 		rows, err := nativeComments(ctx, n.metadataWatch)
 		details := &nativeCommentData{rows: rows, cues: makeDanmakuCues(rows)}
+		// The list only needs the text, time and resolved author from here on.
+		for i := range rows {
+			rows[i].Commands = nil
+		}
 		if err != nil {
 			details.notice = "コメントを取得できませんでした。"
 		} else if len(rows) == 0 {

@@ -314,3 +314,28 @@ func TestDanmakuPrewarmsFixedTextAgainAtNewWidth(t *testing.T) {
 		t.Fatal("fixed text did not replace its single cached value")
 	}
 }
+
+func TestPrewarmResumesAfterCachedPrefixAndRechecksCanceledStart(t *testing.T) {
+	cues := []danmakuCue{{body: "one", start: 20}, {body: "two", start: 30}, {body: "three", start: 40}}
+	d := danmakuOverlay{width: 640, height: 360, measures: make(map[commentMeasureKey]commentMeasure)}
+	for _, cue := range cues {
+		d.measures[cue.measureKey()] = commentMeasure{width: 1, height: 1}
+	}
+	start := &danmakuStartBatch{entries: map[commentMeasureKey]commentMeasure{cues[1].measureKey(): {}}, throughMS: 40}
+	delete(d.measures, cues[1].measureKey())
+	allow := func() bool { return true }
+	d.prepareUpcomingWithStart(cues, 0, allow, start)
+	if len(d.prewarm.prepared) != 0 {
+		t.Fatal("measured a cue already covered at startup")
+	}
+	d.prepareUpcoming(cues, 0, allow)
+	if _, ok := d.prewarm.prepared[cues[1].measureKey()]; !ok {
+		t.Fatal("skipped canceled startup measurement")
+	}
+	d.prepareUpcoming(cues, 0, func() bool { t.Fatal("rescanned fully cached cues"); return false })
+	d.prewarm.reset()
+	d.prepareUpcoming(cues, 0, allow)
+	if len(d.prewarm.prepared) != 1 {
+		t.Fatal("reset failed to clear scan progress")
+	}
+}

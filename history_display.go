@@ -1,7 +1,6 @@
 package main
 
 import (
-	"slices"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -10,9 +9,10 @@ import (
 // Video cards and playback routes both use a canonical watch URL without
 // playback parameters. History already keeps only the latest entry per URL.
 func (b *browser) lastViewedAt(key string) time.Time {
-	i := slices.IndexFunc(b.data.History, func(e entry) bool { return e.URL == key && e.Kind == "動画" })
-	if i >= 0 {
-		return b.data.History[i].LastViewedAt
+	for i := range b.data.History {
+		if e := &b.data.History[i]; e.URL == key && e.Kind == "動画" {
+			return e.LastViewedAt
+		}
 	}
 	return time.Time{}
 }

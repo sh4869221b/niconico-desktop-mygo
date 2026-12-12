@@ -106,3 +106,15 @@ func TestLibraryFiltersWithoutChangingSavedOrder(t *testing.T) {
 		t.Fatal("cannot leave wide view")
 	}
 }
+
+func TestLibraryFilterKeepsSnapshotAndSeparator(t *testing.T) {
+	items := []entry{{Title: "CAT", URL: home + "watch/sm9"}}
+	if got := filterLibrary(items, "cat\nhttps", ""); len(got) != 1 {
+		t.Fatal("lost multiline search across fields")
+	}
+	visible := filterLibrary(items, "", "")
+	items[0].Title = "edited"
+	if len(visible) != 1 || visible[0].Title != "CAT" {
+		t.Fatal("library callbacks changed the list snapshot")
+	}
+}

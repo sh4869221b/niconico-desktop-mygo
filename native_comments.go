@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"sort"
 	"time"
 
@@ -44,22 +45,29 @@ func (n *nativePlayer) applyCommentNG(blocked map[commentAuthor]bool) {
 }
 
 func (n *nativePlayer) filterCommentNG(blocked map[commentAuthor]bool) {
-	n.commentRows = n.commentRows[:0]
-	for i, row := range n.allComments {
-		if !blocked[row.author] {
-			n.commentRows = append(n.commentRows, i)
+	n.commentRows = slices.Grow(n.commentRows[:0], len(n.allComments))
+	if len(blocked) == 0 {
+		n.commentRows = n.commentRows[:len(n.allComments)]
+		for i := range n.commentRows {
+			n.commentRows[i] = i
+		}
+	} else {
+		for i := range n.allComments {
+			if !blocked[n.allComments[i].author] {
+				n.commentRows = append(n.commentRows, i)
+			}
 		}
 	}
 	// The overlay reads the source cues directly when nothing is blocked.
 	// Only the separate buffer can be overwritten by a later NG edit.
-	if len(blocked) == 0 {
+	if len(n.commentRows) == len(n.allComments) {
 		n.filteredCues = nil
 		n.comments = n.allCues
 	} else {
-		filtered := n.filteredCues[:0]
-		for _, cue := range n.allCues {
-			if !blocked[cue.author] {
-				filtered = append(filtered, cue)
+		filtered := slices.Grow(n.filteredCues[:0], len(n.commentRows))
+		for i := range n.allCues {
+			if !blocked[n.allCues[i].author] {
+				filtered = append(filtered, n.allCues[i])
 			}
 		}
 		if len(filtered) < len(n.filteredCues) {
@@ -212,7 +220,9 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 			}
 		}
 	}
-	n.commentList.Key = func(i int) any { return n.commentRows[i] }
+	if n.commentList.Key == nil {
+		n.commentList.Key = func(i int) any { return n.commentRows[i] }
+	}
 	n.commentList.Selected = &n.selectedComment
 	follow := &n.follow
 	force := !follow.positioned || at < follow.lastAt || at-follow.lastAt > 250*time.Millisecond

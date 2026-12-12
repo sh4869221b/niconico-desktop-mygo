@@ -87,6 +87,7 @@ func (c catalog) series(ctx context.Context, r screenRoute) (catalogPage, error)
 		// Hidden or unavailable rows still occupy positions in the server page.
 		page.more = len(data.Items) >= requestSize
 	}
+	page.items = make([]card, 0, len(data.Items))
 	if directory {
 		hasPrivate := false
 		for _, entry := range data.Items {
@@ -117,8 +118,8 @@ func (c catalog) series(ctx context.Context, r screenRoute) (catalogPage, error)
 	page.summary, page.links, page.description = plainDescription(data.Detail.Description)
 	page.publisher = data.Detail.Owner.publisher("user")
 	page.author = page.publisher.name
-	for _, entry := range data.Items {
-		if item, ok := entry.Video.card(); ok {
+	for i := range data.Items {
+		if item, ok := data.Items[i].Video.card(); ok {
 			page.items = append(page.items, item)
 		} else {
 			page.items = append(page.items, unavailableVideo())

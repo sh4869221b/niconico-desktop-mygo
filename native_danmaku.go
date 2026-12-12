@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"slices"
 	"strconv"
 	"strings"
@@ -83,9 +84,15 @@ type danmakuCue struct {
 
 func makeDanmakuCues(comments []timedComment) []danmakuCue {
 	cues := make([]danmakuCue, 0, len(comments))
-	for _, c := range comments {
-		c.Body = commenttext.Overlay(c.Body)
-		if c.Body == "" {
+	ordered, byTime := true, true
+	fixed := 0
+	for i := range comments {
+		c := &comments[i]
+		if i > 0 && c.VposMs < comments[i-1].VposMs {
+			byTime = false
+		}
+		body := commenttext.Overlay(c.Body)
+		if body == "" {
 			continue
 		}
 		style := parseCommentStyle(c.Commands)
@@ -94,17 +101,38 @@ func makeDanmakuCues(comments []timedComment) []danmakuCue {
 			// The official overlay starts the entrance before the marked comment time.
 			start -= 1000
 			lifetime = scrollLifetime
+		} else {
+			fixed++
 		}
-		cues = append(cues, danmakuCue{c.Body, start, start + lifetime, style, c.author})
+		if len(cues) > 0 && cues[len(cues)-1].start > start {
+			ordered = false
+		}
+		cues = append(cues, danmakuCue{body, start, start + lifetime, style, c.author})
+	}
+	if ordered {
+		return cues
+	}
+	if byTime {
+		// Each kind has a constant time offset. Merge the two ordered
+		// streams, delaying fixed cues until the moving ones catch up.
+		// At equal starts the fixed cue came first in the original list.
+		pending := make([]danmakuCue, 0, fixed)
+		out := cues[:0]
+		for _, cue := range cues {
+			if cue.style.position != scrollComment {
+				pending = append(pending, cue)
+				continue
+			}
+			for len(pending) > 0 && pending[0].start <= cue.start {
+				out = append(out, pending[0])
+				pending = pending[1:]
+			}
+			out = append(out, cue)
+		}
+		return append(out, pending...)
 	}
 	slices.SortStableFunc(cues, func(a, b danmakuCue) int {
-		if a.start < b.start {
-			return -1
-		}
-		if a.start > b.start {
-			return 1
-		}
-		return 0
+		return cmp.Compare(a.start, b.start)
 	})
 	return cues
 }
@@ -204,11 +232,12 @@ type danmakuOverlay struct {
 	fontSize      danmakuFontSize
 	// The last video time and next comment allow incremental playback. On a seek,
 	// prime the lanes from earlier comments instead of depending on wall-clock time.
-	last     int64
-	next     int
-	lanes    commentLanes
-	active   []drawnComment
-	measures map[commentMeasureKey]commentMeasure
+	last       int64
+	nextExpiry int64
+	next       int
+	lanes      commentLanes
+	active     []drawnComment
+	measures   map[commentMeasureKey]commentMeasure
 	// A DPI transition can precede the resize notification. Preserve the
 	// current lanes until geometry changes, then discard the old dimensions.
 	metricsScaleChanged bool
@@ -264,17 +293,26 @@ func (d *danmakuOverlay) drawWithStartMetrics(ctx *ui.Context, r ui.Rect, commen
 		clear(d.active)
 		d.active = d.active[:0]
 		d.next, _ = slices.BinarySearchFunc(comments, ms-2*scrollLifetime, func(c danmakuCue, t int64) int {
-			if c.start < t {
-				return -1
-			}
-			if c.start > t {
-				return 1
-			}
-			return 0
+			return cmp.Compare(c.start, t)
 		})
 	}
 	d.last = ms
-	d.active = slices.DeleteFunc(d.active, func(c drawnComment) bool { return c.end <= ms })
+	// Most frames expire nothing. Only compact the active slice when a
+	// comment actually ends, keeping the draw order of simultaneous cues.
+	if len(d.active) != 0 && ms >= d.nextExpiry {
+		active := d.active[:0]
+		for i := range d.active {
+			item := &d.active[i]
+			if item.end > ms {
+				if len(active) == 0 || item.end < d.nextExpiry {
+					d.nextExpiry = item.end
+				}
+				active = append(active, *item)
+			}
+		}
+		clear(d.active[len(active):])
+		d.active = active
+	}
 	for d.next < len(comments) && comments[d.next].start <= ms {
 		c := comments[d.next]
 		d.next++
@@ -287,6 +325,9 @@ func (d *danmakuOverlay) drawWithStartMetrics(ctx *ui.Context, r ui.Rect, commen
 		box := commentBox{start: c.start, end: c.end, width: width, height: height}
 		box.y = d.lanes.place(box, style.position, r.W, r.H)
 		if c.end > ms {
+			if len(d.active) == 0 || c.end < d.nextExpiry {
+				d.nextExpiry = c.end
+			}
 			d.active = append(d.active, drawnComment{box, c.body, m.fontSize, style})
 		}
 	}
@@ -392,16 +433,5 @@ func measureDanmaku(key commentMeasureKey, viewWidth, viewHeight float32, fontSi
 }
 
 func sharedDanmakuExtent(body string, font ui.Font, width float32, centered bool) (float32, float32) {
-	if !centered {
-		return ui.ShapeText(body, font, width).Size()
-	}
-	return commentExtent(ui.ShapeRichTextWith([]ui.Span{{Text: body}}, font, ui.TextShape{Width: width, Align: ui.Center}))
-}
-
-func commentExtent(layout *ui.TextLayout) (w, h float32) {
-	for _, line := range layout.Lines() {
-		w = max(w, line.Rect.X+line.Rect.W)
-		h = max(h, line.Rect.Y+line.Rect.H)
-	}
-	return
+	return ui.MeasureTextExtent(body, font, width, centered)
 }

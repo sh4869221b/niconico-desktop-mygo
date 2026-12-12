@@ -79,9 +79,11 @@ func (v *catalogVisit) keysFor(items []card, introRows int) []catalogRowKey {
 	}
 	seen := make(map[string]int, len(items))
 	keys := make([]catalogRowKey, len(items)+introRows)
-	for i, item := range items {
-		seen[item.link]++
-		keys[i+introRows] = catalogRowKey{item.link, seen[item.link]}
+	for i := range items {
+		link := items[i].link
+		occurrence := seen[link] + 1
+		seen[link] = occurrence
+		keys[i+introRows] = catalogRowKey{link, occurrence}
 	}
 	v.keyedItems, v.rowKeys = items, keys
 	return keys

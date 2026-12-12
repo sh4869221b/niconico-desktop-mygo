@@ -39,8 +39,11 @@ func (b *browser) rememberSavedSearchSort(pin string, sort searchOrdering, ascen
 	accepted := b.mutateLibrary(func(data *library) bool {
 		for i := range data.Pins {
 			item := &data.Pins[i]
+			if item.URL != pin {
+				continue
+			}
 			r := routeFor(item.baseOpenURL())
-			if item.URL != pin || r.kind != screenSearch || r.officialBrowse {
+			if r.kind != screenSearch || r.officialBrowse {
 				continue
 			}
 			if current := validSearchPreference(item.SearchOrder); current != nil && *current == pref {

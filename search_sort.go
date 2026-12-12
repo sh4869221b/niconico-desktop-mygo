@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"strings"
 
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/settingsfile"
 )
@@ -51,6 +52,9 @@ func findSearchSort(key string) (searchOrdering, bool) {
 }
 
 func (r screenRoute) searchSort() (searchOrdering, bool) {
+	if !strings.Contains(r.link, "?") {
+		return searchSorts[0], false
+	}
 	u, _ := url.Parse(r.link)
 	q := u.Query()
 	sort, _ := findSearchSort(q.Get("sort"))

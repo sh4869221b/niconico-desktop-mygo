@@ -188,7 +188,6 @@ func repeatedCommentJSON(n int, name string, at int) string {
 }
 
 func largeCommentResponse(threads string, status int) []byte {
-	// Closing braces in a quoted value also count in the cheap upper
-	// bound, guaranteeing that these cases exercise the streaming decoder.
+	const largeCommentResponseBytes = 3 << 19
 	return []byte(fmt.Sprintf(`{"data":{"threads":%s},"padding":"%s","meta":{"status":%d}}`, threads, strings.Repeat("}", largeCommentResponseBytes), status))
 }

@@ -23,6 +23,9 @@ func (m publisherMetadata) publisher(kind string) videoPublisher {
 }
 
 func metadataID(raw json.RawMessage) string {
+	if len(raw) == 0 || raw[0] >= '0' && raw[0] <= '9' {
+		return string(raw)
+	}
 	var id string
 	if json.Unmarshal(raw, &id) != nil {
 		return string(raw)

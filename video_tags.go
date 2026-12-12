@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"slices"
@@ -11,7 +12,7 @@ import (
 )
 
 func addVideoTag(tags []string, name string) []string {
-	if len(tags) < 24 && nicourl.Search(name, true) != "" && !slices.Contains(tags, name) {
+	if len(tags) < 24 && !slices.Contains(tags, name) && nicourl.ValidSearchTerm(name) {
 		return append(tags, name)
 	}
 	return tags
@@ -19,31 +20,58 @@ func addVideoTag(tags []string, name string) []string {
 
 // The boolean distinguishes an explicit empty list from missing or unreadable metadata.
 func searchVideoTags(raw json.RawMessage) ([]string, bool) {
-	var tags []string
-	var packed *string
-	if json.Unmarshal(raw, &packed) == nil && packed != nil {
-		for _, name := range strings.Split(*packed, " ") {
-			tags = addVideoTag(tags, name)
-		}
-		return tags, len(tags) != 0 || *packed == ""
+	raw = bytes.TrimLeft(raw, " \t\r\n")
+	if len(raw) == 0 {
+		return nil, false
 	}
+	var tags []string
 	var items []json.RawMessage
-	if json.Unmarshal(raw, &items) != nil {
+	switch raw[0] {
+	case '"':
+		var packed string
+		if json.Unmarshal(raw, &packed) != nil {
+			return nil, false
+		}
+		for name := range strings.SplitSeq(packed, " ") {
+			tags = addVideoTag(tags, name)
+			if len(tags) == 24 {
+				break
+			}
+		}
+		return tags, len(tags) != 0 || packed == ""
+	case '[':
+		if json.Unmarshal(raw, &items) != nil {
+			return nil, false
+		}
+	case '{':
 		var container struct{ Items []json.RawMessage }
 		if json.Unmarshal(raw, &container) != nil {
 			return nil, false
 		}
 		items = container.Items
+	default:
+		return nil, false
 	}
 	for _, item := range items {
 		var name string
-		if json.Unmarshal(item, &name) != nil {
-			var tag struct{ Name string }
-			if json.Unmarshal(item, &tag) == nil {
-				name = tag.Name
+		switch item[0] {
+		case '"':
+			if json.Unmarshal(item, &name) != nil {
+				continue
 			}
+		case '{':
+			var tag struct{ Name string }
+			if json.Unmarshal(item, &tag) != nil {
+				continue
+			}
+			name = tag.Name
+		default:
+			continue
 		}
 		tags = addVideoTag(tags, name)
+		if len(tags) == 24 {
+			break
+		}
 	}
 	return tags, len(tags) != 0 || items != nil && len(items) == 0
 }
