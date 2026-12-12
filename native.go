@@ -803,7 +803,7 @@ func (b *browser) drawThumbnail(scope *ui.Context, item card) {
 		if img != nil {
 			ui.Image(scope, img).Fill().Fit(ui.Contain).Radius(4).IgnoreInput(true).AccessHidden(true)
 		} else {
-			symbol, note := thumbnailFallback(item, b.thumbnails)
+			symbol, note := thumbnailPlaceholder(item, b.thumbnails, r.kind)
 			ui.Column(scope).Fill().AlignItems(ui.Center).Justify(ui.Center).IgnoreInput(true).AccessHidden(true).Children(func() {
 				ui.Text(scope, symbol).FontSize(18)
 				ui.Text(scope, note).FontSize(10).TextColor(t.TextMuted)

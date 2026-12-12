@@ -136,8 +136,10 @@ func TestSearchTagAvailabilityThroughBrowseUI(t *testing.T) {
 func TestSearchPostedDateNotDuplicatedWhenSortedByPostedDate(t *testing.T) {
 	const posted = "投稿日時：2026/11/28 21:34 +09:00"
 	r := routeFor(home + "search/test?sort=f")
-	dated := card{link: home + "watch/sm9", title: "日時あり", sortMetrics: searchMetrics("2026-11-28T21:34:56+09:00", "", nil, nil)}
-	undated := card{link: home + "watch/sm10", title: "日時なし", sortMetrics: searchMetrics("invalid", "", nil, nil)}
+	dated := card{link: home + "watch/sm9", title: "日時あり"}
+	dated.setSearchMetrics("2026-11-28T21:34:56+09:00", "", nil, nil)
+	undated := card{link: home + "watch/sm10", title: "日時なし"}
+	undated.setSearchMetrics("invalid", "", nil, nil)
 	b := &browser{navigation: []screenRoute{r}, result: catalogPage{items: []card{dated, undated}}, closed: true}
 	view := ui.NewTester(b.draw, 1260, 850)
 	count := 0

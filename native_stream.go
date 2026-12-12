@@ -118,7 +118,7 @@ func readStreamResponse(ctx context.Context, h *http.Client, target string, payl
 		return nil, false, fmt.Errorf("ニコニコがリクエストを拒否しました (HTTP %d)", res.StatusCode)
 	}
 	const limit = 8 << 20
-	data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	data, err := readBounded(res.Body, res.ContentLength, limit)
 	if err != nil || len(data) > limit {
 		return nil, false, errors.New("再生情報を読み取れませんでした")
 	}
@@ -242,6 +242,14 @@ func nativeComments(ctx context.Context, w watchData) ([]timedComment, error) {
 	if err != nil {
 		return nil, err
 	}
-	slices.SortStableFunc(out, func(a, b timedComment) int { return int(a.VposMs - b.VposMs) })
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	for i := 1; i < len(out); i++ {
+		if out[i-1].VposMs > out[i].VposMs {
+			slices.SortStableFunc(out, func(a, b timedComment) int { return int(a.VposMs - b.VposMs) })
+			break
+		}
+	}
 	return out, nil
 }

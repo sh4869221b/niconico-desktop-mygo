@@ -45,11 +45,12 @@ func canonicalNavigation(u *url.URL) (string, string) {
 			return "", ""
 		}
 		opts := url.Values{}
-		val := u.Query().Get("sort")
+		query := u.Query()
+		val := query.Get("sort")
 		if _, known := findSearchSort(val); val != "" && (known || sortKey.MatchString(val)) {
 			opts.Set("sort", val)
 		}
-		if val := u.Query().Get("order"); val == "a" || val == "d" {
+		if val := query.Get("order"); val == "a" || val == "d" {
 			opts.Set("order", val)
 		}
 		if q := opts.Encode(); q != "" {

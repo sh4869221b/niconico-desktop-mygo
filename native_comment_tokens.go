@@ -1,11 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
-	"slices"
 	"strconv"
 	"strings"
 )
@@ -16,7 +16,10 @@ func streamCommentRows(data []byte, videoID string) ([]timedComment, error) {
 	var envelope streamEnvelope[struct{ Threads commentThreads }]
 	threads := &envelope.Data.Threads
 	threads.videoID = videoID
-	threads.rows = make([]timedComment, 0, 1024)
+	// A brace count is only a capacity hint. Bound it for deeply nested
+	// metadata and strings containing braces. The decoder enforces the cap.
+	hint := min(nativeCommentLimit, len(data)/32, bytes.Count(data, []byte("}")))
+	threads.rows = make([]timedComment, 0, hint)
 	if err := json.Unmarshal(data, &envelope); err != nil {
 		if errors.Is(err, errRepeatedCommentArray) {
 			return nil, errRepeatedCommentArray
@@ -89,9 +92,6 @@ func (comments *boundedThreadRows) UnmarshalJSONFrom(d *jsontext.Decoder) error 
 			return err
 		}
 		if keep {
-			if len(parent.rows) == cap(parent.rows) {
-				parent.rows = slices.Grow(parent.rows, nativeCommentLimit-len(parent.rows))
-			}
 			parent.rows = appendNativeComment(parent.rows, row, parent.videoID)
 		}
 		return nil

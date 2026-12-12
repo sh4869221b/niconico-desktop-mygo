@@ -65,8 +65,9 @@ func (c catalog) accountSearch(ctx context.Context, r screenRoute, private bool)
 	if result.Data.HasNext != nil {
 		p.more = *result.Data.HasNext && r.page < p.lastSearchPage()
 	}
-	for _, v := range result.Data.Items {
-		if item, ok := v.card(); ok {
+	p.items = make([]card, 0, len(result.Data.Items))
+	for i := range result.Data.Items {
+		if item, ok := result.Data.Items[i].card(); ok {
 			p.items = append(p.items, item)
 		} else {
 			p.items = append(p.items, unavailableVideo())

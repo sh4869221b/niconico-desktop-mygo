@@ -17,6 +17,7 @@ const (
 // Prepared dimensions are kept separate from the normal cache until the
 // corresponding text is drawn. They are owned by the window's UI thread.
 type danmakuPrewarm struct {
+	scanned  int // first cue whose dimensions may still be missing
 	scale    float32
 	frame    time.Time
 	revision uint64
@@ -25,6 +26,7 @@ type danmakuPrewarm struct {
 
 func (p *danmakuPrewarm) reset() {
 	clear(p.prepared)
+	p.scanned = 0
 	p.revision++
 }
 
@@ -51,6 +53,10 @@ func (d *danmakuOverlay) prepareFrameWithStart(r ui.Rect, scale float32, cues []
 		p.reset()
 		return
 	}
+	next := max(d.next, p.scanned)
+	if next >= len(cues) || next >= d.next+danmakuScanLimit || len(p.prepared) >= danmakuPreparedLimit || cues[next].start-ms > danmakuLookaheadMS {
+		return
+	}
 	deadline := time.Now().Add(danmakuMeasureBudget)
 	d.prepareUpcomingWithStart(cues, ms, func() bool { return time.Now().Before(deadline) }, start)
 }
@@ -64,15 +70,21 @@ func (d *danmakuOverlay) prepareUpcomingWithStart(cues []danmakuCue, ms int64, w
 		return
 	}
 	p := &d.prewarm
-	for i, added := d.next, 0; i < min(len(cues), d.next+danmakuScanLimit) &&
+	p.scanned = max(d.next, p.scanned)
+	for i, added := p.scanned, 0; i < min(len(cues), d.next+danmakuScanLimit) &&
 		added < danmakuMeasuresPerFrame && len(p.prepared) < danmakuPreparedLimit; i++ {
 		cue := cues[i]
 		if cue.start <= ms || cue.start-ms > danmakuLookaheadMS || !withinBudget() {
 			break
 		}
 		key := cue.measureKey()
+		// Start metrics can be canceled before promotion. Only advance
+		// past a contiguous prefix owned by the two viewport caches.
 		if _, ok := start.lookup(cue, key); ok {
 			continue
+		}
+		if i == p.scanned {
+			p.scanned = i + 1
 		}
 		if _, ok := d.cachedMeasure(key); ok {
 			continue

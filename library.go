@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -36,14 +35,17 @@ type library struct {
 }
 
 type entryURL struct {
-	raw, canonical, kind string
-	parsed               *url.URL
+	canonical, kind string
+	route           screenRoute
 }
 
 func classifyEntryURL(raw string) entryURL {
+	if r, ok := desktopWatchRoute(raw); ok {
+		return entryURL{canonical: raw, kind: "動画", route: r}
+	}
 	parsed := nicourl.ParseNavigation(raw)
 	link, kind := canonicalNavigation(parsed)
-	return entryURL{raw: raw, canonical: link, kind: kind, parsed: parsed}
+	return entryURL{canonical: link, kind: kind, route: routeForNavigation(raw, parsed, link, kind)}
 }
 
 func makeEntry(raw, title string) (entry, bool) {
@@ -55,13 +57,16 @@ func makeEntry(raw, title string) (entry, bool) {
 	return e, true
 }
 
-func (x entryURL) makeEntry(title string) (entry, screenRoute) {
-	r := routeForNavigation(x.raw, x.parsed, x.canonical, x.kind)
-	u := x.canonical
-	if r.officialBrowse {
+func (x entryURL) identity() string {
+	if x.route.officialBrowse {
 		// Preserve the conditions that require an official browse page.
-		u = x.raw
+		return x.route.target
 	}
+	return x.canonical
+}
+
+func (x entryURL) makeEntry(title string) (entry, screenRoute) {
+	r, u := x.route, x.identity()
 	title = strings.TrimSpace(strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return -1
@@ -72,6 +77,12 @@ func (x entryURL) makeEntry(title string) (entry, screenRoute) {
 		title = u
 	}
 	e := entry{URL: u, Title: truncateEntryTitle(title), Kind: x.kind}
+	if r.kind == screenVideo {
+		if start, ok := r.explicitStartTime(); ok {
+			e.Target = u + "?from=" + strconv.FormatInt(int64(start/time.Second), 10)
+		}
+		return e, r
+	}
 	target, _ := url.Parse(u)
 	if r.kind == screenSearch {
 		// An explicit empty sort keeps the saved default ranking independent of later preferences.
@@ -81,13 +92,7 @@ func (x entryURL) makeEntry(title string) (entry, screenRoute) {
 		}
 		target.RawQuery = q.Encode()
 	}
-	if r.kind == screenVideo {
-		if start, ok := r.explicitStartTime(); ok {
-			q := target.Query()
-			q.Set("from", strconv.FormatInt(int64(start/time.Second), 10))
-			target.RawQuery = q.Encode()
-		}
-	} else if r.kind != screenOfficial && r.page > 0 {
+	if r.kind != screenOfficial && r.page > 0 {
 		q := target.Query()
 		q.Set("page", strconv.Itoa(r.page+1))
 		target.RawQuery = q.Encode()
@@ -102,7 +107,7 @@ func putFirst(xs []entry, x entry, limit int) []entry {
 	return slices.Insert(xs, 0, x)[:min(len(xs)+1, limit)]
 }
 func normalize(xs []entry, limit int, videosOnly bool) []entry {
-	seen := make(map[string]bool)
+	seen := make(map[string]bool, min(len(xs), limit))
 	out := make([]entry, 0, min(len(xs), limit))
 	for _, original := range xs {
 		var x entryURL
@@ -116,10 +121,10 @@ func normalize(xs []entry, limit int, videosOnly bool) []entry {
 		if x.canonical == "" || videosOnly && x.kind != "動画" {
 			continue
 		}
-		e, r := x.makeEntry(original.Title)
-		if seen[e.URL] {
+		if seen[x.identity()] {
 			continue
 		}
+		e, r := x.makeEntry(original.Title)
 		if r.kind == screenSearch {
 			e.SearchOrder = validSearchPreference(original.SearchOrder)
 		}
@@ -153,7 +158,11 @@ func readLibrary(path string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, maxLibraryBytes+1))
+	var size int64
+	if info, err := f.Stat(); err == nil {
+		size = info.Size()
+	}
+	raw, err := readBounded(f, size, maxLibraryBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -210,8 +219,12 @@ func saveLibrary(path string, l library) error {
 }
 
 func (e entry) openURL() string {
-	r := routeFor(e.baseOpenURL())
-	if pref := validSearchPreference(e.SearchOrder); pref != nil && r.kind == screenSearch && !r.officialBrowse {
+	base := e.baseOpenURL()
+	pref := validSearchPreference(e.SearchOrder)
+	if pref == nil {
+		return base
+	}
+	if r := routeFor(base); r.kind == screenSearch && !r.officialBrowse {
 		sort, _ := findSearchSort(pref.Sort)
 		target, _ := url.Parse(r.withSearchSort(sort, pref.Ascending).withPage(r.page).target)
 		q := target.Query()
@@ -220,7 +233,7 @@ func (e entry) openURL() string {
 		target.RawQuery = q.Encode()
 		return target.String()
 	}
-	return e.baseOpenURL()
+	return base
 }
 
 func (e entry) baseOpenURL() string {

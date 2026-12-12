@@ -38,3 +38,16 @@ func TestNativeCueStorageDoesNotRetainFilteredTailsOrPriorVideo(t *testing.T) {
 		t.Fatal("removing the filter did not release the separate cue array")
 	}
 }
+
+func TestUnrelatedNGEntrySharesOnlyUnfilteredCues(t *testing.T) {
+	rows := []timedComment{{Body: "one", author: commentAuthor{ID: "1"}}, {Body: "two", author: commentAuthor{ID: "2"}}}
+	n := nativePlayer{allComments: rows, allCues: makeDanmakuCues(rows)}
+	n.applyCommentNG(map[commentAuthor]bool{{ID: "9"}: true})
+	if len(n.comments) != 2 || &n.comments[0] != &n.allCues[0] {
+		t.Fatal("copied unfiltered cues")
+	}
+	n.applyCommentNG(map[commentAuthor]bool{{ID: "1"}: true})
+	if len(n.comments) != 1 || n.comments[0].body != "two" || n.allCues[0].body != "one" {
+		t.Fatal("filter changed shared cues")
+	}
+}

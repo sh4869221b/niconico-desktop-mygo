@@ -186,3 +186,17 @@ func TestHLSRelayExtensionlessPlaylist(t *testing.T) {
 		t.Fatalf("incorrect or unsanitized playback status: %q", n.status)
 	}
 }
+
+func TestPlaylistRouterEachSegmentIsIndependent(t *testing.T) {
+	p := hlsRelay{host: "127.0.0.1:1234", playlist: "https://" + deliveryHost + "/master"}
+	route := p.playlistRouter()
+	for _, path := range []string{"/master", "/video/init.mp4", "/video/1.cmfv?part=0", "/video/2.cmfv?part=1", "/video/1.cmfv?part=0"} {
+		u, err := url.Parse("https://" + deliveryHost + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := route(u), p.playlistRouter()(u); got != want {
+			t.Fatalf("segment %s depends on preceding segments", path)
+		}
+	}
+}

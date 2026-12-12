@@ -11,22 +11,37 @@ import (
 func List(body string) string { return format(body, 4096, 64, true) }
 
 // Overlay preserves comment-art spacing within the smaller drawing limits.
-func Overlay(body string) string {
+func Overlay(body string) string { return format(body, 240, 12, false) }
+
+func format(body string, maxRunes, maxLines int, markTruncated bool) string {
+	// Keep the common case allocation-free, including long Japanese text
+	// that exceeds the byte limit but fits within the rune limit.
+	lines, runes := 1, 0
+	for i, r := range body {
+		if r == '\n' {
+			lines++
+		} else if r == utf8.RuneError || r <= 0x9f && unicode.IsControl(r) {
+			return rewrite(body, maxRunes, maxLines, markTruncated)
+		}
+		if runes == maxRunes || lines > maxLines {
+			if markTruncated {
+				return strings.TrimRight(body[:i], "\n") + "…"
+			}
+			if strings.TrimSpace(body[:i]) == "" {
+				return ""
+			}
+			// Do not pin the discarded tail.
+			return strings.Clone(body[:i])
+		}
+		runes++
+	}
 	if strings.TrimSpace(body) == "" {
 		return ""
 	}
-	return format(body, 240, 12, false)
+	return body
 }
 
-func format(body string, maxRunes, maxLines int, markTruncated bool) string {
-	// A short, unchanged body can be used by both surfaces. The byte
-	// limit also bounds the rune count and the cost before the slow path.
-	if len(body) <= min(maxRunes, 256) && shortBodyUnchanged(body, maxLines) {
-		if strings.TrimSpace(body) == "" {
-			return ""
-		}
-		return body
-	}
+func rewrite(body string, maxRunes, maxLines int, markTruncated bool) string {
 	body = strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\r", "\n")
 	var text strings.Builder
 	lines, runes := 1, 0
@@ -59,20 +74,4 @@ func format(body string, maxRunes, maxLines int, markTruncated bool) string {
 		return ""
 	}
 	return text.String()
-}
-
-func shortBodyUnchanged(body string, maxLines int) bool {
-	lines := 1
-	for _, r := range body {
-		if r == '\n' {
-			lines++
-			if lines > maxLines {
-				return false
-			}
-		} else if r == utf8.RuneError || unicode.IsControl(r) {
-			// Let the formatter replace invalid UTF-8 and normalize controls.
-			return false
-		}
-	}
-	return true
 }

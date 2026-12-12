@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"errors"
 	"strings"
 
@@ -9,22 +8,16 @@ import (
 )
 
 const nativeCommentLimit = 15000
-const largeCommentResponseBytes = 3 << 19
 
 var errRepeatedCommentArray = errors.New("repeated comment array")
 
 func decodeNativeCommentRows(data []byte, videoID string) ([]timedComment, error) {
-	// A response with any retained rows also has the envelope, meta, data
-	// and at least one thread object. Braces inside strings or unrelated
-	// values only raise the upper bound on the number of comment objects.
-	if len(data) >= largeCommentResponseBytes && bytes.Count(data, []byte("}")) > nativeCommentLimit+4 {
-		rows, err := streamCommentRows(data, videoID)
-		if err != errRepeatedCommentArray {
-			return rows, err
-		}
-		// encoding/json can merge repeated slices into their old elements,
-		// including rows already filtered out. Replay that uncommon shape.
+	rows, err := streamCommentRows(data, videoID)
+	if err != errRepeatedCommentArray {
+		return rows, err
 	}
+	// encoding/json can merge repeated slices into their old elements,
+	// including rows already filtered out. Replay that uncommon shape.
 	return bulkCommentRows(data, videoID)
 }
 

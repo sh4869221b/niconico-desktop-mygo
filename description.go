@@ -37,13 +37,15 @@ func descriptionLink(raw string) (card, string) {
 			raw = "https://" + raw
 		}
 	}
-	link, kind := canonical(raw)
-	r := routeFor(raw)
+	x := classifyEntryURL(raw)
+	link, kind, r := x.canonical, x.kind, x.route
 	switch {
 	case r.kind == screenVideo:
-		u, _ := url.Parse(r.target)
-		if from := u.Query().Get("from"); from != "" {
-			link += "?" + url.Values{"from": {from}}.Encode()
+		if strings.Contains(r.target, "?") {
+			u, _ := url.Parse(r.target)
+			if from := u.Query().Get("from"); from != "" {
+				link += "?" + url.Values{"from": {from}}.Encode()
+			}
 		}
 	case (kind == "タグ検索" || kind == "キーワード検索") && (r.kind == screenSearch || r.officialBrowse):
 	case kind == "マイリスト" && r.browsesInMain():
@@ -62,6 +64,9 @@ func referenceNeighbor(b byte) bool {
 }
 
 func plainDescription(value string) (string, []card, []descriptionPart) {
+	if value == "" {
+		return "", nil, nil
+	}
 	var text, plain strings.Builder
 	var links []card
 	var parts []descriptionPart

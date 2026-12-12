@@ -26,8 +26,11 @@ func videoCount(raw string) string {
 	return ""
 }
 func videoPostedDate(raw string) string {
+	if raw == "" {
+		return ""
+	}
 	if value, err := time.Parse(time.RFC3339, raw); err == nil {
-		return value.Format("2006-01-02 15:04 -0700")
+		return value.Format(detailDateLayout)
 	}
 	return ""
 }

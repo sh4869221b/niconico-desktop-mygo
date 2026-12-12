@@ -353,11 +353,18 @@ func (s *System) Origin(f *Font, scale, x float32, opaque bool) float32 {
 // the pixel x is in.
 func (s *System) place(f *Font, scale float32, subpixel bool, x float32) (q, n int, carry float32) {
 	pk := placeKey{f, uint32(scale*256 + 0.5), subpixel}
-	pl, ok := s.places[pk]
-	if !ok {
-		pl.n, pl.round = s.engine().positions(f, scale, subpixel)
-		pl.n = max(pl.n, 1)
-		s.places[pk] = pl
+	// Adjacent glyphs usually have the same font and scale. Keep the
+	// last placement under the same lock and lifetime as the map.
+	pl := s.lastPlace
+	if pk != s.lastPlaceKey {
+		var ok bool
+		pl, ok = s.places[pk]
+		if !ok {
+			pl.n, pl.round = s.engine().positions(f, scale, subpixel)
+			pl.n = max(pl.n, 1)
+			s.places[pk] = pl
+		}
+		s.lastPlaceKey, s.lastPlace = pk, pl
 	}
 	frac := float64(x) - math.Floor(float64(x))
 	if pl.round {

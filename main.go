@@ -129,19 +129,29 @@ type browser struct {
 
 func main() {
 	mygo.App.SetName(appName)
-	b := &browser{index: -1, showLibrary: true}
+	// Read local files while MyGo initializes its platform backend. Only
+	// the UI thread owns the browser after receiving it from the worker.
+	ready := make(chan *browser, 1)
+	go func() {
+		b := &browser{index: -1, showLibrary: true}
+		b.loadStartupSettings()
+		ready <- b
+	}()
 	initial := home
 	if len(os.Args) > 1 && nicourl.ParseNavigation(os.Args[1]) != nil {
 		initial = os.Args[1]
 	}
-	mygo.App.WhenReady(func() { b.start(initial) })
+	mygo.App.WhenReady(func() {
+		b := <-ready
+		b.start(initial)
+	})
 	if err := mygo.App.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func (b *browser) start(initial string) {
+func (b *browser) loadStartupSettings() {
 	b.playMode = webPlayback
 	b.nativeVolume = defaultNativeVolume
 	if dir, err := os.UserConfigDir(); err == nil {
@@ -185,6 +195,9 @@ func (b *browser) start(initial string) {
 	} else {
 		b.storeWarning = "保存先を取得できません。"
 	}
+}
+
+func (b *browser) start(initial string) {
 	b.win = mygo.NewWindow(mygo.WindowOptions{
 		StateKey: "main", Title: appName + " " + version, Width: 1260, Height: 850, MinWidth: 640, MinHeight: 520,
 		Content: ui.View(b.draw), Page: mygo.PageOptions{DevTools: mygo.DevToolsDisabled},

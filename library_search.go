@@ -16,14 +16,26 @@ func normalizeLibraryQuery(query string) string {
 func filterLibrary(items []entry, query, kind string) []entry {
 	query = normalizeLibraryQuery(query)
 	out := make([]entry, 0, len(items))
-	for _, item := range items {
-		if kind != "" && kind != "すべての種類" && item.Kind != kind {
+	all := kind == "" || kind == "すべての種類"
+	if query == "" && all {
+		return append(out, items...)
+	}
+	multiline := strings.Contains(query, "\n")
+	for i := range items {
+		item := &items[i]
+		if !all && item.Kind != kind {
 			continue
 		}
-		if query != "" && !strings.Contains(strings.ToLower(item.Title+"\n"+item.URL), query) {
+		// Only multi-line queries can span the title/URL separator.
+		if multiline {
+			if !strings.Contains(strings.ToLower(item.Title+"\n"+item.URL), query) {
+				continue
+			}
+		} else if query != "" && !strings.Contains(strings.ToLower(item.Title), query) &&
+			!strings.Contains(strings.ToLower(item.URL), query) {
 			continue
 		}
-		out = append(out, item)
+		out = append(out, *item)
 	}
 	return out
 }
