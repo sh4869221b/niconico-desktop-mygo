@@ -16,7 +16,8 @@ import (
 
 // Exercise the actual D3D11 builder, atlas uploads and shaders behind
 // drawPlayer. Compare the natural texture contents separately from the
-// final BGRA readbacks. Readback here is for parity, not timing.
+// final BGRA readbacks. Report submission and synchronous offscreen
+// readback separately. Neither measures presentation to a real monitor.
 func TestDanmakuD3D11(t *testing.T) {
 	for _, cfg := range []struct {
 		name, kind          string
@@ -57,14 +58,19 @@ func TestDanmakuD3D11(t *testing.T) {
 			pix := make([]byte, width*height*4)
 			hash, source := sha256.New(), sha256.New()
 			active := 0
+			now := replayClock(t)
+			var submitted, read [301]time.Duration
 			for i := 0; i <= 300; i++ {
+				start := now()
 				frame := rec.Frame(time.Duration(i) * time.Second / 60)
 				if err := renderer.Draw(frame); err != nil {
 					t.Fatalf("frame %d: %v", i, err)
 				}
+				submitted[i] = now() - start
 				if err := renderer.Read(pix, width, height); err != nil {
 					t.Fatalf("frame %d: %v", i, err)
 				}
+				read[i] = now() - start
 				if i != 0 {
 					active += len(n.danmaku.active)
 				}
@@ -104,6 +110,14 @@ func TestDanmakuD3D11(t *testing.T) {
 			if active != cfg.active {
 				t.Fatalf("active total %d, want %d", active, cfg.active)
 			}
+			report := func(stage string, samples []time.Duration) {
+				slices.Sort(samples[1:])
+				ms := func(i int) float64 { return float64(samples[i]) / float64(time.Millisecond) }
+				t.Logf("offscreen-ms %s %s first=%.3f p95=%.3f p99=%.3f max=%.3f",
+					cfg.name, stage, ms(0), ms(285), ms(297), ms(300))
+			}
+			report("draw", submitted[:])
+			report("read", read[:])
 		})
 	}
 }

@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-func replayClock(*testing.B) func() time.Duration {
+func replayClock(testing.TB) func() time.Duration {
 	start := time.Now()
 	return func() time.Duration { return time.Since(start) }
 }

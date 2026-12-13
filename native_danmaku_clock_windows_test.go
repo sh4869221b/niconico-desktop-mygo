@@ -9,7 +9,7 @@ import (
 
 // The ordinary Go timer on Windows can advance in millisecond steps.
 // Use the performance counter for short samples within this benchmark.
-func replayClock(b *testing.B) func() time.Duration {
+func replayClock(b testing.TB) func() time.Duration {
 	kernel := syscall.NewLazyDLL("kernel32.dll")
 	counter := kernel.NewProc("QueryPerformanceCounter").Addr()
 	frequency := kernel.NewProc("QueryPerformanceFrequency").Addr()
