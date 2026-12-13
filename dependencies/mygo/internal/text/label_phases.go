@@ -16,7 +16,7 @@ type labelBitmaps interface {
 type labelCache struct {
 	mask, color phaseCache
 	stroke      []byte
-	retry       map[retryKey]retryBitmap
+	retry       map[retryKey]bitmap
 	retryPixels []byte
 	retryFrame  uint64
 	retryBytes  int
@@ -27,14 +27,6 @@ type labelCache struct {
 type retryKey struct {
 	glyph glyphKey
 	scale float32
-}
-
-// A retry can hold either a raw font bitmap or an already rasterized
-// image from the previous repack. In particular, the latter must not
-// have its outline applied again.
-type retryBitmap struct {
-	bitmap
-	ready GlyphImage
 }
 
 // A moving glyph cycles through several fractional positions. Keep the
@@ -143,34 +135,24 @@ func (h *labelCache) restore(s *System, k glyphKey, scale float32) (GlyphImage, 
 	if color {
 		c, a = &h.color, s.ColorAtlas
 	}
-	var g GlyphImage
-	var pixels []byte
-	if old, ok := c.entries[k]; ok && old.scale == scale {
-		g = old.image
-		pixels = c.pixels[old.offset:][:int(g.W)*int(g.H)*a.BPP]
-	} else if h.retryBytes != 0 {
-		b := h.retry[retryKey{k, scale}]
-		g, pixels = b.ready, b.pix
-	}
-	if !g.OK {
+	old, ok := c.entries[k]
+	if !ok || old.scale != scale {
 		return GlyphImage{}, false
 	}
+	g := old.image
 	x, y, fit := s.alloc(color, int(g.W), int(g.H))
 	if !fit {
-		// MakeRoom will replace the saved phases. Keep this one with
-		// other failed bitmaps, under the same frame and byte limits.
-		h.remember(k, scale, bitmap{pix: pixels}, g)
 		return GlyphImage{}, true
 	}
-	a.Put(x, y, int(g.W), int(g.H), pixels, int(g.W)*a.BPP)
+	a.Put(x, y, int(g.W), int(g.H), c.pixels[old.offset:], int(g.W)*a.BPP)
 	g.X, g.Y = uint16(x), uint16(y)
 	return g, true
 }
 
 func (h *labelCache) bitmap(s *System, key glyphKey, scale, dx float32) bitmap {
 	if h.retryBytes > 0 {
-		if b, ok := h.retry[retryKey{key, scale}]; ok && !b.ready.OK {
-			return b.bitmap
+		if b, ok := h.retry[retryKey{key, scale}]; ok {
+			return b
 		}
 	}
 	return s.engine().glyph(key.font, key.id, scale, dx, key.shade, key.subpixel && key.stroke == 0)
@@ -179,10 +161,6 @@ func (h *labelCache) bitmap(s *System, key glyphKey, scale, dx float32) bitmap {
 // A full atlas will retry this frame. Keep only the failed images and
 // copy them because a font engine can reuse its scratch for the next one.
 func (h *labelCache) keep(key glyphKey, scale float32, b bitmap) {
-	h.remember(key, scale, b, GlyphImage{})
-}
-
-func (h *labelCache) remember(key glyphKey, scale float32, b bitmap, g GlyphImage) {
 	const limit = 4 << 20
 	if len(h.retry) >= 2048 || len(b.pix)+h.retryBytes > limit {
 		return
@@ -192,7 +170,7 @@ func (h *labelCache) remember(key glyphKey, scale float32, b bitmap, g GlyphImag
 		return
 	}
 	if h.retry == nil {
-		h.retry = make(map[retryKey]retryBitmap)
+		h.retry = make(map[retryKey]bitmap)
 	}
 	// Keep the previous slices valid until BeginFrame. When growing, the
 	// old images already have their own references and need no copying.
@@ -203,6 +181,6 @@ func (h *labelCache) remember(key glyphKey, scale float32, b bitmap, g GlyphImag
 	start := len(h.retryPixels)
 	h.retryPixels = append(h.retryPixels, b.pix...)
 	b.pix = h.retryPixels[start:len(h.retryPixels):len(h.retryPixels)]
-	h.retry[k] = retryBitmap{b, g}
+	h.retry[k] = b
 	h.retryBytes += len(b.pix)
 }
