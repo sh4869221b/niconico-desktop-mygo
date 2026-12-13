@@ -224,6 +224,38 @@ func TestStrokeUniformAreasAndPadding(t *testing.T) {
 	}
 }
 
+func TestStrokeWordBoundaries(t *testing.T) {
+	// Put one-pixel marks, gaps and partial coverage on either side
+	// of group boundaries and near the end of the last source row.
+	rng := rand.New(rand.NewPCG(577, 43))
+	var k strokeKernel
+	for _, r := range []float32{1, 1.03125, 2.5625, 3.84375, 7.71875, 15, 15.03125} {
+		pad := strokePad(r)
+		step := 64 - 2*(pad-1)
+		for _, width := range []int{1, step - 1, step, step + 1, step*2 + 7} {
+			b := bitmap{w: width, h: 7, pix: make([]byte, width*7)}
+			for i := range b.pix {
+				if rng.IntN(9) == 0 {
+					b.pix[i] = byte(rng.Uint32())
+				} else if i%width >= width/2 {
+					b.pix[i] = 255
+				}
+			}
+			b.pix[len(b.pix)-1] = 1
+			if !bytes.Equal(k.outline(b, r, nil).pix, referenceStroke(b, r, pad)) {
+				t.Fatalf("different coverage at radius %g, width %d", r, width)
+			}
+		}
+	}
+	for _, height := range []int{236, 237} {
+		b := bitmap{w: 7, h: height, pix: make([]byte, height*7)}
+		b.pix[len(b.pix)-3] = 129
+		if !bytes.Equal(k.outline(b, 4, nil).pix, referenceStroke(b, 4, 5)) {
+			t.Fatalf("different coverage at height %d", height)
+		}
+	}
+}
+
 func TestStrokeKernelReuse(t *testing.T) {
 	var k strokeKernel
 	for _, radius := range []float32{0.5, 0.5, 1.03125, 3.84375, 8, 2.5625, 1.5, 2.5625, 0.5} {

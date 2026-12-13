@@ -2,7 +2,9 @@ package text
 
 import (
 	"cmp"
+	"encoding/binary"
 	"math"
+	"math/bits"
 	"slices"
 )
 
@@ -60,6 +62,20 @@ func (k *strokeKernel) outline(b bitmap, r float32, scratch []byte) bitmap {
 		}
 	}
 	k.prepare(r, pad, stride)
+	pix := scratch
+	if w*h > len(pix) {
+		pix = make([]byte, w*h)
+	}
+	pix = pix[: w*h : w*h]
+
+	result := bitmap{left: b.left - pad, top: b.top - pad, w: w, h: h, pix: pix}
+	// Ordinary text fits both the horizontal margin of a word and
+	// a small stack buffer. Use running sums for larger images and
+	// subpixel radii, where partial centers also need a calculation.
+	if r >= 1 && pad <= 16 && h+2*pad <= strokeWordRows {
+		k.outlineWords(pix, cov, w, h, pad, stride)
+		return result
+	}
 	core, reach := k.core, r+1
 	solid, ring := k.points[:k.saturated], k.points[k.saturated:]
 	// Every contributing offset lies in a square of radius pad-1.
@@ -86,11 +102,6 @@ func (k *strokeKernel) outline(b bitmap, r float32, scratch []byte) bitmap {
 	inset, diameter := pad-1-core, 2*core+1
 	innerFull := 255 * diameter * diameter
 	// The outer row and column are at least r+1 from the source.
-	pix := scratch
-	if w*h > len(pix) {
-		pix = make([]byte, w*h)
-	}
-	pix = pix[: w*h : w*h]
 	for y := 1; y < h-1; y++ {
 		// Before the first step along each axis the square sees
 		// only the zero padding, so both running sums start at zero.
@@ -145,25 +156,120 @@ func (k *strokeKernel) outline(b bitmap, r float32, scratch []byte) bitmap {
 						continue pixels
 					}
 				}
-				var level byte
-				for _, p := range ring {
-					if level >= p.limit {
-						break
-					}
-					a, b := int(p.a), int(p.b)
-					if center == 0 {
-						c := max(cov[i+a], cov[i-a], cov[i+b], cov[i-b])
-						level = max(level, p.curve[0][c])
-					} else {
-						c := min(cov[i+a], cov[i-a], cov[i+b], cov[i-b])
-						level = max(level, p.curve[1][c])
-					}
-				}
-				pix[y*w+x] = level
+				pix[y*w+x] = strokeLevel(ring, cov, i, center)
 			}
 		}
 	}
-	return bitmap{left: b.left - pad, top: b.top - pad, w: w, h: h, pix: pix}
+	return result
+}
+
+// Only the ring between r-1 and r+1 needs a coverage lookup.
+// At this point the center is either fully covered or empty.
+func strokeLevel(ring []strokeOffset, cov []byte, i int, center byte) byte {
+	var level byte
+	for _, p := range ring {
+		if level >= p.limit {
+			break
+		}
+		a, b := int(p.a), int(p.b)
+		if center == 0 {
+			c := max(cov[i+a], cov[i-a], cov[i+b], cov[i-b])
+			level = max(level, p.curve[0][c])
+		} else {
+			c := min(cov[i+a], cov[i-a], cov[i+b], cov[i-b])
+			level = max(level, p.curve[1][c])
+		}
+	}
+	return level
+}
+
+const strokeWordRows = 256
+
+// Each bit is one column. Partial coverage contributes to both masks.
+type strokeRow struct{ ink, gap uint64 }
+
+// Gather the high bits of eight nonzero-byte tests into the low byte.
+// The addition cannot carry into an adjacent byte.
+func coverageBits(v uint64) uint64 {
+	const low = uint64(0x7f7f7f7f7f7f7f7f)
+	high := ((v & low) + low | v) &^ low
+	return (high >> 7) * 0x0102040810204080 >> 56
+}
+
+// Grow the horizontal reach of the inner square, doubling the
+// covered distance at each step until just the remainder is left.
+func spreadStroke(v uint64, radius int) uint64 {
+	for step := 1; radius > 0; step *= 2 {
+		n := min(step, radius)
+		v |= v<<n | v>>n
+		radius -= n
+	}
+	return v
+}
+
+// Include the four rotations of each offset, just as in strokeLevel.
+func (r *strokeRow) include(rows *[strokeWordRows]strokeRow, y int, points []strokeOffset) {
+	for _, o := range points {
+		i, j := int(o.x), int(o.y)
+		r.ink |= rows[y+j].ink>>i | rows[y-j].ink<<i | rows[y+i].ink<<j | rows[y-i].ink>>j
+		r.gap |= rows[y+j].gap>>i | rows[y-j].gap<<i | rows[y+i].gap<<j | rows[y-i].gap>>j
+	}
+}
+
+// outlineWords processes adjacent columns together, leaving room
+// for the full neighborhood on both sides of each group.
+func (k *strokeKernel) outlineWords(pix, cov []byte, w, h, pad, stride int) {
+	var rows [strokeWordRows]strokeRow
+	core, radius := k.core, pad-1
+	solid, ring := k.points[:k.saturated], k.points[k.saturated:]
+	for x := 1; x < w-1; x += 64 - 2*radius {
+		n := min(64-2*radius, w-1-x)
+		mask := (uint64(1)<<n - 1) << radius
+		for y := 0; y < h+2*pad; y++ {
+			if y < 2*pad || y >= h {
+				rows[y] = strokeRow{0, ^uint64(0)}
+				continue
+			}
+			var r strokeRow
+			// The padded source includes extra rows below the glyph. A
+			// final word can extend into them. Its excess bits lie beyond
+			// the right margin and cannot contribute to a masked pixel.
+			p := cov[y*stride+x+1:]
+			for j := 0; j < n+2*radius; j += 8 {
+				d := binary.LittleEndian.Uint64(p[j:])
+				r.ink |= coverageBits(d) << j
+				r.gap |= coverageBits(^d) << j
+			}
+			rows[y] = r
+		}
+		for y := 1; y < h-1; y++ {
+			at := y + pad
+			var r strokeRow
+			for q := at - core; q <= at+core; q++ {
+				r.ink |= rows[q].ink
+				r.gap |= rows[q].gap
+			}
+			r.ink = spreadStroke(r.ink, core)
+			r.gap = spreadStroke(r.gap, core)
+			r.include(&rows, at, solid)
+			// A mixture inside r-1 saturates both sides of the
+			// stroke. A uniform neighborhood out to r+1 is empty.
+			covered := r.ink & r.gap & mask
+			r.include(&rows, at, ring)
+			edge := r.ink & r.gap & mask &^ covered
+			off := y*w + x - radius
+			for covered != 0 {
+				pix[off+bits.TrailingZeros64(covered)] = 255
+				covered &= covered - 1
+			}
+			for edge != 0 {
+				j := bits.TrailingZeros64(edge)
+				edge &= edge - 1
+				i := at*stride + x + 1 + j
+				pix[off+j] = strokeLevel(ring, cov, i, cov[i])
+			}
+		}
+	}
 }
 
 type strokeOffset struct {
