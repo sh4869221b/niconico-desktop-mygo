@@ -1,6 +1,7 @@
 package text
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/egoist/mygo/internal/scene"
@@ -60,5 +61,57 @@ func TestCachedLabelUsesSamePlacementAndClip(t *testing.T) {
 	line.Glyphs[1].ID = 9
 	if lookup(len(buf)) != nil {
 		t.Fatal("a miss must use the original painter")
+	}
+}
+
+func TestCenteredLabelFromExtent(t *testing.T) {
+	s := New()
+	defer s.CloseEngine()
+	for _, content := range []string{
+		"日本語の字幕 ABCxyz ！", "二行目を\n　中央に配置",
+		"a\tb👨‍👦\r\n続き", "a\n\n123", "a e\u0301\n1234567", "abc مرحبا 42",
+		"abc\u00a0", "x\u00ady", "a\u2028b", "가나다", "x\r",
+		"שלום", " مرحبا\n123", "trailing space \n末尾", "空白　", "x\t",
+		"abc \r\ndef", "a \u2028b", "a\u2029 b", "ABC\vD",
+	} {
+		for _, size := range []float32{12, 37.25, 72.5} {
+			q := Params{Text: content, Style: Style{Family: "Arial", Lang: "ja", Size: size, Weight: 700, LineHeight: 1.15}, KeepSpaces: true}
+			measured := s.Layout(q)
+			original := s.Shape(q)
+			for _, width := range []float32{measured.Width + 0.5, 219.375, 7.5} {
+				p := Params{Text: content, Style: q.Style, Width: width, NoWrap: true, Align: Center}
+				want := s.Shape(p)
+				got := s.CenterLabel(measured, content, q.Style, width)
+				if got == nil {
+					if content == "日本語の字幕 ABCxyz ！" || content == "二行目を\n　中央に配置" {
+						t.Fatalf("could not reuse %q at width %.2f and size %.2f", content, width, size)
+					}
+					got = s.Layout(p)
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("different centered layout for %q, width %.2f, size %.2f", content, width, size)
+				}
+				if s.Layout(p) != got {
+					t.Fatalf("centered layout not cached for %q", content)
+				}
+			}
+			if !reflect.DeepEqual(measured, original) {
+				t.Fatalf("modified measurement %q", content)
+			}
+		}
+	}
+}
+
+func TestCenterLabelUsesWarmMeasureAndRejectsStaleLayout(t *testing.T) {
+	s := New()
+	defer s.CloseEngine()
+	style := Style{Family: "Arial", Size: 24}
+	m := s.Layout(Params{Text: "abc", Style: style, KeepSpaces: true})
+	if s.CenterLabel(m, "xyz", style, 100) != nil || s.CenterLabel(m, "abc", style, m.Width) != nil {
+		t.Fatal("reused an unrelated layout or skipped necessary alignment")
+	}
+	got := s.CenterLabel(nil, "abc", style, 100.25)
+	if got == nil || got != s.Layout(Params{Text: "abc", Style: style, Width: 100.25, NoWrap: true, Align: Center}) {
+		t.Fatal("did not reuse a prepared layout")
 	}
 }

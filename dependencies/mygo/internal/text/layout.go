@@ -1134,6 +1134,10 @@ func (s *System) LayoutFrom(l *Layout, p Params) *Layout {
 		c = s.layout(p)
 		c.bytes = layoutBytes(c)
 	}
+	return s.keepLayout(c)
+}
+
+func (s *System) keepLayout(c *cached) *Layout {
 	// A large paragraph is kept only where it fits next to the layouts
 	// recent frames used: evicting those for it would have the ordinary
 	// labels and lines of other windows laid out again. Otherwise it still

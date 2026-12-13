@@ -66,3 +66,44 @@ func (s *System) CachedLabel(dst []LabelGlyph, line *Line, box, clip scene.Rect,
 	}
 	return out, eng.join()
 }
+
+// CenterLabel reuses an unwrapped measurement for a centered label in
+// a left-to-right view. Return nil to request ordinary layout when
+// trimming or a different paragraph direction could change the result.
+func (s *System) CenterLabel(l *Layout, content string, style Style, width float32) *Layout {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.takeAppFonts()
+	p := Params{Text: content, Style: style, Width: width, NoWrap: true, Align: Center}
+	if c := s.layouts[p]; c != nil {
+		s.useLayout(c)
+		return &c.layout
+	}
+	want := Params{Text: content, Style: style, KeepSpaces: true}
+	if l == nil || l.Params != want {
+		prev := s.layouts[want]
+		if prev == nil {
+			return nil
+		}
+		l = &prev.layout
+	}
+	// realign only moves glyphs between different box widths.
+	if width <= 0 || l.Width == width {
+		return nil
+	}
+	for _, line := range l.Lines {
+		if line.RTL || line.X != 0 || line.End > line.Start && hangs(l.Runes[line.End-1]) {
+			return nil
+		}
+	}
+	// Only change scalar fields. The source layout owns its strings,
+	// and realign copies the lines and glyphs it moves.
+	c := &cached{layout: *l}
+	c.layout.Params.Width = width
+	c.layout.Params.KeepSpaces = false
+	c.layout.Params.NoWrap = true
+	c.layout.Params.Align = Center
+	realign(&c.layout, l)
+	c.bytes = layoutBytes(c)
+	return s.keepLayout(c)
+}

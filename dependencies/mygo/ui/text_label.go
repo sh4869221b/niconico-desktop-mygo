@@ -47,14 +47,18 @@ func (labels TextLabels) NewLayout() LabelLayout {
 	return LabelLayout{system: labels.system, gen: labels.gen}
 }
 
-// Extent measures as TextLabels.Extent does and keeps the shaped text for Draw.
+// Extent measures as TextLabels.Extent does. Keep the unwrapped layout
+// for Draw even if a later measurement centers the lines at another width.
 func (h *LabelLayout) Extent(content string, font Font, width float32, centered bool) (float32, float32) {
 	s := h.system
 	if s == nil {
 		return MeasureTextExtent(content, font, width, centered)
 	}
-	h.layout = s.Layout(extentParams(content, font, width, centered))
-	return layoutExtent(h.layout, centered)
+	layout := s.Layout(extentParams(content, font, width, centered))
+	if !centered {
+		h.layout = layout
+	}
+	return layoutExtent(layout, centered)
 }
 
 // LabelPainter collects consecutive labels in the same clip during one
@@ -114,10 +118,15 @@ func (labels *LabelPainter) Draw(held *LabelLayout, r Rect, content string, font
 		params.RTL = labels.dir == RightToLeft
 		if centered {
 			params.Align = text.Center
+			if !params.RTL && (prior == nil || prior.Params.KeepSpaces) {
+				l = p.rt.text.CenterLabel(prior, content, params.Style, params.Width)
+			}
 		} else if params.RTL {
 			params.Align = text.Right
 		}
-		l = get()
+		if l == nil {
+			l = get()
+		}
 	}
 	if held != nil && !p.rt.noLayoutCache {
 		*held = LabelLayout{system: p.rt.text, gen: p.rt.gen, layout: l}
