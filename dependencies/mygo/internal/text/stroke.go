@@ -222,6 +222,7 @@ func (k *strokeKernel) outlineWords(pix, cov []byte, w, h, pad, stride int) {
 	var rows [strokeWordRows]strokeRow
 	core, radius := k.core, pad-1
 	solid, ring := k.points[:k.saturated], k.points[k.saturated:]
+	first := len(ring) / 2
 	for x := 1; x < w-1; x += 64 - 2*radius {
 		n := min(64-2*radius, w-1-x)
 		mask := (uint64(1)<<n - 1) << radius
@@ -255,18 +256,29 @@ func (k *strokeKernel) outlineWords(pix, cov []byte, w, h, pad, stride int) {
 			// A mixture inside r-1 saturates both sides of the
 			// stroke. A uniform neighborhood out to r+1 is empty.
 			covered := r.ink & r.gap & mask
-			r.include(&rows, at, ring)
-			edge := r.ink & r.gap & mask &^ covered
+			// The offsets are ordered by distance. For pixels still
+			// uniform after the first half, none of those samples
+			// can affect the edge. Skip them in strokeLevel.
+			r.include(&rows, at, ring[:first])
+			near := r.ink & r.gap & mask &^ covered
+			r.include(&rows, at, ring[first:])
+			edge := r.ink & r.gap & mask &^ covered &^ near
 			off := y*w + x - radius
 			for covered != 0 {
 				pix[off+bits.TrailingZeros64(covered)] = 255
 				covered &= covered - 1
 			}
+			for near != 0 {
+				j := bits.TrailingZeros64(near)
+				near &= near - 1
+				i := at*stride + x + 1 + j
+				pix[off+j] = strokeLevel(ring, cov, i, cov[i])
+			}
 			for edge != 0 {
 				j := bits.TrailingZeros64(edge)
 				edge &= edge - 1
 				i := at*stride + x + 1 + j
-				pix[off+j] = strokeLevel(ring, cov, i, cov[i])
+				pix[off+j] = strokeLevel(ring[first:], cov, i, cov[i])
 			}
 		}
 	}
