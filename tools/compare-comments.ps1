@@ -67,22 +67,29 @@ try {
     }
     Write-Output 'All 50 frame hashes and active counts match.'
 
-    # Isolate the cost of replaying an evicted bitmap in this job.
-    $raster = (Resolve-Path 'dependencies/mygo/internal/text/raster.go').Path
-    $original = Get-Content $raster -Raw
-    if (!$original.Contains('s.savePhases(a, color)')) { throw 'Missing cache path' }
-    $original.Replace('s.savePhases(a, color)', '') | Set-Content "$tmp/cold.go"
-    $plain = @{}
-    $plain[$raster] = "$tmp/cold.go"
-    @{Replace=$plain} | ConvertTo-Json | Set-Content "$tmp/plain.json"
-    go test -mod=readonly -buildvcs=false "-overlay=$tmp/plain.json" -tags mygo_danmaku_render -c -o "$tmp/plain.exe" .
-    if ($LASTEXITCODE) { throw 'Cannot build control' }
-    foreach ($pair in 1..5) {
-        $order = if ($pair % 2) { 'plain','head' } else { 'head','plain' }
-        foreach ($kind in $order) {
-            Write-Output "Cache $pair, $kind"
-            & "$tmp/$kind.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentReplay$/^(Normal|Opening)$/^(CJK|Unique)$' '-test.benchtime=1x' '-test.benchmem'
-            if ($LASTEXITCODE) { throw 'Failed cache control' }
+    # Measure retry reuse separately and compare smaller retention budgets.
+    $path = (Resolve-Path 'dependencies/mygo/internal/text/label_phases.go').Path
+    $source = Get-Content $path -Raw
+    foreach ($arm in 'drop','small','short') {
+        $probe = switch ($arm) {
+            'drop' { $source.Replace('len(h.retry) >= 2048', 'len(h.retry) >= 0') }
+            'small' { $source.Replace('maxBytes = 4 << 20', 'maxBytes = 1 << 20') }
+            'short' { $source.Replace('s.frame-e.used <= 4', 's.frame-e.used <= 2').Replace('.frame > 8', '.frame > 4') }
+        }
+        if ($source -ceq $probe) { throw "Missing test candidate $arm" }
+        $probe | Set-Content "$tmp/$arm.go"
+        $patch = @{}
+        $patch[$path] = "$tmp/$arm.go"
+        @{Replace=$patch} | ConvertTo-Json | Set-Content "$tmp/$arm.json"
+        go test -mod=readonly -buildvcs=false "-overlay=$tmp/$arm.json" -tags mygo_danmaku_render -c -o "$tmp/$arm.exe" .
+        if ($LASTEXITCODE) { throw "Cannot build $arm" }
+    }
+    foreach ($pair in 1..7) {
+        $order = if ($pair % 2) { 'drop','small','short','head' } else { 'head','short','small','drop' }
+        foreach ($arm in $order) {
+            Write-Output "Cache $pair, $arm"
+            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentReplay$/^(Normal|Opening|Dense)$/^(CJK|Unique)$' '-test.benchtime=1x' '-test.benchmem'
+            if ($LASTEXITCODE) { throw "Failed $arm" }
         }
     }
 

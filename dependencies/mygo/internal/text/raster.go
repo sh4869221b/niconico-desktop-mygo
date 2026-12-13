@@ -90,7 +90,9 @@ func (s *System) EnableGlyphHints() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.glyphHints == nil {
-		s.glyphHints = new(labelHints)
+		s.glyphHints = &labelHints{
+			save: (*System).savePhases, restore: (*System).restorePhase, keep: (*labelHints).keepBitmap,
+		}
 	}
 }
 
@@ -232,9 +234,9 @@ func (s *System) makeRoom(color bool, want int, size image.Point, grow bool) {
 		a = s.ColorAtlas
 	}
 	// Repacking can evict entries and move their atlas rectangles.
-	if s.glyphHints != nil {
-		clear(s.glyphHints.entries[:])
-		s.savePhases(a, color)
+	if h := s.glyphHints; h != nil {
+		clear(h.entries[:])
+		h.save(s, a, color)
 	}
 	var keep []*atlasEntry
 	need := want
@@ -344,7 +346,7 @@ func (s *System) ShadowGlyph(f *Font, id uint32, scale, x float32, shade Shade, 
 // stroke/16 pixels wide along it, or with shadow the mask of it blurred
 // by (shadow-1)/16 pixels, which derive rasterizes (StrokeGlyph,
 // ShadowGlyph): apps that stroke and shadow no text do not link it.
-func (s *System) glyph(f *Font, id uint32, scale, x float32, shade Shade, opaque bool, stroke, shadow uint16, derive func(s *System, f *Font, id uint32, scale, dx float32, shade Shade, amount float32) GlyphImage) GlyphImage {
+func (s *System) glyph(f *Font, id uint32, scale, x float32, shade Shade, opaque bool, stroke, shadow uint16, derive func(s *System, key glyphKey, scale, dx, amount float32) GlyphImage) GlyphImage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if f == nil {
@@ -354,21 +356,25 @@ func (s *System) glyph(f *Font, id uint32, scale, x float32, shade Shade, opaque
 	subpixel := opaque && s.subpixel
 	q, n, carry := s.place(f, scale, subpixel, x)
 	key := glyphKey{font: f, id: id, scale: uint32(scale*256 + 0.5), subX: uint8(q), shade: shade, subpixel: subpixel, stroke: stroke, shadow: shadow}
-	e := s.lookupGlyph(key)
+	e := s.glyphs[key]
 	if e == nil {
 		if _, out := s.outGlyphs[key]; out {
 			return GlyphImage{}
 		}
 		failed := s.failed
-		g, restored := s.restorePhase(key)
+		var g GlyphImage
+		var restored bool
+		if h := s.glyphHints; h != nil {
+			g, restored = h.restore(s, key)
+		}
 		if !restored {
 			switch {
 			case stroke > 0:
-				g = derive(s, f, id, scale, float32(q)/float32(n), key.shade, float32(stroke)/16)
+				g = derive(s, key, scale, float32(q)/float32(n), float32(stroke)/16)
 			case shadow > 0:
-				g = derive(s, f, id, scale, float32(q)/float32(n), key.shade, float32(shadow-1)/16)
+				g = derive(s, key, scale, float32(q)/float32(n), float32(shadow-1)/16)
 			default:
-				g = s.rasterize(f, id, scale, float32(q)/float32(n), key.shade, key.subpixel)
+				g = s.rasterize(key, scale, float32(q)/float32(n))
 			}
 		}
 		e = &atlasEntry{g, s.frame}
@@ -436,14 +442,17 @@ func (s *System) Baseline(y float32) float32 {
 	return s.engine().baseline(y)
 }
 
-func (s *System) rasterize(f *Font, id uint32, scale, dx float32, shade Shade, subpixel bool) GlyphImage {
-	b := s.engine().glyph(f, id, scale, dx, shade, subpixel)
+func (s *System) rasterize(key glyphKey, scale, dx float32) GlyphImage {
+	b := s.tryBitmap(key, scale, dx)
 	if b.w <= 0 || b.h <= 0 || b.w > 2048 || b.h > 2048 {
 		return GlyphImage{}
 	}
 	inColor := b.color || b.subpixel
 	x, y, ok := s.alloc(inColor, b.w, b.h)
 	if !ok {
+		if h := s.glyphHints; h != nil {
+			h.keep(h, key, b)
+		}
 		return GlyphImage{}
 	}
 	if inColor {
@@ -451,14 +460,14 @@ func (s *System) rasterize(f *Font, id uint32, scale, dx float32, shade Shade, s
 	} else {
 		s.MaskAtlas.Put(x, y, b.w, b.h, b.pix, b.w)
 	}
-	return GlyphImage{OK: true, Colored: b.color, Subpixel: b.subpixel, Thin: f.thin && !b.color,
+	return GlyphImage{OK: true, Colored: b.color, Subpixel: b.subpixel, Thin: key.font.thin && !b.color,
 		X: uint16(x), Y: uint16(y), W: uint16(b.w), H: uint16(b.h), Left: float32(b.left), Top: float32(b.top)}
 }
 
 // rasterizeStroke puts the mask of a stroke width pixels wide along the
 // outline of a glyph into the mask atlas (StrokeGlyph).
-func (s *System) rasterizeStroke(f *Font, id uint32, scale, dx float32, shade Shade, width float32) GlyphImage {
-	b := s.engine().glyph(f, id, scale, dx, shade, false)
+func (s *System) rasterizeStroke(key glyphKey, scale, dx, width float32) GlyphImage {
+	b := s.tryBitmap(key, scale, dx)
 	if b.w <= 0 || b.h <= 0 || b.w > 2048 || b.h > 2048 {
 		return GlyphImage{}
 	}
@@ -471,6 +480,9 @@ func (s *System) rasterizeStroke(f *Font, id uint32, scale, dx float32, shade Sh
 	}
 	x, y, ok := s.alloc(false, w, h)
 	if !ok {
+		if hints := s.glyphHints; hints != nil {
+			hints.keep(hints, key, b)
+		}
 		return GlyphImage{}
 	}
 	b = strokeBitmap(b, width/2)
@@ -480,8 +492,8 @@ func (s *System) rasterizeStroke(f *Font, id uint32, scale, dx float32, shade Sh
 
 // rasterizeShadow puts the mask of a glyph blurred by sigma pixels into
 // the mask atlas (ShadowGlyph).
-func (s *System) rasterizeShadow(f *Font, id uint32, scale, dx float32, shade Shade, sigma float32) GlyphImage {
-	b := s.engine().glyph(f, id, scale, dx, shade, false)
+func (s *System) rasterizeShadow(key glyphKey, scale, dx, sigma float32) GlyphImage {
+	b := s.engine().glyph(key.font, key.id, scale, dx, key.shade, false)
 	if b.w <= 0 || b.h <= 0 || b.w > 2048 || b.h > 2048 {
 		return GlyphImage{}
 	}

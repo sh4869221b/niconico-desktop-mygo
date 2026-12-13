@@ -5,6 +5,13 @@ import "github.com/egoist/mygo/internal/scene"
 type labelHints struct {
 	entries     [1024]glyphHint
 	mask, color phaseCache
+	retry       map[glyphKey]bitmap
+	retryBytes  int
+
+	// Only a view that asks for hints links the bitmap caches.
+	save    func(*System, *scene.Atlas, bool)
+	restore func(*System, glyphKey) (GlyphImage, bool)
+	keep    func(*labelHints, glyphKey, bitmap)
 }
 
 // A moving glyph cycles through several fractional positions. Keep the
@@ -23,6 +30,10 @@ type savedPhase struct {
 }
 
 func (h *labelHints) expire(frame uint64) {
+	if h.retryBytes != 0 {
+		clear(h.retry)
+		h.retryBytes = 0
+	}
 	if h.mask.entries != nil && frame-h.mask.frame > 8 {
 		h.mask = phaseCache{}
 	}
@@ -52,7 +63,7 @@ func (s *System) savePhases(a *scene.Atlas, color bool) {
 	// Avoid keeping cold glyphs, duplicating large textures or adding
 	// work to windows that are no longer drawing outlined text.
 	const maxBytes = 4 << 20
-	if !outlined || n == 0 || total*8 < len(a.Pix) || total > maxBytes {
+	if !outlined || n == 0 || n > 4096 || total*8 < len(a.Pix) || total > maxBytes {
 		*c = phaseCache{}
 		return
 	}
@@ -80,7 +91,7 @@ func (s *System) savePhases(a *scene.Atlas, color bool) {
 }
 
 func (s *System) restorePhase(k glyphKey) (GlyphImage, bool) {
-	if s.glyphHints == nil || k.stroke == 0 && !k.subpixel {
+	if k.stroke == 0 && !k.subpixel {
 		return GlyphImage{}, false
 	}
 	color := k.stroke == 0
@@ -100,4 +111,30 @@ func (s *System) restorePhase(k glyphKey) (GlyphImage, bool) {
 	a.Put(x, y, int(g.W), int(g.H), c.pixels[old.offset:], int(g.W)*a.BPP)
 	g.X, g.Y = uint16(x), uint16(y)
 	return g, true
+}
+
+func (s *System) tryBitmap(key glyphKey, scale, dx float32) bitmap {
+	if h := s.glyphHints; h != nil && h.retryBytes > 0 {
+		if b, ok := h.retry[key]; ok {
+			return b
+		}
+	}
+	return s.engine().glyph(key.font, key.id, scale, dx, key.shade, key.subpixel && key.stroke == 0)
+}
+
+// A full atlas will retry this frame. Keep only the failed images and
+// copy them because a font engine can reuse its scratch for the next one.
+func (h *labelHints) keepBitmap(key glyphKey, b bitmap) {
+	if len(h.retry) >= 2048 || len(b.pix)+h.retryBytes > 4<<20 {
+		return
+	}
+	if _, ok := h.retry[key]; ok {
+		return
+	}
+	if h.retry == nil {
+		h.retry = make(map[glyphKey]bitmap)
+	}
+	b.pix = append([]byte(nil), b.pix...)
+	h.retry[key] = b
+	h.retryBytes += len(b.pix)
 }

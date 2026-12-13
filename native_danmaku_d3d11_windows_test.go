@@ -66,6 +66,13 @@ func TestDanmakuD3D11(t *testing.T) {
 				if i != 0 {
 					active += len(n.danmaku.active)
 				}
+				// Preserve frame boundaries, workload and texture dimensions,
+				// including in the comparison using natural atlas placements.
+				header := [...]uint32{uint32(i), uint32(len(n.danmaku.active)), uint32(len(frame.Glyphs)),
+					uint32(frame.MaskAtlas.W), uint32(frame.MaskAtlas.H), uint32(frame.ColorAtlas.W), uint32(frame.ColorAtlas.H)}
+				if err := binary.Write(source, binary.LittleEndian, header); err != nil {
+					t.Fatal(err)
+				}
 				// Atlas coordinates can vary between runs of the same executable
 				// when equal-sized rectangles are repacked in map iteration order.
 				// Read their source pixels before omitting only the two coordinates.

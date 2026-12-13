@@ -8,6 +8,25 @@ import (
 	"github.com/egoist/mygo/internal/scene"
 )
 
+func TestLabelRetryOwnsFailedGlyphUntilNewFrame(t *testing.T) {
+	s := newSystem()
+	s.EnableGlyphHints()
+	key := glyphKey{font: &Font{Size: 28}, id: 3, scale: 256, subpixel: true}
+	b := bitmap{w: 1, h: 1, pix: []byte{10, 20, 30, 20}, subpixel: true}
+	h := s.glyphHints
+	h.keep(h, key, b)
+	clear(b.pix)
+	h.keep(h, key, b)
+	s.MakeRoom()
+	if got := s.tryBitmap(key, 1, 0); !got.subpixel || !bytes.Equal(got.pix, []byte{10, 20, 30, 20}) || h.retryBytes != 4 {
+		t.Fatal("lost or overwritten retry", got)
+	}
+	s.BeginFrame()
+	if len(h.retry) != 0 || h.retryBytes != 0 {
+		t.Fatal("kept failed images across frames")
+	}
+}
+
 func TestRestoreEvictedPositions(t *testing.T) {
 	for _, color := range []bool{false, true} {
 		s := newSystem()
