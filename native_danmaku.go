@@ -275,6 +275,7 @@ type danmakuOverlay struct {
 	next       int
 	lanes      commentLanes
 	active     []drawnComment
+	layouts    []ui.LabelLayout // same order and lifetime as active
 	measures   map[commentMeasureKey]commentMeasure
 	labels     ui.TextLabels
 	drawLabels func(*ui.Painter, ui.Rect)
@@ -287,6 +288,7 @@ type danmakuOverlay struct {
 
 func (d *danmakuOverlay) invalidateLayout() {
 	d.prewarm.reset()
+	clear(d.layouts)
 	d.layoutDirty = true
 }
 
@@ -332,6 +334,8 @@ func (d *danmakuOverlay) drawWithStartMetrics(ctx *ui.Context, r ui.Rect, commen
 		d.width, d.height = r.W, r.H
 		d.lanes.reset(r.H)
 		clear(d.active)
+		clear(d.layouts)
+		d.layouts = d.layouts[:0]
 		d.active = d.active[:0]
 		d.next, _ = slices.BinarySearchFunc(comments, ms-2*scrollLifetime, func(c danmakuCue, t int64) int {
 			return cmp.Compare(c.start, t)
@@ -348,17 +352,20 @@ func (d *danmakuOverlay) drawWithStartMetrics(ctx *ui.Context, r ui.Rect, commen
 				if len(active) == 0 || item.end < d.nextExpiry {
 					d.nextExpiry = item.end
 				}
+				d.layouts[len(active)] = d.layouts[i]
 				active = append(active, *item)
 			}
 		}
 		clear(d.active[len(active):])
+		clear(d.layouts[len(active):])
+		d.layouts = d.layouts[:len(active)]
 		d.active = active
 	}
 	for d.next < len(comments) && comments[d.next].start <= ms {
 		c := comments[d.next]
 		d.next++
 		style := c.style
-		m := d.measureWithStart(c, start)
+		m, layout := d.measureWithStart(c, start)
 		width, height := m.width, m.height
 		if width <= 0 || height <= 0 {
 			continue
@@ -370,6 +377,7 @@ func (d *danmakuOverlay) drawWithStartMetrics(ctx *ui.Context, r ui.Rect, commen
 				d.nextExpiry = c.end
 			}
 			d.active = append(d.active, drawnComment{box, c.body, m.fontSize, style})
+			d.layouts = append(d.layouts, layout)
 		}
 	}
 	if len(d.active) == 0 {
@@ -410,7 +418,7 @@ func (d *danmakuOverlay) paintLabels(p *ui.Painter, r ui.Rect) {
 		}
 		font.Size = item.fontSize
 		box := ui.Rect{X: r.X + x, Y: r.Y + item.y, W: item.width + 0.5, H: item.height}
-		labels.Draw(box, item.body, font, color, border, fixed)
+		labels.Draw(&d.layouts[i], box, item.body, font, color, border, fixed)
 	}
 }
 
@@ -428,16 +436,18 @@ func (d *danmakuOverlay) cachedMeasure(key commentMeasureKey) (commentMeasure, b
 }
 
 func (d *danmakuOverlay) measure(c danmakuCue) commentMeasure {
-	return d.measureWithStart(c, nil)
+	m, _ := d.measureWithStart(c, nil)
+	return m
 }
 
-func (d *danmakuOverlay) measureWithStart(c danmakuCue, start *danmakuStartBatch) commentMeasure {
+func (d *danmakuOverlay) measureWithStart(c danmakuCue, start *danmakuStartBatch) (commentMeasure, ui.LabelLayout) {
+	var layout ui.LabelLayout
 	key := c.measureKey()
 	if m, ok := d.cachedMeasure(key); ok {
 		if _, ok := start.lookup(c, key); ok {
 			delete(start.entries, key)
 		}
-		return m
+		return m, layout
 	}
 	m, prepared := start.lookup(c, key)
 	if prepared {
@@ -446,14 +456,15 @@ func (d *danmakuOverlay) measureWithStart(c danmakuCue, start *danmakuStartBatch
 	} else if m, prepared = d.prewarm.prepared[key]; prepared {
 		delete(d.prewarm.prepared, key)
 	} else {
-		m = d.measureUncached(key)
+		layout = d.labels.NewLayout()
+		m = measureDanmaku(key, d.width, d.height, d.fontSize, layout.Extent)
 	}
 	// The player owns one cue list (at most 15,000 comments).
 	if d.measures == nil {
 		d.measures = make(map[commentMeasureKey]commentMeasure)
 	}
 	d.measures[key] = m
-	return m
+	return m, layout
 }
 
 func (d *danmakuOverlay) measureUncached(key commentMeasureKey) commentMeasure {

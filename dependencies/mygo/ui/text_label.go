@@ -13,6 +13,7 @@ import (
 type TextLabels struct {
 	system *text.System
 	dir    Direction
+	gen    uint64
 }
 
 func (c *Context) TextLabels() TextLabels {
@@ -20,18 +21,37 @@ func (c *Context) TextLabels() TextLabels {
 		return TextLabels{}
 	}
 	c.rt.text.EnableGlyphHints()
-	return TextLabels{system: c.rt.text, dir: c.Direction()}
+	return TextLabels{system: c.rt.text, dir: c.Direction(), gen: c.rt.gen}
 }
 
 // Extent is MeasureTextExtent for the current view. Its bounded cache
 // shares unwrapped layouts with the painter and reuses centered multiline
 // measurements after seeks and changes in font size.
 func (labels TextLabels) Extent(content string, font Font, width float32, centered bool) (float32, float32) {
-	s := labels.system
+	held := labels.NewLayout()
+	return held.Extent(content, font, width, centered)
+}
+
+// LabelLayout keeps the last layout of one visible label. Like a Text
+// element's held layout it survives eviction from the shared layout cache.
+// Drop it with the label. Its zero value can be used for painting.
+type LabelLayout struct {
+	system *text.System
+	gen    uint64
+	layout *text.Layout
+}
+
+func (labels TextLabels) NewLayout() LabelLayout {
+	return LabelLayout{system: labels.system, gen: labels.gen}
+}
+
+func (h *LabelLayout) Extent(content string, font Font, width float32, centered bool) (float32, float32) {
+	s := h.system
 	if s == nil {
 		return MeasureTextExtent(content, font, width, centered)
 	}
-	return layoutExtent(s.Layout(extentParams(content, font, width, centered)), centered)
+	h.layout = s.Layout(extentParams(content, font, width, centered))
+	return layoutExtent(h.layout, centered)
 }
 
 // LabelPainter collects consecutive labels in the same clip during one
@@ -50,15 +70,25 @@ func (labels TextLabels) Painter(p *Painter) LabelPainter {
 
 // Draw paints a non-wrapping label with the same alignment, stroke and
 // glyph placement as a Text element. The caller clips the group of labels.
-func (labels *LabelPainter) Draw(r Rect, content string, font Font, fill Color, stroke TextStroke, centered bool) {
+func (labels *LabelPainter) Draw(held *LabelLayout, r Rect, content string, font Font, fill Color, stroke TextStroke, centered bool) {
 	p := labels.p
 	params := text.Params{Text: content, Style: font.style(), KeepSpaces: true}
-	var l *text.Layout
+	var prior, l *text.Layout
+	if held != nil && held.system == p.rt.text && held.gen == p.rt.gen && !p.rt.noLayoutCache {
+		prior = held.layout
+	}
+	get := func() *text.Layout {
+		if prior != nil && sameParams(&prior.Params, &params) {
+			return prior
+		}
+		return p.rt.text.Layout(params)
+	}
+
 	if !centered && labels.dir != RightToLeft {
 		// The extra width of a left-aligned box does not move its glyphs.
 		// A right-to-left paragraph or hanging spaces need the ordinary
 		// element layout: Text trims line ends, Extent measures them.
-		l = p.rt.text.Layout(params)
+		l = get()
 		for _, line := range l.Lines {
 			if line.RTL || line.End > line.Start && unicode.IsSpace(l.Runes[line.End-1]) {
 				l = nil
@@ -74,7 +104,10 @@ func (labels *LabelPainter) Draw(r Rect, content string, font Font, fill Color, 
 		} else if params.RTL {
 			params.Align = text.Right
 		}
-		l = p.rt.text.Layout(params)
+		l = get()
+	}
+	if held != nil && !p.rt.noLayoutCache {
+		*held = LabelLayout{system: p.rt.text, gen: p.rt.gen, layout: l}
 	}
 	saved := p.opaque
 	if !p.transform.Set {

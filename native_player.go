@@ -340,6 +340,8 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 					if n.showComments {
 						b.nativeDisplay.Danmaku = "show"
 						b.fetchVisibleNativeComments(p, n)
+					} else {
+						clear(n.danmaku.layouts)
 					}
 					b.saveNativeDisplay()
 				}

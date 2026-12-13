@@ -2,11 +2,58 @@ package ui
 
 import (
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/internal/scene"
 )
+
+func TestLabelLayoutSurvivesEvictionAndChecksParams(t *testing.T) {
+	var held LabelLayout
+	content := "moving"
+	font := Font{Family: "Arial", Size: 18}
+	rec := NewRecorder(func(c *Context) {
+		labels := c.TextLabels()
+		if held.system == nil {
+			held = labels.NewLayout()
+			held.Extent(content, font, 0, false)
+		}
+		Box(c).Fill().Draw(func(p *Painter, r Rect) {
+			group := labels.Painter(p)
+			group.Draw(&held, r, content, font, RGB(255, 0, 0), NewTextStroke(2, RGB(0, 0, 0)), false)
+		})
+	}, RecorderOptions{Width: 160, Height: 48})
+	defer rec.Close()
+	rec.Frame(0)
+	s, first := held.system, held.layout
+	if first == nil {
+		t.Fatal("missing label layout")
+	}
+	// Evict the measured text from the shared cache, as happens during
+	// a burst of many different comments on a single frame.
+	for i := range 4200 {
+		s.Layout(extentParams(strconv.Itoa(i), font, 0, false))
+	}
+	made := s.LayoutsMade()
+	rec.Frame(time.Second / 60)
+	if held.layout != first || s.LayoutsMade() != made {
+		t.Fatal("reshaped an unchanged active label after eviction")
+	}
+	content = "new"
+	rec.Frame(2 * time.Second / 60)
+	if held.layout == first || held.layout.Params.Text != content {
+		t.Fatal("reused a layout for different text")
+	}
+	before := held
+	s.Forget()
+	if s.Generation() != before.gen {
+		rec.Frame(3 * time.Second / 60)
+		if held.layout == before.layout || held.gen != s.Generation() {
+			t.Fatal("reused glyphs from a forgotten font")
+		}
+	}
+}
 
 func TestLabelPainterKeepsOrderAcrossClipsAndOtherPaints(t *testing.T) {
 	rec := NewRecorder(func(c *Context) {
@@ -14,7 +61,7 @@ func TestLabelPainterKeepsOrderAcrossClipsAndOtherPaints(t *testing.T) {
 		Box(c).Fill().Draw(func(p *Painter, r Rect) {
 			group := labels.Painter(p)
 			draw := func(x float32) {
-				group.Draw(Rect{X: x, W: 30, H: 40}, "A", Font{Family: "Arial", Size: 18},
+				group.Draw(nil, Rect{X: x, W: 30, H: 40}, "A", Font{Family: "Arial", Size: 18},
 					RGB(255, 0, 0), NewTextStroke(2, RGB(0, 0, 0)), false)
 			}
 			draw(1)
