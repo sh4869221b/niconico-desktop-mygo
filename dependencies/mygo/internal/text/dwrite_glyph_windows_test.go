@@ -50,3 +50,44 @@ func TestDirectWriteGlyphScratchBound(t *testing.T) {
 		t.Fatal("lost the small scratch buffer")
 	}
 }
+
+// Repeated labels combine fallback fonts, masks, subpixels and color layers.
+// Compare to a fresh recommendation and zeroed output storage at each scale.
+func TestDirectWriteGlyphsAcrossScales(t *testing.T) {
+	s := New()
+	defer s.CloseEngine()
+	e, ok := s.engine().(*dwrite)
+	if !ok {
+		t.Skip("DirectWrite is unavailable")
+	}
+	draw := func(g Glyph, scale float32, subpixel bool) bitmap {
+		return e.glyph(g.Font, g.ID, scale, 0.5, 0, subpixel)
+	}
+	for _, size := range []float32{19, 52, 76} {
+		l := s.Layout(Params{Text: "字Aa🍎🎨23", Style: Style{Family: "Arial", Size: size, Weight: 700, Lang: "ja"}})
+		for _, g := range l.Lines[0].Glyphs {
+			for _, scale := range []float32{1, 1.0019, 1.25, 1.5, 2} {
+				for _, subpixel := range []bool{false, true} {
+					clear(e.modes[:])
+					e.scratch = nil
+					fresh := draw(g, scale, subpixel)
+					pix := bytes.Clone(fresh.pix)
+					draw(g, scale+0.001, !subpixel)
+					for i := range e.scratch {
+						e.scratch[i] = 0xcd
+					}
+					got := draw(g, scale, subpixel)
+					if got.w != fresh.w || got.h != fresh.h || got.left != fresh.left || got.top != fresh.top || got.subpixel != fresh.subpixel || got.color != fresh.color || !bytes.Equal(got.pix, pix) {
+						t.Fatalf("glyph %d at %g DIP, scale %g, subpixel %t changed after reuse", g.ID, size, scale, subpixel)
+					}
+				}
+			}
+		}
+	}
+	e.forgetFonts()
+	for _, m := range e.modes {
+		if m.font != nil {
+			t.Fatal("held a forgotten font")
+		}
+	}
+}

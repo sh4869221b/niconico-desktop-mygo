@@ -399,6 +399,12 @@ var dwGeneric = map[string][]string{
 	"monospace":  {"Cascadia Mono", "Consolas", "Courier New"},
 }
 
+type dwMode struct {
+	font          *Font
+	scale         float32
+	mode, gridFit uintptr
+}
+
 type dwrite struct {
 	drawing []dwRun
 	methods *sync.Map
@@ -447,6 +453,7 @@ type dwrite struct {
 	clearType    bool
 	bgr          bool
 	clearLevel   float32
+	modes        [8]dwMode
 	aliased      bool
 
 	// The fonts the app registers, a collection of them, the family name
@@ -1634,6 +1641,15 @@ func (e *dwrite) mode(f *Font, scale float32) (mode, gridFit uintptr) {
 	if e.aliased {
 		return renderingModeAliased, gridFitModeDefault
 	}
+	// Positions, outlines and fills ask for the same recommendation.
+	// The rendering parameters are fixed for this engine. Match the
+	// exact scale supplied to DirectWrite, before any atlas rounding.
+	for i := range e.modes {
+		m := &e.modes[i]
+		if m.font == f && m.scale == scale {
+			return m.mode, m.gridFit
+		}
+	}
 	mode, gridFit = renderingModeNaturalSymmetric, gridFitModeDefault
 	face, index := uintptr(0), 0
 	if e.factory3 != 0 {
@@ -1656,6 +1672,9 @@ func (e *dwrite) mode(f *Font, scale float32) (mode, gridFit uintptr) {
 	if m == renderingModeOutline {
 		m = renderingModeNaturalSymmetric
 	}
+	// Cache only successful DirectWrite calls. A failed query can retry.
+	copy(e.modes[1:], e.modes[:])
+	e.modes[0] = dwMode{f, scale, uintptr(m), uintptr(g)}
 	return uintptr(m), uintptr(g)
 }
 
@@ -2474,6 +2493,7 @@ func (e *dwrite) fontCount() int { return len(e.fonts) }
 // stay. The Fonts' references to their faces go with them, once nothing
 // refers to them (releaseFonts).
 func (e *dwrite) forgetFonts() {
+	clear(e.modes[:])
 	clear(e.fonts)
 	clear(e.numbers)
 	clear(e.wholes)
