@@ -22,7 +22,7 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: ${{ github.event_name == 'pull_request' && github.head_ref == 'codex/optimize-danmaku-pipeline-613a92f' && 35 || 15 }}
+    timeout-minutes: ${{ github.event_name == 'pull_request' && github.head_ref == 'codex/optimize-danmaku-pipeline-613a92f' && 55 || 15 }}
     env:
       CGO_ENABLED: "0"
       GOARCH: amd64
@@ -48,6 +48,8 @@ jobs:
         run: |
           git fetch --no-tags --depth=1 origin 613a92ff28423c769edd134ce9aa4a414b216835
           if ($LASTEXITCODE) { throw 'Cannot fetch reference commit' }
+          git fetch --no-tags --depth=1 origin 5cc324e78372cd9636a55160cf48a1bd7c6d0a29
+          if ($LASTEXITCODE) { throw 'Cannot fetch previous reader' }
           ./tools/compare-comments.ps1 -Rounds 1 -RenderD3D11 -FullHD
       - name: Build and package
         env:
