@@ -1,7 +1,11 @@
 # Run from this checkout with the reference commit available in Git.
 # All comment responses and video frames are synthetic. No login, network
-# playback, installed app or graphics device is required.
-param([ValidateRange(1, 99)][int]$Rounds = 5)
+# playback or installed app is required. On Windows, -RenderD3D11 also
+# draws the full sequences in a hidden window, using WARP if necessary.
+param(
+    [ValidateRange(1, 99)][int]$Rounds = 5,
+    [switch]$RenderD3D11
+)
 
 $ErrorActionPreference = 'Stop'
 $base = '613a92ff28423c769edd134ce9aa4a414b216835'
@@ -20,6 +24,8 @@ try {
     Copy-Item native_danmaku_clock_test.go "$tmp/base/"
     Copy-Item native_danmaku_clock_windows_test.go "$tmp/base/"
     Copy-Item dependencies/mygo/internal/gpu/glyph_test.go "$tmp/base/dependencies/mygo/internal/gpu/"
+    Copy-Item native_danmaku_d3d11_windows_test.go "$tmp/base/"
+    Copy-Item dependencies/mygo/ui/d3d11_testframes_windows.go "$tmp/base/dependencies/mygo/ui/"
     $env:GOMAXPROCS = '2'
     $env:CGO_ENABLED = '0'
     go version
@@ -27,7 +33,7 @@ try {
     foreach ($arm in 'base','head') {
         if ($arm -eq 'base') { Push-Location "$tmp/base" }
         try {
-            go test -mod=readonly -buildvcs=false -c -o "$tmp/$arm.exe" .
+            go test -mod=readonly -buildvcs=false -tags mygo_danmaku_render -c -o "$tmp/$arm.exe" .
             if ($LASTEXITCODE) { throw "Cannot build $arm" }
             go test -mod=readonly -buildvcs=false -c -o "$tmp/gpu-$arm.exe" github.com/egoist/mygo/internal/gpu
             if ($LASTEXITCODE) { throw "Cannot build GPU test $arm" }
@@ -60,6 +66,20 @@ try {
             & "$tmp/gpu-$arm.exe" '-test.run' '^TestGlyphRun' '-test.bench' '^BenchmarkClippedGlyphRuns$' '-test.benchtime=300ms' '-test.benchmem'
             if ($LASTEXITCODE) { throw "Failed glyph instance check $arm" }
         }
+    }
+    if ($RenderD3D11) {
+        $frames = @{}
+        foreach ($arm in 'base','head') {
+            Write-Output "Direct3D comparison, $arm"
+            $lines = & "$tmp/$arm.exe" '-test.run' '^TestDanmakuD3D11$' '-test.v'
+            $lines
+            if ($LASTEXITCODE) { throw "Failed D3D11 rendering $arm" }
+            $frames[$arm] = @($lines | Where-Object { $_ -match 'digest=' } | ForEach-Object { $_ -replace '^.*D3D11 ', '' })
+        }
+        if ($frames.base.Count -ne 18 -or ($frames.base -join '|') -cne ($frames.head -join '|')) {
+            throw 'Different D3D11 frame sequence'
+        }
+        Write-Output 'All 903 D3D11 frame readbacks match.'
     }
 } finally {
     Pop-Location
