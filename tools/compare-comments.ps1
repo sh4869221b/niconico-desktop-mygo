@@ -67,132 +67,12 @@ try {
     }
     Write-Output 'All 50 frame hashes and active counts match.'
 
-    # Compare UpdateSubresource on the same glyph pixels per frame.
-    # Each strategy gets a separate device. Rotate the first device used.
-    # This measures the CPU call on the runner, not the hardware GPU.
-    $scene = (Resolve-Path 'dependencies/mygo/internal/scene/atlas.go').Path
-    $render = (Resolve-Path 'dependencies/mygo/internal/gpu/d3d11/offscreen.go').Path
-    $test = (Resolve-Path 'native_danmaku_d3d11_windows_test.go').Path
-    $src = (Get-Content -Raw $scene).Replace('type Atlas struct {', 'type Atlas struct { StudyPlan int;')
-    $src = $src.Replace('var bands [32]image.Rectangle', 'var pool [32]image.Rectangle; bands := pool[:max(1,min(32,a.StudyPlan))]')
-    $src = $src.Replace('area, n := 0, 0', 'if a.StudyPlan > 32 {bands=a.compact(bands,recent,union)}; area, n := 0, 0')
-    $src += @'
-
-func (a *Atlas) compact(bands,recent []image.Rectangle, union image.Rectangle) []image.Rectangle {
-    if a.StudyPlan == 128 {
-        clear(bands)
-        for _,r:=range recent {
-            j:=(r.Min.Y-union.Min.Y)*len(bands)/union.Dy()
-            bands[j]=bands[j].Union(r)
-        }
-        return bands
-    }
-    cost:=func(r image.Rectangle) int{return r.Dx()*r.Dy()*a.BPP}
-    out:=bands[:0]
-    for _,r:=range bands {
-        if r.Empty(){continue}
-        if len(out)>0 {
-            prev:=&out[len(out)-1]
-            both:=prev.Union(r)
-            if cost(both)<=cost(*prev)+cost(r)+4096{*prev=both;continue}
-        }
-        out=append(out,r)
-    }
-    return out
-}
-'@
-    $src | Set-Content "$tmp/study-atlas.go"
-    $src = Get-Content -Raw $render
-    $src += @'
-
-func (f *Frames) StudyUpload(s *scene.Scene, plan int) error {
-    r:=f.r
-    s.MaskAtlas.StudyPlan, s.ColorAtlas.StudyPlan = plan,plan
-    if err := r.syncAtlas(&r.mask, s.MaskAtlas, formatR8Unorm); err != nil {return err}
-    return r.syncAtlas(&r.color, s.ColorAtlas, formatR8G8B8A8Unorm)
-}
-'@
-    $src | Set-Content "$tmp/study-render.go"
-    $src = Get-Content -Raw $test
-    $src += @'
-
-func BenchmarkD3D11Transfers(b *testing.B) {
-    runtime.LockOSThread()
-    defer runtime.UnlockOSThread()
-    now:=replayClock(b)
-    w:=replayCommentRequest(b,commentReplayJSON(1200,40,112,"CJK"))
-    rows,err:=nativeComments(b.Context(),w)
-    if err!=nil{b.Fatal(err)}
-    stream,err:=ui.NewVideoPlayer(danmakuTestVideo{image.NewRGBA(image.Rect(0,0,64,36))})
-    if err!=nil{b.Fatal(err)}
-    defer stream.Close()
-    n:=&nativePlayer{stream:stream,recorded:true,showComments:true,stagedComments:&nativeCommentData{rows:rows,cues:makeDanmakuCues(rows)}}
-    p:=&playerWindow{native:n}
-    app:=&browser{player:p}
-    rec:=ui.NewRecorder(func(c *ui.Context){app.drawPlayer(p,c)},ui.RecorderOptions{Width:1280,Height:720})
-    defer rec.Close()
-    frame:=rec.Frame(0)
-    mask,color:=frame.MaskAtlas, frame.ColorAtlas
-    mv,cv,mg,cg:=mask.Version(),color.Version(),mask.Generation(),color.Generation()
-    plans:=[...]int{1,8,16,32,64,128}
-    var elapsed [len(plans)]time.Duration
-    var bytes [len(plans)]int64
-    var calls [len(plans)]int
-    var upload [len(plans)]func()error
-    for j,plan:=range plans {
-        renderer,err:=ui.NewTestFrames(1280,720)
-        if err!=nil{b.Fatal(err)}
-        defer renderer.Release()
-        upload[j]=func()error{return renderer.StudyUpload(frame,plan)}
-        if err:=upload[j]();err!=nil{b.Fatal(err)}
-        if j==0{b.Logf("Transfer adapter %q",renderer.Name())}
-    }
-    bursts,active:=0,0
-    for i:=1;i<=300;i++ {
-        frame=rec.Frame(time.Duration(i)*time.Second/60)
-        active+=len(n.danmaku.active)
-        burst:=mg==mask.Generation() && cg==color.Generation() && (mask.Version()-mv>32||color.Version()-cv>32)
-        if burst{bursts++}
-        for k:=range plans{
-            j:=(i+k)%len(plans)
-            start:=now()
-            err:=upload[j]()
-            spent:=now()-start
-            if err!=nil {b.Fatal(err)}
-            if burst {
-                elapsed[j]+=spent
-                r,full:=mask.Changes(mg,mv)
-                bytes[j]+=textureUpdateBytes(r,full,len(mask.Pix),mask.BPP)
-                calls[j]+=countTransfers(r,full)
-                r,full=color.Changes(cg,cv)
-                bytes[j]+=textureUpdateBytes(r,full,len(color.Pix),color.BPP)
-                calls[j]+=countTransfers(r,full)
-            }
-        }
-        mv,cv,mg,cg=mask.Version(),color.Version(),mask.Generation(),color.Generation()
-    }
-    if active!=42101||bursts==0{b.Fatal(active,bursts)}
-    for j,plan:=range plans{
-        b.Logf("Burst plan=%d frames=%d us=%d bytes=%d calls=%d",plan,bursts,elapsed[j].Microseconds(),bytes[j],calls[j])
-    }
-}
-'@
-    $src | Set-Content "$tmp/study-test.go"
-    $ov = @{}
-    $ov[$scene] = "$tmp/study-atlas.go"
-    $ov[$render] = "$tmp/study-render.go"
-    $ov[$test] = "$tmp/study-test.go"
-    @{Replace=$ov} | ConvertTo-Json | Set-Content "$tmp/upload.json"
-    go test -mod=readonly -buildvcs=false "-overlay=$tmp/upload.json" -tags mygo_danmaku_render -c -o "$tmp/transfer.exe" .
-    if ($LASTEXITCODE) { throw 'Cannot compile transfer probe' }
-    & "$tmp/transfer.exe" '-test.run' '^$' '-test.bench' '^BenchmarkD3D11Transfers$' '-test.benchtime=1x' '-test.count=9' '-test.v'
-    if ($LASTEXITCODE) { throw 'Cannot run transfer probe' }
-
-    # Use the same tests with the compact cue index before and after
-    # caching lane entry times, and the older per-cue author field.
+    # Check the storage and kernel changes independently at the same
+    # resolution. The 1080p variant below is a separate test build.
     $steps = [ordered]@{
-        pair = '742060630f70e4f3960b16e469b51e3119080f3d'
-        previous = '38a4fe2ae5228605125017681d7dfb538f273db2'
+        previous = '36d45308346e9398b22a204ea8e606654246f7e6'
+        growth = '8038d0a965598cc18f577bf77a2f848bb61d3d8c'
+        scratch = 'a30b6be1e744f28c79d69b7d7e0b43a10310696a'
     }
     foreach ($arm in $steps.Keys) {
         $revision = $steps[$arm]
@@ -203,26 +83,49 @@ func BenchmarkD3D11Transfers(b *testing.B) {
         if ($LASTEXITCODE) { throw "Cannot export $revision" }
         tar -xf "$tmp/$arm.tar" -C "$tmp/$arm"
         if ($LASTEXITCODE) { throw "Cannot unpack $revision" }
-        Copy-Item native_danmaku_pipeline_bench_test.go "$tmp/$arm/"
-        Copy-Item dependencies/mygo/internal/gpu/glyph_test.go "$tmp/$arm/dependencies/mygo/internal/gpu/"
         Push-Location "$tmp/$arm"
         try {
             go test -mod=readonly -buildvcs=false -tags mygo_danmaku_render -c -o "$tmp/$arm.exe" .
             if ($LASTEXITCODE) { throw "Cannot compile $revision" }
-            go test -mod=readonly -buildvcs=false -c -o "$tmp/gpu-$arm.exe" github.com/egoist/mygo/internal/gpu
-            if ($LASTEXITCODE) { throw "Cannot compile GPU tests $revision" }
         } finally { Pop-Location }
     }
-    $order = @('pair','previous','head')
+
+    foreach ($arm in 'base','previous','head') {
+        if ($arm -ne 'head') { Push-Location "$tmp/$arm" }
+        try {
+            $src = (Resolve-Path 'native_danmaku_pipeline_bench_test.go').Path
+            (Get-Content $src -Raw).Replace('Width: 1280, Height: 720','Width: 1920, Height: 1080') | Set-Content "$tmp/large-$arm.go"
+            $ov = @{}
+            $ov[$src] = "$tmp/large-$arm.go"
+            @{Replace=$ov} | ConvertTo-Json | Set-Content "$tmp/large-$arm.json"
+            go test -mod=readonly -buildvcs=false "-overlay=$tmp/large-$arm.json" -tags mygo_danmaku_render -c -o "$tmp/large-$arm.exe" .
+            if ($LASTEXITCODE) { throw "Cannot compile 1080p for $arm" }
+            if ($arm -ne 'base') {
+                go test -mod=readonly -buildvcs=false -c -o "$tmp/text-$arm.exe" github.com/egoist/mygo/internal/text
+                if ($LASTEXITCODE) { throw "Cannot compile text tests for $arm" }
+            }
+        } finally { if ($arm -ne 'head') { Pop-Location } }
+    }
+
+    $order = @('previous','growth','scratch','head')
     foreach ($pair in 1..7) {
         foreach ($arm in $order) {
             Write-Output "Cache $pair, $arm"
-            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^Benchmark(DanmakuLanes|DanmakuSeekLanes)$' '-test.benchtime=180ms' '-test.benchmem'
-            if ($LASTEXITCODE) { throw "Failed lane comparison $arm" }
-            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentRebuild/(Seek|NG)$' '-test.benchtime=350ms' '-test.benchmem'
-            if ($LASTEXITCODE) { throw "Failed seek comparison $arm" }
-            & "$tmp/gpu-$arm.exe" '-test.run' '^TestGlyphRun' '-test.bench' '^BenchmarkClippedGlyph(Runs|Start)$' '-test.benchtime=240ms' '-test.benchmem'
-            if ($LASTEXITCODE) { throw "Failed clipped glyph comparison $arm" }
+            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentReplay/Opening/(Unique|CJK)$' '-test.benchtime=1x' '-test.benchmem'
+            if ($LASTEXITCODE) { throw "Failed opening comparison $arm" }
+            if ($arm -eq 'previous' -or $arm -eq 'head') {
+                & "$tmp/text-$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkCommentStrokes$' '-test.benchtime=210ms' '-test.benchmem'
+                if ($LASTEXITCODE) { throw "Cannot compare text for $arm" }
+            }
+        }
+        $order = @($order[1],$order[2],$order[3],$order[0])
+    }
+    $order = @('base','previous','head')
+    foreach ($pair in 1..5) {
+        foreach ($arm in $order) {
+            Write-Output "Large $pair, $arm"
+            & "$tmp/large-$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentReplay/(Opening|Dense)/(Unique|CJK)$' '-test.benchtime=1x' '-test.benchmem'
+            if ($LASTEXITCODE) { throw "Failed 1080p comparison $arm" }
         }
         $order = @($order[1],$order[2],$order[0])
     }
