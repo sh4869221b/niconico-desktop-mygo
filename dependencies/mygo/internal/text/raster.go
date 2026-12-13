@@ -81,24 +81,27 @@ type glyphKey struct {
 // A short direct-mapped lookup table for views painting many labels.
 // Both passes name the same glyph. Use its stroke key for the pair and
 // point at the entries so each visible pass updates its own frame stamp.
+type glyphHints [1024]glyphHint
+
 type glyphHint struct {
 	key        glyphKey
 	edge, fill *atlasEntry
 }
 
+// EnableGlyphHints enables a fast lookup for positioned labels and
+// bitmap reuse under atlas pressure. Reuse drops both caches.
 func (s *System) EnableGlyphHints() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.glyphHints == nil {
-		s.glyphHints = &labelHints{
-			save: (*System).savePhases, restore: (*System).restorePhase, keep: (*labelHints).keepBitmap,
-		}
+		s.glyphHints = new(glyphHints)
+		s.labels = new(labelCache)
 	}
 }
 
 func (s *System) clearGlyphs() {
 	clear(s.glyphs)
-	s.glyphHints = nil
+	s.glyphHints, s.labels = nil, nil
 }
 
 func (s *System) lookupLabel(key glyphKey) (*atlasEntry, *atlasEntry) {
@@ -106,7 +109,7 @@ func (s *System) lookupLabel(key glyphKey) (*atlasEntry, *atlasEntry) {
 	if s.glyphHints != nil {
 		// A collision still checks the full font, scale and rendering.
 		h := key.id*37 + uint32(key.subX)*137 + uint32(key.stroke)*17 + (math.Float32bits(key.font.Size) >> 15)
-		hint = &s.glyphHints.entries[h%uint32(len(s.glyphHints.entries))]
+		hint = &s.glyphHints[h%uint32(len(s.glyphHints))]
 		if hint.key == key {
 			return hint.edge, hint.fill
 		}
@@ -172,8 +175,8 @@ func (s *System) BeginFrame() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.MaskAtlas.ResetTransient()
-	if s.glyphHints != nil {
-		s.glyphHints.expire(s.frame)
+	if h := s.labels; h != nil {
+		h.expire(s.frame)
 	}
 	clear(s.transient)
 	s.forgetLeftOut()
@@ -240,8 +243,7 @@ func (s *System) makeRoom(color bool, want int, size image.Point, grow bool) {
 		a = s.ColorAtlas
 	}
 	// Repacking can evict entries and move their atlas rectangles.
-	if h := s.glyphHints; h != nil {
-		clear(h.entries[:])
+	if h := s.labels; h != nil {
 		h.save(s, a, color)
 	}
 	var keep []*atlasEntry
@@ -370,7 +372,7 @@ func (s *System) glyph(f *Font, id uint32, scale, x float32, shade Shade, opaque
 		failed := s.failed
 		var g GlyphImage
 		var restored bool
-		if h := s.glyphHints; h != nil {
+		if h := s.labels; h != nil {
 			g, restored = h.restore(s, key, scale)
 		}
 		if !restored {
@@ -449,15 +451,20 @@ func (s *System) Baseline(y float32) float32 {
 }
 
 func (s *System) rasterize(key glyphKey, scale, dx float32) GlyphImage {
-	b := s.tryBitmap(key, scale, dx)
+	var b bitmap
+	if h := s.labels; h != nil {
+		b = h.bitmap(s, key, scale, dx)
+	} else {
+		b = s.engine().glyph(key.font, key.id, scale, dx, key.shade, key.subpixel)
+	}
 	if b.w <= 0 || b.h <= 0 || b.w > 2048 || b.h > 2048 {
 		return GlyphImage{}
 	}
 	inColor := b.color || b.subpixel
 	x, y, ok := s.alloc(inColor, b.w, b.h)
 	if !ok {
-		if h := s.glyphHints; h != nil {
-			h.keep(h, key, scale, b)
+		if h := s.labels; h != nil {
+			h.keep(key, scale, b)
 		}
 		return GlyphImage{}
 	}
@@ -473,7 +480,12 @@ func (s *System) rasterize(key glyphKey, scale, dx float32) GlyphImage {
 // rasterizeStroke puts the mask of a stroke width pixels wide along the
 // outline of a glyph into the mask atlas (StrokeGlyph).
 func (s *System) rasterizeStroke(key glyphKey, scale, dx, width float32) GlyphImage {
-	b := s.tryBitmap(key, scale, dx)
+	var b bitmap
+	if h := s.labels; h != nil {
+		b = h.bitmap(s, key, scale, dx)
+	} else {
+		b = s.engine().glyph(key.font, key.id, scale, dx, key.shade, false)
+	}
 	if b.w <= 0 || b.h <= 0 || b.w > 2048 || b.h > 2048 {
 		return GlyphImage{}
 	}
@@ -486,8 +498,8 @@ func (s *System) rasterizeStroke(key glyphKey, scale, dx, width float32) GlyphIm
 	}
 	x, y, ok := s.alloc(false, w, h)
 	if !ok {
-		if hints := s.glyphHints; hints != nil {
-			hints.keep(hints, key, scale, b)
+		if hints := s.labels; hints != nil {
+			hints.keep(key, scale, b)
 		}
 		return GlyphImage{}
 	}

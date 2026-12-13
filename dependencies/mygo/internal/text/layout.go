@@ -476,7 +476,8 @@ type System struct {
 	made, gen uint64
 
 	glyphs       map[glyphKey]*atlasEntry
-	glyphHints   *labelHints
+	glyphHints   *glyphHints
+	labels       labelBitmaps
 	places       map[placeKey]placement
 	lastPlaceKey placeKey
 	lastPlace    placement

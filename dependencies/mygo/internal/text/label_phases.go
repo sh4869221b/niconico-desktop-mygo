@@ -2,16 +2,20 @@ package text
 
 import "github.com/egoist/mygo/internal/scene"
 
-type labelHints struct {
-	entries     [1024]glyphHint
+// Keep the bitmap caches out of applications that draw no labels.
+// Only EnableGlyphHints links their implementation.
+type labelBitmaps interface {
+	expire(frame uint64)
+	save(*System, *scene.Atlas, bool)
+	restore(*System, glyphKey, float32) (GlyphImage, bool)
+	bitmap(*System, glyphKey, float32, float32) bitmap
+	keep(glyphKey, float32, bitmap)
+}
+
+type labelCache struct {
 	mask, color phaseCache
 	retry       map[retryKey]bitmap
 	retryBytes  int
-
-	// Only a view that asks for hints links the bitmap caches.
-	save    func(*System, *scene.Atlas, bool)
-	restore func(*System, glyphKey, float32) (GlyphImage, bool)
-	keep    func(*labelHints, glyphKey, float32, bitmap)
 }
 
 // The atlas key rounds scales to 1/256. Once evicted, a glyph would
@@ -37,7 +41,7 @@ type savedPhase struct {
 	offset int
 }
 
-func (h *labelHints) expire(frame uint64) {
+func (h *labelCache) expire(frame uint64) {
 	if h.retryBytes != 0 {
 		clear(h.retry)
 		h.retryBytes = 0
@@ -50,10 +54,11 @@ func (h *labelHints) expire(frame uint64) {
 	}
 }
 
-func (s *System) savePhases(a *scene.Atlas, color bool) {
-	c := &s.glyphHints.mask
+func (h *labelCache) save(s *System, a *scene.Atlas, color bool) {
+	clear(s.glyphHints[:])
+	c := &h.mask
 	if color {
-		c = &s.glyphHints.color
+		c = &h.color
 	}
 	recent := func(key glyphKey, e *atlasEntry) bool {
 		return e.OK && e.used != s.frame && s.frame-e.used <= 4 && (color && e.Subpixel || !color && key.stroke != 0)
@@ -98,14 +103,14 @@ func (s *System) savePhases(a *scene.Atlas, color bool) {
 	}
 }
 
-func (s *System) restorePhase(k glyphKey, scale float32) (GlyphImage, bool) {
+func (h *labelCache) restore(s *System, k glyphKey, scale float32) (GlyphImage, bool) {
 	if k.stroke == 0 && !k.subpixel {
 		return GlyphImage{}, false
 	}
 	color := k.stroke == 0
-	c, a := &s.glyphHints.mask, s.MaskAtlas
+	c, a := &h.mask, s.MaskAtlas
 	if color {
-		c, a = &s.glyphHints.color, s.ColorAtlas
+		c, a = &h.color, s.ColorAtlas
 	}
 	old, ok := c.entries[k]
 	if !ok || old.scale != scale {
@@ -121,8 +126,8 @@ func (s *System) restorePhase(k glyphKey, scale float32) (GlyphImage, bool) {
 	return g, true
 }
 
-func (s *System) tryBitmap(key glyphKey, scale, dx float32) bitmap {
-	if h := s.glyphHints; h != nil && h.retryBytes > 0 {
+func (h *labelCache) bitmap(s *System, key glyphKey, scale, dx float32) bitmap {
+	if h.retryBytes > 0 {
 		if b, ok := h.retry[retryKey{key, scale}]; ok {
 			return b
 		}
@@ -132,7 +137,7 @@ func (s *System) tryBitmap(key glyphKey, scale, dx float32) bitmap {
 
 // A full atlas will retry this frame. Keep only the failed images and
 // copy them because a font engine can reuse its scratch for the next one.
-func (h *labelHints) keepBitmap(key glyphKey, scale float32, b bitmap) {
+func (h *labelCache) keep(key glyphKey, scale float32, b bitmap) {
 	if len(h.retry) >= 2048 || len(b.pix)+h.retryBytes > 4<<20 {
 		return
 	}

@@ -52,7 +52,7 @@ func TestLabelRetryOwnsFailedGlyphUntilNewFrame(t *testing.T) {
 			t.Fatalf("scale %g: glyph %+v, calls %d, pixels %v", scale, g, e.calls, a.Pix[:4])
 		}
 		s.BeginFrame()
-		if h := s.glyphHints; len(h.retry) != 0 || h.retryBytes != 0 {
+		if h := s.labels.(*labelCache); len(h.retry) != 0 || h.retryBytes != 0 {
 			t.Fatal("kept failed images across frames")
 		}
 	}
@@ -79,27 +79,27 @@ func TestRestoreEvictedPositions(t *testing.T) {
 			k.id = uint32(i)
 			s.glyphs[k] = &atlasEntry{GlyphImage: GlyphImage{OK: true, X: uint16(x), Y: uint16(y), W: 9, H: 9, Left: -3, Subpixel: color}, scale: 1, used: 8}
 		}
-		s.savePhases(a, color)
-		if _, ok := s.restorePhase(key, 1); ok {
+		s.labels.save(s, a, color)
+		if _, ok := s.labels.restore(s, key, 1); ok {
 			t.Fatal("remembered phases without active outlines")
 		}
 		s.glyphs[glyphKey{id: 11, stroke: 32, subpixel: true}] = &atlasEntry{GlyphImage: GlyphImage{OK: true}, scale: 1, used: s.frame}
-		s.savePhases(a, color)
+		s.labels.save(s, a, color)
 		a.Reset()
-		if _, ok := s.restorePhase(key, 1.0019); ok {
+		if _, ok := s.labels.restore(s, key, 1.0019); ok {
 			t.Fatal("reused an image at a different scale in the same 1/256 bucket")
 		}
 		if _, _, ok := a.Alloc(63, 63); !ok {
 			t.Fatal("fixture did not fill atlas")
 		}
-		if g, ok := s.restorePhase(key, 1); !ok || g.OK || !s.Full() {
+		if g, ok := s.labels.restore(s, key, 1); !ok || g.OK || !s.Full() {
 			t.Fatal("lost full-atlas retry")
 		}
 		s.BeginFrame()
 		a.Reset()
 		for i := 9; i >= 0; i-- {
 			key.id = uint32(i)
-			g, ok := s.restorePhase(key, 1)
+			g, ok := s.labels.restore(s, key, 1)
 			if !ok || !g.OK || g.Subpixel != color || g.Left != -3 || g.W != 9 || g.H != 9 {
 				t.Fatal("incorrect restored geometry", g)
 			}
@@ -111,13 +111,13 @@ func TestRestoreEvictedPositions(t *testing.T) {
 			}
 		}
 		key.subX++
-		if _, ok := s.restorePhase(key, 1); ok {
+		if _, ok := s.labels.restore(s, key, 1); ok {
 			t.Fatal("aliased two subpixel positions")
 		}
 		key.subX--
 		s.frame += 9
 		s.BeginFrame()
-		if _, ok := s.restorePhase(key, 1); ok {
+		if _, ok := s.labels.restore(s, key, 1); ok {
 			t.Fatal("kept stale phases")
 		}
 	}
