@@ -68,7 +68,9 @@ func shadowSupport(op *scene.Op) scene.Rect {
 }
 
 // planCull sets b.culled to the ops that later opaque fills cover whole.
-func (b *Builder) planCull(s *scene.Scene) {
+// When the bounds pass runs, also count glyphs in non-empty clips
+// for the initial capacity of the instance buffer.
+func (b *Builder) planCull(s *scene.Scene) (glyphs int) {
 	n := len(s.Ops)
 	if cap(b.culled) < n {
 		b.culled = make([]bool, n)
@@ -140,6 +142,9 @@ func (b *Builder) planCull(s *scene.Scene) {
 			// The run's quads are measured in the backward pass, when
 			// an occluder can hide them.
 			plan[i].vis = cur.scissor
+			if !cur.scissor.Empty() {
+				glyphs += int(op.End - op.Start)
+			}
 		}
 	}
 	b.planStack = stack[:0]
@@ -176,6 +181,9 @@ func (b *Builder) planCull(s *scene.Scene) {
 					if occ[k].contains(vis) {
 						b.culled[i] = true
 						b.Culled++
+						if op.Kind == scene.OpGlyphs {
+							glyphs -= int(op.End - op.Start)
+						}
 						break
 					}
 				}
@@ -200,6 +208,7 @@ func (b *Builder) planCull(s *scene.Scene) {
 			occ[small], area[small] = pi.occ, a
 		}
 	}
+	return glyphs
 }
 
 func (s Scissor) contains(o Scissor) bool {

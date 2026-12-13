@@ -485,8 +485,13 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 	everything := scene.Rect{X: -1e6, Y: -1e6, W: 2e6, H: 2e6}
 	b.stack = append(b.stack[:0], clip{rect: everything, bounds: scene.Rect{W: float32(s.Width), H: float32(s.Height)},
 		scissor: Scissor{0, 0, int32(s.Width), int32(s.Height)}})
-	b.planCull(s)
-	b.OpStart = b.OpStart[:0]
+	// On a sudden burst avoid repeatedly growing and copying a buffer
+	// of large instances. Leave room for other ops, at most a quarter
+	// extra. A missed estimate only grows the slice in the usual way.
+	if n := b.planCull(s); n > max(256, cap(b.Instances)) && (s.MaskAtlas != nil || s.ColorAtlas != nil) {
+		b.Instances = make([]Instance, 0, n+min(n/4, len(s.Ops)))
+	}
+	b.OpStart = slices.Grow(b.OpStart[:0], len(s.Ops)+1)
 	for i := range s.Ops {
 		op := &s.Ops[i]
 		b.OpStart = append(b.OpStart, int32(len(b.Instances)))
@@ -586,7 +591,10 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 				}
 			}
 			var lastKind float32
-			for _, g := range s.Glyphs[op.Start:op.End] {
+			in := Instance{Radii: s.Text.GammaRatios}
+			glyphs := s.Glyphs[op.Start:op.End]
+			for i := range glyphs {
+				g := &glyphs[i]
 				a, kind, contrast := s.MaskAtlas, float32(2), s.Text.Contrast
 				switch {
 				case g.Colored:
@@ -602,20 +610,20 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 					boost = scene.ThinBoost
 				}
 				aw, ah := float32(a.W), float32(a.H)
-				in := Instance{
-					Rect:   [4]float32{float32(math.Round(float64(g.X))), float32(math.Round(float64(g.Y))), float32(g.UW), float32(g.VH)},
-					Radii:  s.Text.GammaRatios,
-					Inner:  [4]float32{contrast, boost},
-					UV:     [4]float32{float32(g.U) / aw, float32(g.V) / ah, float32(g.U+g.UW) / aw, float32(g.V+g.VH) / ah},
-					Color:  straight(g.Color),
-					Params: [4]float32{kind, 0, 0, 1},
-				}
+				in.Rect = [4]float32{float32(math.Round(float64(g.X))), float32(math.Round(float64(g.Y))), float32(g.UW), float32(g.VH)}
+				in.UV = [4]float32{float32(g.U) / aw, float32(g.V) / ah, float32(g.U+g.UW) / aw, float32(g.V+g.VH) / ah}
+				in.Inner = [4]float32{contrast, boost}
+				in.Color = straight(g.Color)
+				in.Params = [4]float32{kind, 0, 0, 1}
 				if w := b.wideOf(s, g.Wide); w != nil {
 					in.Color = w.Color
 				}
 				if grad && !g.Colored {
 					in.Color, in.Color2, in.Grad = c1, c2, op.Gradient
 					in.Params[2], in.Params[3] = float32(op.Paint), opacity(op.Opacity)
+				} else if grad {
+					// A color glyph uses its own bitmap, even between gradient glyphs.
+					in.Color2, in.Grad = [4]float32{}, [4]float32{}
 				}
 				// An untransformed run of one kind shares the exact
 				// clip, shader class and batch of its first instance.
