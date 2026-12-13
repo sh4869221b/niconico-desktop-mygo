@@ -118,3 +118,32 @@ func BenchmarkStrokeBitmap(b *testing.B) {
 		})
 	}
 }
+
+// Measure the mask calculation apart from shaping, at common player heights.
+func BenchmarkCommentStrokes(b *testing.B) {
+	s := New()
+	defer s.CloseEngine()
+	for _, height := range []int{360, 540, 720, 1080, 1440, 2160} {
+		style := Style{Family: "Arial", Size: float32(height) * 26 / 360, Weight: 700, Lang: "ja", LineHeight: 1.15}
+		l := s.Layout(Params{Text: "弾幕テスト漢字あ日様野良猫！abc#0123456", Style: style})
+		var images []bitmap
+		for _, g := range l.Lines[0].Glyphs {
+			bm := s.engine().glyph(g.Font, g.ID, 1, 0, 0, false)
+			if bm.w > 0 && bm.h > 0 {
+				bm.pix = bytes.Clone(bm.pix)
+				images = append(images, bm)
+			}
+		}
+		if len(images) == 0 {
+			b.Skip("no system glyphs available")
+		}
+		radius := float32(strokeKey(2*float32(height)/280)) / 32
+		b.Run(fmt.Sprint(height), func(b *testing.B) {
+			i := 0
+			for b.Loop() {
+				strokeBitmap(images[i%len(images)], radius)
+				i++
+			}
+		})
+	}
+}

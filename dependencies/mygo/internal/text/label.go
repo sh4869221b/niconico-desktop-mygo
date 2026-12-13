@@ -36,7 +36,7 @@ func (s *System) CachedLabel(dst []LabelGlyph, line *Line, box, clip scene.Rect,
 		q, _, carry := s.place(g.Font, scale, subpixel, pen)
 		key := glyphKey{font: g.Font, id: g.ID, scale: uint32(scale*256 + 0.5), subX: uint8(q),
 			shade: g.Font.shadeFor(shade), subpixel: subpixel, stroke: stroke}
-		edge := s.lookupGlyph(key)
+		edge, e := s.lookupLabel(key)
 		if edge == nil {
 			return nil, false
 		}
@@ -56,8 +56,7 @@ func (s *System) CachedLabel(dst []LabelGlyph, line *Line, box, clip scene.Rect,
 			d.Fill = GlyphImage{}
 			continue
 		}
-		key.stroke = 0
-		e := s.lookupGlyph(key)
+
 		if e == nil {
 			return nil, false
 		}

@@ -98,20 +98,28 @@ func TestGlyphHintsRespectCollisionsAndEviction(t *testing.T) {
 	other.shade = Thick
 	s.glyphs[k] = &atlasEntry{GlyphImage: GlyphImage{OK: true, W: 5, H: 5}}
 	s.glyphs[other] = &atlasEntry{GlyphImage: GlyphImage{OK: true, W: 6, H: 6}}
+	if edge, fill := s.lookupLabel(k); edge != s.glyphs[k] || fill != nil {
+		t.Fatal("missing fill")
+	}
+	filled, otherFilled := k, other
+	filled.stroke, otherFilled.stroke = 0, 0
+	s.glyphs[filled], s.glyphs[otherFilled] = &atlasEntry{}, &atlasEntry{}
 	for _, key := range []glyphKey{k, k, other, other, k} {
-		if s.lookupGlyph(key) != s.glyphs[key] {
+		want := key
+		want.stroke = 0
+		if edge, fill := s.lookupLabel(key); edge != s.glyphs[key] || fill != s.glyphs[want] {
 			t.Fatal("reused a different rendering")
 		}
 	}
 	s.frame = 10
 	s.makeRoom(false, 0, image.Point{}, false)
-	if s.lookupGlyph(k) != nil {
+	if edge, fill := s.lookupLabel(k); edge != nil || fill != nil {
 		t.Fatal("stale hint after atlas eviction")
 	}
 	s.glyphs[k] = &atlasEntry{}
-	s.lookupGlyph(k)
+	s.lookupLabel(k)
 	s.Reuse()
-	if s.lookupGlyph(k) != nil {
+	if edge, fill := s.lookupLabel(k); edge != nil || fill != nil {
 		t.Fatal("stale hint after text system reuse")
 	}
 }

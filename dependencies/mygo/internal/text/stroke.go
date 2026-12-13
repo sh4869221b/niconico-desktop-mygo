@@ -79,9 +79,16 @@ func strokeBitmap(b bitmap, r float32) bitmap {
 	for len(kernel) > 0 && kernel[len(kernel)-1].d >= reach {
 		kernel = kernel[:len(kernel)-1]
 	}
+	// Within r-1 even the smallest positive coverage saturates the
+	// stroke. Only the outer ring needs a floating-point calculation.
+	sat := 0
+	for sat < len(kernel) && kernel[sat].d <= r-1 {
+		sat++
+	}
 	// The outer row and column are at least r+1 from the source.
 	pix := make([]byte, w*h)
 	for y := 1; y < h-1; y++ {
+	pixels:
 		for x := 1; x < w-1; x++ {
 			i := (y+pad)*stride + x + pad
 			center := cov[i]
@@ -91,10 +98,21 @@ func strokeBitmap(b bitmap, r float32) bitmap {
 			// side; only the opposite side needs a neighborhood search.
 			var v float32
 			if center != 0 && center != 255 {
+				if r >= 1 {
+					pix[y*w+x] = 255
+					continue
+				}
 				c := float32(center) / 255
 				v = min(r+c, 1) + min(reach-c, 1) - 1
 			} else {
-				for _, k := range kernel {
+				for _, k := range kernel[:sat] {
+					a, b := int(k.a), int(k.b)
+					if cov[i+a] != center || cov[i-a] != center || cov[i+b] != center || cov[i-b] != center {
+						pix[y*w+x] = 255
+						continue pixels
+					}
+				}
+				for _, k := range kernel[sat:] {
 					if v >= reach-k.d {
 						break
 					}

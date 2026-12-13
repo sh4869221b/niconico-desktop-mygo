@@ -79,11 +79,11 @@ type glyphKey struct {
 }
 
 // A short direct-mapped lookup table for views painting many labels.
-// Each hint points to the atlas entry itself so a hit updates its normal
-// frame stamp. Only cache map hits, never a glyph left out of a full atlas.
+// Both passes name the same glyph. Use its stroke key for the pair and
+// point at the entries so each visible pass updates its own frame stamp.
 type glyphHint struct {
-	key   glyphKey
-	entry *atlasEntry
+	key        glyphKey
+	edge, fill *atlasEntry
 }
 
 func (s *System) EnableGlyphHints() {
@@ -101,22 +101,27 @@ func (s *System) clearGlyphs() {
 	s.glyphHints = nil
 }
 
-func (s *System) lookupGlyph(key glyphKey) *atlasEntry {
-	if s.glyphHints == nil {
-		return s.glyphs[key]
+func (s *System) lookupLabel(key glyphKey) (*atlasEntry, *atlasEntry) {
+	var hint *glyphHint
+	if s.glyphHints != nil {
+		// A collision still checks the full font, scale and rendering.
+		h := key.id*37 + uint32(key.subX)*137 + uint32(key.stroke)*17 + (math.Float32bits(key.font.Size) >> 15)
+		hint = &s.glyphHints.entries[h%uint32(len(s.glyphHints.entries))]
+		if hint.key == key {
+			return hint.edge, hint.fill
+		}
 	}
-	// Mix the fields that vary most in a label. A collision always
-	// falls back to the full map, including font, scale and rendering.
-	h := key.id*37 + uint32(key.subX)*137 + uint32(key.stroke)*17 + (math.Float32bits(key.font.Size) >> 15)
-	hint := &s.glyphHints.entries[h%uint32(len(s.glyphHints.entries))]
-	if hint.key == key {
-		return hint.entry
+	edge := s.glyphs[key]
+	if edge == nil {
+		return nil, nil
 	}
-	e := s.glyphs[key]
-	if e != nil {
-		*hint = glyphHint{key, e}
+	fillKey := key
+	fillKey.stroke = 0
+	fill := s.glyphs[fillKey]
+	if hint != nil && fill != nil { // don't remember a partial or failed pair
+		*hint = glyphHint{key, edge, fill}
 	}
-	return e
+	return edge, fill
 }
 
 // placement is how the system's text stack places glyphs of a font at a
