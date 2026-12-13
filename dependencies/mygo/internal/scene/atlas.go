@@ -27,15 +27,10 @@ type Atlas struct {
 
 	gen     uint64
 	version uint64
-	log     []atlasChange
+	log     []image.Rectangle
 	// Lasting shelves span rows [0, bottom), transient ones [top, H).
 	shelves, transient []shelf
 	bottom, top        int
-}
-
-type atlasChange struct {
-	version uint64
-	r       image.Rectangle
 }
 
 type shelf struct{ y, h, x int }
@@ -63,24 +58,63 @@ func (a *Atlas) Changes(gen, version uint64) (rects []image.Rectangle, full bool
 	if gen != a.gen {
 		return nil, true
 	}
-	if version == a.version {
+	if version >= a.version {
 		return nil, false
 	}
-	if len(a.log) == 0 || a.log[0].version > version+1 {
+	// Puts increment the version once. A generation change clears the log,
+	// so only this suffix can still describe the texture the renderer has.
+	n := a.version - version
+	if n > uint64(len(a.log)) {
 		return nil, true
 	}
-	var union image.Rectangle
-	for _, c := range a.log {
-		if c.version > version {
-			rects = append(rects, c.r)
-			union = union.Union(c.r)
-		}
+	recent := a.log[len(a.log)-int(n):]
+	if len(recent) > 32 {
+		return a.uploadBands(recent), false
 	}
-	// Many small uploads cost more than one larger one.
-	if len(rects) > 32 {
-		return []image.Rectangle{union}, false
+	// Consecutive allocations on one shelf touch at the padding pixel.
+	// Join only exact horizontal neighbors. No extra pixels are uploaded.
+	rects = make([]image.Rectangle, 0, len(recent))
+next:
+	for _, r := range recent {
+		for i := range rects {
+			prev := &rects[i]
+			if prev.Max.X == r.Min.X && prev.Min.Y == r.Min.Y && prev.Max.Y == r.Max.Y {
+				prev.Max.X = r.Max.X
+				continue next
+			}
+		}
+		rects = append(rects, r)
 	}
 	return rects, false
+}
+
+// For a burst of changes, prefer a single upload unless separating the
+// shelves into at most eight bands saves more than half of its pixels.
+func (a *Atlas) uploadBands(recent []image.Rectangle) []image.Rectangle {
+	var union image.Rectangle
+	var bands [8]image.Rectangle
+	for _, r := range recent {
+		union = union.Union(r)
+		i := r.Min.Y * len(bands) / a.H
+		bands[i] = bands[i].Union(r)
+	}
+	area, n := 0, 0
+	for _, r := range bands {
+		if !r.Empty() {
+			area += r.Dx() * r.Dy()
+			n++
+		}
+	}
+	if area*2 >= union.Dx()*union.Dy() {
+		return []image.Rectangle{union}
+	}
+	result := make([]image.Rectangle, 0, n)
+	for _, r := range bands {
+		if !r.Empty() {
+			result = append(result, r)
+		}
+	}
+	return result
 }
 
 // Alloc reserves a lasting w×h rectangle, keeping a pixel of padding to its
@@ -155,7 +189,7 @@ func (a *Atlas) Put(x, y, w, h int, src []byte, stride int) {
 		clear(a.Pix[i:][:r.Dx()*bpp])
 	}
 	a.version++
-	a.log = append(a.log, atlasChange{a.version, r})
+	a.log = append(a.log, r)
 	if len(a.log) > atlasLog {
 		a.log = append(a.log[:0], a.log[len(a.log)-atlasLog/2:]...)
 	}
@@ -168,19 +202,7 @@ func (a *Atlas) Grow() bool {
 	if a.W >= MaxAtlasSize && a.H >= MaxAtlasSize {
 		return false
 	}
-	return a.grow(min(a.W*2, MaxAtlasSize), min(a.H*2, MaxAtlasSize))
-}
-
-// GrowRows doubles only the height. It preserves the same bitmap
-// positions as Grow while adding one atlas of space instead of three.
-func (a *Atlas) GrowRows() bool {
-	if a.H >= MaxAtlasSize {
-		return false
-	}
-	return a.grow(a.W, min(a.H*2, MaxAtlasSize))
-}
-
-func (a *Atlas) grow(w, h int) bool {
+	w, h := min(a.W*2, MaxAtlasSize), min(a.H*2, MaxAtlasSize)
 	pix := make([]byte, w*h*a.BPP)
 	for j := 0; j < a.bottom; j++ {
 		copy(pix[j*w*a.BPP:], a.Pix[j*a.W*a.BPP:(j+1)*a.W*a.BPP])
@@ -211,20 +233,27 @@ func (a *Atlas) Repack(rects []image.Rectangle) ([]image.Point, bool) {
 		}
 		pos[i] = image.Pt(x, y)
 	}
-	saved := make([][]byte, len(rects))
-	for i, r := range rects {
+	// A dense frame can retain thousands of glyphs. Preserve their
+	// pixels in one buffer, in exactly the same order as rects and pos.
+	size := 0
+	for _, r := range rects {
+		size += r.Dx() * r.Dy() * a.BPP
+	}
+	saved := make([]byte, 0, size)
+	for _, r := range rects {
 		row := r.Dx() * a.BPP
-		b := make([]byte, row*r.Dy())
 		for j := 0; j < r.Dy(); j++ {
-			copy(b[j*row:][:row], a.Pix[((r.Min.Y+j)*a.W+r.Min.X)*a.BPP:][:row])
+			src := ((r.Min.Y+j)*a.W + r.Min.X) * a.BPP
+			saved = append(saved, a.Pix[src:][:row]...)
 		}
-		saved[i] = b
 	}
 	clear(a.Pix)
 	for i, r := range rects {
 		row := r.Dx() * a.BPP
 		for j := 0; j < r.Dy(); j++ {
-			copy(a.Pix[((pos[i].Y+j)*a.W+pos[i].X)*a.BPP:][:row], saved[i][j*row:][:row])
+			dst := ((pos[i].Y+j)*a.W + pos[i].X) * a.BPP
+			copy(a.Pix[dst:][:row], saved[:row])
+			saved = saved[row:]
 		}
 	}
 	a.shelves, a.bottom = plan.shelves, plan.bottom

@@ -90,7 +90,7 @@ func (s *System) EnableGlyphHints() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.glyphHints == nil {
-		s.glyphHints = new([1024]glyphHint)
+		s.glyphHints = new(labelHints)
 	}
 }
 
@@ -106,7 +106,7 @@ func (s *System) lookupGlyph(key glyphKey) *atlasEntry {
 	// Mix the fields that vary most in a label. A collision always
 	// falls back to the full map, including font, scale and rendering.
 	h := key.id*37 + uint32(key.subX)*137 + uint32(key.stroke)*17 + (math.Float32bits(key.font.Size) >> 15)
-	hint := &s.glyphHints[h%uint32(len(s.glyphHints))]
+	hint := &s.glyphHints.entries[h%uint32(len(s.glyphHints.entries))]
 	if hint.key == key {
 		return hint.entry
 	}
@@ -164,6 +164,9 @@ func (s *System) BeginFrame() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.MaskAtlas.ResetTransient()
+	if s.glyphHints != nil {
+		s.glyphHints.expire(s.frame)
+	}
 	clear(s.transient)
 	s.forgetLeftOut()
 	s.rooms = 0
@@ -228,34 +231,10 @@ func (s *System) makeRoom(color bool, want int, size image.Point, grow bool) {
 	if color {
 		a = s.ColorAtlas
 	}
-	// Moving outlined labels use several subpixel positions of a glyph
-	// in quick succession. Repacking only the current position would
-	// discard the others and rasterize them again a few frames later.
-	// Only make room for recent phases when they already occupy a
-	// fifth of the atlas. Grow the much larger four-channel texture
-	// vertically only, and only when drawing outlined subpixel text.
-	if s.glyphHints != nil && !grow && (a.H < scene.MaxAtlasSize || !color && a.W < scene.MaxAtlasSize) &&
-		size.X <= a.W && size.Y <= a.H && want*2 < a.W*a.H {
-		recent, outlined := 0, false
-		for k, e := range s.glyphs {
-			if e.used == s.frame {
-				if k.stroke != 0 && (!color || k.subpixel) && e.OK {
-					outlined = true
-				}
-			} else if e.OK && s.frame-e.used <= 4 && (color && e.Subpixel || !color && k.stroke != 0) {
-				recent += (int(e.W) + 1) * (int(e.H) + 1)
-			}
-		}
-		if outlined && recent*5 >= a.W*a.H && (a.GrowRows() || !color && a.Grow()) {
-			if !color {
-				clear(s.transient)
-			}
-			return
-		}
-	}
 	// Repacking can evict entries and move their atlas rectangles.
 	if s.glyphHints != nil {
-		clear(s.glyphHints[:])
+		clear(s.glyphHints.entries[:])
+		s.savePhases(a, color)
 	}
 	var keep []*atlasEntry
 	need := want
@@ -381,14 +360,16 @@ func (s *System) glyph(f *Font, id uint32, scale, x float32, shade Shade, opaque
 			return GlyphImage{}
 		}
 		failed := s.failed
-		var g GlyphImage
-		switch {
-		case stroke > 0:
-			g = derive(s, f, id, scale, float32(q)/float32(n), key.shade, float32(stroke)/16)
-		case shadow > 0:
-			g = derive(s, f, id, scale, float32(q)/float32(n), key.shade, float32(shadow-1)/16)
-		default:
-			g = s.rasterize(f, id, scale, float32(q)/float32(n), key.shade, key.subpixel)
+		g, restored := s.restorePhase(key)
+		if !restored {
+			switch {
+			case stroke > 0:
+				g = derive(s, f, id, scale, float32(q)/float32(n), key.shade, float32(stroke)/16)
+			case shadow > 0:
+				g = derive(s, f, id, scale, float32(q)/float32(n), key.shade, float32(shadow-1)/16)
+			default:
+				g = s.rasterize(f, id, scale, float32(q)/float32(n), key.shade, key.subpixel)
+			}
 		}
 		e = &atlasEntry{g, s.frame}
 		if s.failed == failed { // not left out of a full atlas

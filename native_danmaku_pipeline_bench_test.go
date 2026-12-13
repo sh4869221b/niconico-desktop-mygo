@@ -100,10 +100,13 @@ func benchmarkRequest(b *testing.B, variety string) {
 // CPU raster of the scene, GPU submission or Present.
 func BenchmarkNativeCommentReplay(b *testing.B) {
 	for _, cfg := range []struct {
-		name        string
-		step, burst int
+		name                 string
+		step, burst          int
+		initial, peak, total int
 	}{
-		{"Normal", 200, 0}, {"Opening", 40, 112}, {"Dense", 10, 0},
+		{"Normal", 200, 0, 5, 20, 4537},
+		{"Opening", 40, 112, 133, 207, 42101},
+		{"Dense", 10, 0, 86, 386, 88655},
 	} {
 		varieties := []string{"Repeated", "Unique"}
 		if cfg.name == "Opening" {
@@ -116,6 +119,7 @@ func BenchmarkNativeCommentReplay(b *testing.B) {
 				var first, load time.Duration
 				var initial, peak, active, glyphs, rebuilds, atlasBytes int
 				var reloadBytes, uploadBytes int64
+				var calls int
 				var updates, maskRebuilds, colorRebuilds uint64
 				durations := make([]time.Duration, 0, b.N*300)
 				var live int64
@@ -161,8 +165,10 @@ func BenchmarkNativeCommentReplay(b *testing.B) {
 						active += len(n.danmaku.active)
 						glyphs += len(scene.Glyphs)
 						rects, full := mask.Changes(mg, mv)
+						calls += countTransfers(rects, full)
 						uploadBytes += textureUpdateBytes(rects, full, len(mask.Pix), mask.BPP)
 						rects, full = color.Changes(cg, cv)
+						calls += countTransfers(rects, full)
 						uploadBytes += textureUpdateBytes(rects, full, len(color.Pix), color.BPP)
 						updates += mask.Version() - mv + color.Version() - cv
 						mv, cv = mask.Version(), color.Version()
@@ -192,6 +198,9 @@ func BenchmarkNativeCommentReplay(b *testing.B) {
 					rec.Close()
 					stream.Close()
 				}
+				if initial != b.N*cfg.initial || peak != cfg.peak || active != b.N*cfg.total {
+					b.Fatalf("unexpected comment workload: first=%d peak=%d total=%d for %d replays", initial, peak, active, b.N)
+				}
 				slices.Sort(durations)
 				b.ReportMetric(float64(load)/1e6/float64(b.N), "load-ms")
 				b.ReportMetric(float64(first)/1e6/float64(b.N), "first-ms")
@@ -201,6 +210,7 @@ func BenchmarkNativeCommentReplay(b *testing.B) {
 				b.ReportMetric(float64(live)/float64(b.N)/(1<<20), "heap-MiB")
 				b.ReportMetric(float64(rebuilds)/float64(b.N), "atlas-refresh")
 				b.ReportMetric(float64(updates)/float64(b.N), "atlas-changes")
+				b.ReportMetric(float64(calls)/float64(b.N), "atlas-calls")
 				b.ReportMetric(float64(maskRebuilds)/float64(b.N), "mask-generations")
 				b.ReportMetric(float64(colorRebuilds)/float64(b.N), "color-generations")
 				b.ReportMetric(float64(reloadBytes)/float64(b.N)/(1<<20), "atlas-reload-MiB")
@@ -213,6 +223,13 @@ func BenchmarkNativeCommentReplay(b *testing.B) {
 			})
 		}
 	}
+}
+
+func countTransfers(rects []image.Rectangle, full bool) int {
+	if full {
+		return 1
+	}
+	return len(rects)
 }
 
 func textureUpdateBytes(rects []image.Rectangle, full bool, size, bpp int) int64 {

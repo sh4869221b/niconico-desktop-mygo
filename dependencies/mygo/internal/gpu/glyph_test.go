@@ -84,6 +84,9 @@ func BenchmarkClippedGlyphRuns(b *testing.B) {
 	for b.Loop() {
 		builder.Build(&s, nil)
 	}
+	if len(builder.Instances) != len(s.Glyphs)+1 || len(builder.Batches) != 2 {
+		b.Fatalf("unexpected rendering workload: %d instances, %d batches", len(builder.Instances), len(builder.Batches))
+	}
 	b.ReportMetric(float64(len(builder.Instances)*InstanceSize), "instance-B")
 	b.ReportMetric(float64(len(builder.Batches)), "batches")
 }

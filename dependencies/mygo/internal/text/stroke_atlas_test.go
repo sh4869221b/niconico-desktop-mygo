@@ -1,109 +1,72 @@
 package text
 
 import (
+	"bytes"
 	"image"
 	"testing"
 
 	"github.com/egoist/mygo/internal/scene"
 )
 
-func TestRecentStrokeAtlasPressure(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		count  int
-		used   uint64
-		stroke uint16
-		active bool
-		grow   bool
-	}{
-		{"several phases", 12, 8, 32, true, true},
-		{"few", 2, 8, 32, true, false},
-		{"expired", 12, 5, 32, true, false},
-		{"fill only", 12, 8, 0, true, false},
-		{"no more outlines", 12, 8, 32, false, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := &System{MaskAtlas: scene.NewAtlas(1, 64, 64), frame: 10, glyphs: make(map[glyphKey]*atlasEntry)}
-			s.EnableGlyphHints()
-			a := s.MaskAtlas
-			for i := range tc.count {
-				x, y, ok := a.Alloc(9, 9)
-				if !ok {
-					t.Fatal("fixture does not fit")
-				}
-				pix := make([]byte, 81)
-				pix[0] = byte(i + 1)
-				a.Put(x, y, 9, 9, pix, 9)
-				key := glyphKey{id: uint32(i), subX: 1, stroke: tc.stroke}
-				used := tc.used
-				if tc.active && i == 0 {
-					used = s.frame
-				}
-				s.glyphs[key] = &atlasEntry{GlyphImage{OK: true, X: uint16(x), Y: uint16(y), W: 9, H: 9}, used}
-			}
-			s.makeRoom(false, 100, image.Pt(10, 10), false)
-			wantKept := 0
-			if tc.active {
-				wantKept = 1
-			}
-			if tc.grow {
-				if a.W != 64 || a.H != 128 || len(s.glyphs) != tc.count {
-					t.Fatalf("unexpected growth: %dx%d, %d glyphs", a.W, a.H, len(s.glyphs))
-				}
-				for key, e := range s.glyphs {
-					if a.Pix[int(e.Y)*a.W+int(e.X)] != byte(key.id+1) {
-						t.Fatal("lost atlas pixels")
-					}
-				}
-			} else if a.W != 64 || a.H != 64 || len(s.glyphs) != wantKept {
-				t.Fatal("changed ordinary eviction")
-			}
-		})
-	}
-}
-
-func TestSubpixelAtlasGrowthNeedsOutlinedText(t *testing.T) {
-	for _, outlined := range []bool{false, true} {
-		s := &System{ColorAtlas: scene.NewAtlas(4, 64, 64), frame: 6, glyphs: make(map[glyphKey]*atlasEntry)}
+func TestRestoreEvictedPositions(t *testing.T) {
+	for _, color := range []bool{false, true} {
+		s := newSystem()
 		s.EnableGlyphHints()
-		a := s.ColorAtlas
-		for i := range 12 {
+		s.frame = 10
+		s.MaskAtlas, s.ColorAtlas = scene.NewAtlas(1, 64, 64), scene.NewAtlas(4, 64, 64)
+		a := s.MaskAtlas
+		key := glyphKey{font: &Font{Size: 20}, stroke: 32, scale: 256, subpixel: true}
+		if color {
+			a, key.stroke = s.ColorAtlas, 0
+		}
+		for i := range 10 {
 			x, y, ok := a.Alloc(9, 9)
 			if !ok {
 				t.Fatal("fixture does not fit")
 			}
-			s.glyphs[glyphKey{id: uint32(i), subpixel: true, subX: 1}] = &atlasEntry{GlyphImage{OK: true, Subpixel: true, X: uint16(x), Y: uint16(y), W: 9, H: 9}, 5}
+			a.Put(x, y, 9, 9, bytes.Repeat([]byte{byte(i + 1)}, 81*a.BPP), 9*a.BPP)
+			k := key
+			k.id = uint32(i)
+			s.glyphs[k] = &atlasEntry{GlyphImage{OK: true, X: uint16(x), Y: uint16(y), W: 9, H: 9, Left: -3, Subpixel: color}, 8}
 		}
-		if outlined {
-			s.glyphs[glyphKey{id: 1, subpixel: true, stroke: 32}] = &atlasEntry{GlyphImage{OK: true, W: 9, H: 9}, 6}
+		s.savePhases(a, color)
+		if _, ok := s.restorePhase(key); ok {
+			t.Fatal("remembered phases without active outlines")
 		}
-		s.transient = map[uint64]GlyphImage{1: {OK: true}}
-		s.makeRoom(true, 100, image.Pt(10, 10), false)
-		if (a.H == 128) != outlined || a.W != 64 || !s.transient[1].OK {
-			t.Fatal("incorrect color atlas growth or lost mask", outlined)
+		s.glyphs[glyphKey{id: 11, stroke: 32, subpixel: true}] = &atlasEntry{GlyphImage{OK: true}, s.frame}
+		s.savePhases(a, color)
+		a.Reset()
+		if _, _, ok := a.Alloc(63, 63); !ok {
+			t.Fatal("fixture did not fill atlas")
 		}
-	}
-}
-
-func TestGrowingLabelAtlasKeepsPixelsAndMaximum(t *testing.T) {
-	a := scene.NewAtlas(1, 64, 1024)
-	x, y, ok := a.Alloc(1, 1)
-	if !ok {
-		t.Fatal("fixture does not fit")
-	}
-	a.Put(x, y, 1, 1, []byte{17}, 1)
-	for _, h := range []int{2048, scene.MaxAtlasSize} {
-		gen := a.Generation()
-		if !a.GrowRows() || a.W != 64 || a.H != h || a.Generation() == gen || a.Pix[y*a.W+x] != 17 {
-			t.Fatalf("unexpected atlas after growth to %d rows", h)
+		if g, ok := s.restorePhase(key); !ok || g.OK || !s.Full() {
+			t.Fatal("lost full-atlas retry")
 		}
-	}
-	if a.GrowRows() {
-		t.Fatal("height limit changed")
-	}
-	color := scene.NewAtlas(4, 64, 1024)
-	if !color.GrowRows() || color.H != 2048 {
-		t.Fatal("short color atlas growth would trigger another full upload")
+		s.BeginFrame()
+		a.Reset()
+		for i := 9; i >= 0; i-- {
+			key.id = uint32(i)
+			g, ok := s.restorePhase(key)
+			if !ok || !g.OK || g.Subpixel != color || g.Left != -3 || g.W != 9 || g.H != 9 {
+				t.Fatal("incorrect restored geometry", g)
+			}
+			for y := range 9 {
+				start := ((int(g.Y)+y)*a.W + int(g.X)) * a.BPP
+				if !bytes.Equal(a.Pix[start:][:9*a.BPP], bytes.Repeat([]byte{byte(i + 1)}, 9*a.BPP)) {
+					t.Fatal("incorrect restored texels")
+				}
+			}
+		}
+		key.subX++
+		if _, ok := s.restorePhase(key); ok {
+			t.Fatal("aliased two subpixel positions")
+		}
+		key.subX--
+		s.frame += 9
+		s.BeginFrame()
+		if _, ok := s.restorePhase(key); ok {
+			t.Fatal("kept stale phases")
+		}
 	}
 }
 

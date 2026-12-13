@@ -1,0 +1,103 @@
+package text
+
+import "github.com/egoist/mygo/internal/scene"
+
+type labelHints struct {
+	entries     [1024]glyphHint
+	mask, color phaseCache
+}
+
+// A moving glyph cycles through several fractional positions. Keep the
+// bitmaps recently evicted by one atlas repack so that cycling back does
+// not require another system font call or another outline. A cache hit
+// still allocates in the usual order and uses the normal full-atlas retry.
+type phaseCache struct {
+	frame   uint64
+	entries map[glyphKey]savedPhase
+	pixels  []byte
+}
+
+type savedPhase struct {
+	image  GlyphImage
+	offset int
+}
+
+func (h *labelHints) expire(frame uint64) {
+	if h.mask.entries != nil && frame-h.mask.frame > 8 {
+		h.mask = phaseCache{}
+	}
+	if h.color.entries != nil && frame-h.color.frame > 8 {
+		h.color = phaseCache{}
+	}
+}
+
+func (s *System) savePhases(a *scene.Atlas, color bool) {
+	c := &s.glyphHints.mask
+	if color {
+		c = &s.glyphHints.color
+	}
+	recent := func(key glyphKey, e *atlasEntry) bool {
+		return e.OK && e.used != s.frame && s.frame-e.used <= 4 && (color && e.Subpixel || !color && key.stroke != 0)
+	}
+	total, n, outlined := 0, 0, false
+	for k, e := range s.glyphs {
+		if e.used == s.frame && k.stroke != 0 && e.OK && (!color || k.subpixel) {
+			outlined = true
+		}
+		if recent(k, e) {
+			total += int(e.W) * int(e.H) * a.BPP
+			n++
+		}
+	}
+	// Avoid keeping cold glyphs, duplicating large textures or adding
+	// work to windows that are no longer drawing outlined text.
+	const maxBytes = 4 << 20
+	if !outlined || n == 0 || total*8 < len(a.Pix) || total > maxBytes {
+		*c = phaseCache{}
+		return
+	}
+	c.frame = s.frame
+	if cap(c.pixels) < total {
+		c.pixels = make([]byte, 0, min(maxBytes, total+total/4))
+	}
+	c.pixels = c.pixels[:0]
+	if c.entries == nil {
+		c.entries = make(map[glyphKey]savedPhase, n)
+	} else {
+		clear(c.entries)
+	}
+	for k, e := range s.glyphs {
+		if !recent(k, e) {
+			continue
+		}
+		c.entries[k] = savedPhase{e.GlyphImage, len(c.pixels)}
+		row := int(e.W) * a.BPP
+		for y := 0; y < int(e.H); y++ {
+			pos := ((int(e.Y)+y)*a.W + int(e.X)) * a.BPP
+			c.pixels = append(c.pixels, a.Pix[pos:][:row]...)
+		}
+	}
+}
+
+func (s *System) restorePhase(k glyphKey) (GlyphImage, bool) {
+	if s.glyphHints == nil || k.stroke == 0 && !k.subpixel {
+		return GlyphImage{}, false
+	}
+	color := k.stroke == 0
+	c, a := &s.glyphHints.mask, s.MaskAtlas
+	if color {
+		c, a = &s.glyphHints.color, s.ColorAtlas
+	}
+	old, ok := c.entries[k]
+	if !ok {
+		return GlyphImage{}, false
+	}
+	g := old.image
+	x, y, fit := s.alloc(color, int(g.W), int(g.H))
+	if !fit {
+		return GlyphImage{}, true
+	}
+	a.Put(x, y, int(g.W), int(g.H), c.pixels[old.offset:], int(g.W)*a.BPP)
+	g.X, g.Y = uint16(x), uint16(y)
+	return g, true
+}

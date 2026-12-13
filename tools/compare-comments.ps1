@@ -37,6 +37,22 @@ try {
             if ($LASTEXITCODE) { throw "Cannot build $arm" }
             go test -mod=readonly -buildvcs=false -c -o "$tmp/gpu-$arm.exe" github.com/egoist/mygo/internal/gpu
             if ($LASTEXITCODE) { throw "Cannot build GPU test $arm" }
+            if ($RenderD3D11) {
+                # Equal-sized rectangles inherit random map iteration order.
+                # For a second, untimed draw, give BOTH versions the same tie
+                # breaker. No edits to either checkout or the measured binaries.
+                $path = (Resolve-Path 'dependencies/mygo/internal/scene/atlas.go').Path
+                $src = Get-Content $path -Raw
+                $byWidth = 'cmp.Compare(rects[j].Dx(), rects[i].Dx())'
+                $byPosition = 'cmp.Compare(rects[i].Min.Y, rects[j].Min.Y), cmp.Compare(rects[i].Min.X, rects[j].Min.X)'
+                if (!$src.Contains($byWidth)) { throw "Cannot stabilize atlas ties for $arm" }
+                $src.Replace($byWidth, "$byWidth, $byPosition") | Set-Content "$tmp/atlas-$arm.go"
+                $overlay = @{}
+                $overlay[$path] = "$tmp/atlas-$arm.go"
+                @{Replace=$overlay} | ConvertTo-Json | Set-Content "$tmp/order-$arm.json"
+                go test -mod=readonly -buildvcs=false "-overlay=$tmp/order-$arm.json" -tags mygo_danmaku_render -c -o "$tmp/ordered-$arm.exe" .
+                if ($LASTEXITCODE) { throw "Cannot build ordered $arm" }
+            }
         } finally {
             if ($arm -eq 'base') { Pop-Location }
         }
@@ -68,58 +84,28 @@ try {
         }
     }
     if ($RenderD3D11) {
-        # Temporary diagnostic builds only. Break ties by the prior atlas
-        # coordinates to make map iteration irrelevant on both sides.
-        $env:MYGO_TEST_FRAMES = $tmp
-        foreach ($arm in 'base','head') {
-            if ($arm -eq 'base') { Push-Location "$tmp/base" }
-            try {
-                $overlay = @{}
-                $atlasFile = (Resolve-Path 'dependencies/mygo/internal/scene/atlas.go').Path
-                $atlas = Get-Content $atlasFile -Raw
-                $atlas = $atlas.Replace('cmp.Compare(rects[j].Dx(), rects[i].Dx()))', 'cmp.Compare(rects[j].Dx(), rects[i].Dx()), cmp.Compare(rects[i].Min.Y, rects[j].Min.Y), cmp.Compare(rects[i].Min.X, rects[j].Min.X))')
-                if (!$atlas.Contains('cmp.Compare(rects[i].Min.Y')) { throw 'Missing atlas sort' }
-                Set-Content "$tmp/atlas-$arm.go" $atlas
-                $overlay[$atlasFile] = "$tmp/atlas-$arm.go"
-                if ($arm -eq 'head') {
-                    $rasterFile = (Resolve-Path 'dependencies/mygo/internal/text/raster.go').Path
-                    $src = Get-Content $rasterFile -Raw
-                    $src = $src.Replace('"image"', '"image"; "os"')
-                    $src = $src.Replace('if s.glyphHints != nil && !grow &&', 'stage:=os.Getenv("MYGO_TEST_ATLAS"); if stage!="none" && (stage!="mask" || !color) && s.glyphHints != nil && !grow &&')
-                    $src = $src.Replace('(a.GrowRows() || !color && a.Grow())','(stage=="square" && color && a.Grow() || a.GrowRows() || !color && a.Grow())')
-                    if (!$src.Contains('stage!="none"') -or !$src.Contains('stage=="square"')) { throw 'Missing raster settings' }
-                    Set-Content "$tmp/raster.go" $src
-                    $overlay[$rasterFile] = "$tmp/raster.go"
-                }
-                @{Replace=$overlay} | ConvertTo-Json -Depth 3 | Set-Content "$tmp/patch-$arm.json"
-                go test -mod=readonly -buildvcs=false "-overlay=$tmp/patch-$arm.json" -tags mygo_danmaku_render -c -o "$tmp/d-$arm.exe" .
-                if ($LASTEXITCODE) { throw "Cannot build diagnostic $arm" }
-            } finally {
-                if ($arm -eq 'base') { Pop-Location }
-            }
-        }
-        foreach ($stage in 'deterministic','repeat','none','mask','square','both') {
-            $arm = if ($stage -in 'deterministic','repeat') { 'base' } else { 'head' }
-            Write-Output "Diagnostic stage $stage"
-            $env:MYGO_TEST_ATLAS = $stage
-            & "$tmp/d-$arm.exe" '-test.run' '^TestDanmakuD3D11$/^Opening$' '-test.v'
-            if ($LASTEXITCODE) { throw "Failed rendering $stage" }
-            & "$tmp/d-$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentReplay$/^Opening$/^CJK$' '-test.benchtime=1x' '-test.benchmem' '-test.count=3'
-            if ($LASTEXITCODE) { throw "Failed benchmarking $stage" }
-        }
-        $env:MYGO_TEST_FRAMES, $env:MYGO_TEST_ATLAS = $null,$null
         $frames = @{}
-        foreach ($arm in 'base','head') {
+        foreach ($arm in 'base','head','ordered-base','repeat','ordered-head') {
             Write-Output "Direct3D comparison, $arm"
-            $lines = & "$tmp/$arm.exe" '-test.run' '^TestDanmakuD3D11$' '-test.v'
+            $exe = if ($arm -eq 'repeat') { 'ordered-base' } else { $arm }
+            $lines = & "$tmp/$exe.exe" '-test.run' '^TestDanmakuD3D11$' '-test.v'
             $lines
             if ($LASTEXITCODE) { throw "Failed D3D11 rendering $arm" }
             $frames[$arm] = @($lines | Where-Object { $_ -match 'digest=' } | ForEach-Object { $_ -replace '^.*D3D11 ', '' })
         }
-        if ($frames.base.Count -ne 18 -or ($frames.base -join '|') -cne ($frames.head -join '|')) {
-            throw 'Different D3D11 frame sequence'
+        $sources = ($frames.base -replace ' digest=.*$', '') -join '|'
+        foreach ($arm in $frames.Keys) {
+            if ($frames[$arm].Count -ne 18 -or $sources -cne (($frames[$arm] -replace ' digest=.*$', '') -join '|')) {
+                throw "Different glyph positions, styles, texels or counts in $arm"
+            }
         }
-        Write-Output 'All 903 D3D11 frames match in glyphs, source texels and fixed-packing readbacks.'
+        if (($frames['ordered-base'] -join '|') -cne ($frames.repeat -join '|')) {
+            throw 'The reference D3D11 readbacks were not repeatable'
+        }
+        if (($frames['ordered-base'] -join '|') -cne ($frames['ordered-head'] -join '|')) {
+            throw 'Different D3D11 readbacks with the same atlas tie order'
+        }
+        Write-Output 'All 903 D3D11 frames match in glyphs and texels in both modes and in every BGRA byte with stable atlas ties.'
     }
 } finally {
     Pop-Location
