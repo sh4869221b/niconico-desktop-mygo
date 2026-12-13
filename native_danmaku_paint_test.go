@@ -23,6 +23,9 @@ func TestDanmakuPaintMatchesTextElements(t *testing.T) {
 		{Body: "ABC\u2028  test e\u0301  ", VposMs: 1010},
 		{Body: strings.Repeat("i", 117), VposMs: 50, Commands: []string{"small", "yellow"}},
 		{Body: strings.Repeat("長い　", 15) + "\n固定", VposMs: 180, Commands: []string{"ue", "big", "#abcdef"}},
+		{Body: "一行目\n\n三行目", VposMs: 100, Commands: []string{"ue", "yellow"}},
+		{Body: strings.Repeat("abc مرحبا\n", 12) + "最終行", VposMs: 170, Commands: []string{"shita", "small"}},
+		{Body: "頭\n" + strings.Repeat("i", 114) + "\n末尾", VposMs: 400, Commands: []string{"small", "ue"}},
 	}
 	for i := range 30 {
 		rows = append(rows, timedComment{Body: fmt.Sprintf("流れる %d", i%7), VposMs: int64(20 * i), Commands: []string{"pink"}})

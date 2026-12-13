@@ -460,3 +460,34 @@ func BenchmarkDanmakuSeekLanes(b *testing.B) {
 		})
 	}
 }
+
+// Fixed, overlapping multiline captions. Vary timestamps without changing
+// the number of visible cues. Each line must keep its own baseline.
+func BenchmarkDanmakuLyrics(b *testing.B) {
+	rows := make([]timedComment, 96)
+	for i := range rows {
+		rows[i] = timedComment{Body: fmt.Sprintf("歌詞 %d　星空の下で\n次の行　ひとつずつ", i%17), VposMs: int64(i * 5), Commands: []string{"ue", "red"}}
+		if i%3 == 0 {
+			rows[i].Commands = []string{"shita", "big", "yellow"}
+		}
+	}
+	cues := makeDanmakuCues(rows)
+	var d danmakuOverlay
+	ms := int64(600)
+	r := ui.Rect{W: 960, H: 540}
+	rec := ui.NewRecorder(func(c *ui.Context) { d.draw(c, r, cues, ms) }, ui.RecorderOptions{Width: 960, Height: 540})
+	defer rec.Close()
+	frame := rec.Frame(0)
+	glyphs := len(frame.Glyphs)
+	b.ReportAllocs()
+	i := 0
+	for b.Loop() {
+		i++
+		ms = 600 + int64(i%1600)
+		frame = rec.Frame(time.Duration(i) * time.Second / 60)
+		if len(d.active) != len(rows) || len(frame.Glyphs) != glyphs {
+			b.Fatal("different lyric count")
+		}
+	}
+	b.ReportMetric(float64(glyphs), "glyphs/frame")
+}
