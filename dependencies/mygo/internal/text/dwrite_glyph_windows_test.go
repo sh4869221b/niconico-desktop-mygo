@@ -6,10 +6,50 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"unsafe"
 )
+
+func TestDirectWriteDrawingCopiesAndDropsBorrowedRuns(t *testing.T) {
+	var d dwDrawing
+	ids := []uint16{7, 9}
+	widths := []float32{1.5, 2.25}
+	offsets := []dwGlyphOffset{{1, 2}, {3, 4}}
+	starts := []uint16{0, 0, 1}
+	run := dwGlyphRun{glyphCount: 2, glyphIndices: &ids[0], glyphAdvances: &widths[0], glyphOffsets: &offsets[0]}
+	desc := dwGlyphRunDescription{textLength: 3, clusterMap: &starts[0]}
+	collect(&d, &run, &desc)
+	clear(ids)
+	clear(widths)
+	clear(offsets)
+	clear(starts)
+	// More callbacks may grow each buffer before we consume the first.
+	for range 31 {
+		collect(&d, &run, &desc)
+	}
+	got := d.runs[0]
+	if !slices.Equal(got.glyphs, []uint16{7, 9}) || !slices.Equal(got.advances, []float32{1.5, 2.25}) ||
+		!slices.Equal(got.offsets, []dwGlyphOffset{{1, 2}, {3, 4}}) || !slices.Equal(got.clusters, []uint16{0, 0, 1}) {
+		t.Fatal("lost original glyph run after another callback")
+	}
+	old := d.runs
+	d.reset()
+	if len(d.runs) != 0 || len(d.glyphs) != 0 || cap(d.glyphs) == 0 || old[0].glyphs != nil {
+		t.Fatal("run references survived reset or ordinary scratch was discarded")
+	}
+	run.glyphOffsets, desc.clusterMap = nil, nil
+	collect(&d, &run, &desc)
+	if len(d.runs) != 1 || d.runs[0].offsets != nil || d.runs[0].clusters != nil || !slices.Equal(d.runs[0].glyphs, ids) {
+		t.Fatal("reused an optional buffer from the previous draw")
+	}
+	d.clusters = make([]uint16, maxScratch+1)
+	d.reset()
+	if d.runs != nil || d.glyphs != nil || d.advances != nil || d.offsets != nil || d.clusters != nil {
+		t.Fatal("retained oversized run buffers")
+	}
+}
 
 func TestDirectWriteCommentGeometry(t *testing.T) {
 	s := New()

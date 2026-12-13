@@ -1112,7 +1112,9 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 	if runtime.GOARCH == "amd64" {
 		// Both floats follow the first four arguments and are passed on
 		// the stack on Windows x64. Keep the typed call on ARM64.
-		hr, _, _ = syscall.SyscallN(vtable(e.factory, factoryCreateTextLayout), e.factory, uintptr(unsafe.Pointer(&u16[0])), uintptr(len(u16)), format, uintptr(math.Float32bits(wrapAt)), uintptr(math.Float32bits(maxLayoutHeight)), uintptr(unsafe.Pointer(&layout)))
+		hr, _, _ = syscall.SyscallN(vtable(e.factory, factoryCreateTextLayout), e.factory,
+			uintptr(unsafe.Pointer(&u16[0])), uintptr(len(u16)), format,
+			uintptr(math.Float32bits(wrapAt)), uintptr(math.Float32bits(maxLayoutHeight)), uintptr(unsafe.Pointer(&layout)))
 	} else {
 		var target uintptr
 		hr = method[func(this uintptr, text *uint16, n uint32, format uintptr, width, height float32, out *uintptr) uintptr](e.methods, e.factory, factoryCreateTextLayout)(
@@ -1148,10 +1150,12 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 	var count uint32
 	var first [1]dwLineMetrics
 	metrics := first[:]
-	hr, _, _ = syscall.SyscallN(vtable(layout, layoutGetLineMetrics), layout, uintptr(unsafe.Pointer(&metrics[0])), 1, uintptr(unsafe.Pointer(&count)))
+	hr, _, _ = syscall.SyscallN(vtable(layout, layoutGetLineMetrics), layout,
+		uintptr(unsafe.Pointer(&metrics[0])), 1, uintptr(unsafe.Pointer(&count)))
 	if uint32(hr) == errNotSufficientBuffer && count > 1 {
 		metrics = make([]dwLineMetrics, count)
-		hr, _, _ = syscall.SyscallN(vtable(layout, layoutGetLineMetrics), layout, uintptr(unsafe.Pointer(&metrics[0])), uintptr(count), uintptr(unsafe.Pointer(&count)))
+		hr, _, _ = syscall.SyscallN(vtable(layout, layoutGetLineMetrics), layout,
+			uintptr(unsafe.Pointer(&metrics[0])), uintptr(count), uintptr(unsafe.Pointer(&count)))
 	}
 	if failed(hr) || count == 0 || int(count) > len(metrics) {
 		return nil
@@ -1207,7 +1211,8 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 		}
 		var x, y float32
 		var hit dwHitTestMetrics
-		syscall.SyscallN(vtable(layout, layoutHitTestTextPosition), layout, uintptr(at), 0, uintptr(unsafe.Pointer(&x)), uintptr(unsafe.Pointer(&y)), uintptr(unsafe.Pointer(&hit)))
+		syscall.SyscallN(vtable(layout, layoutHitTestTextPosition), layout, uintptr(at), 0,
+			uintptr(unsafe.Pointer(&x)), uintptr(unsafe.Pointer(&y)), uintptr(unsafe.Pointer(&hit)))
 		run, left := e.run(layout, u16, r, x, index)
 		// The runs of a line go from left to right, whatever order
 		// DirectWrite draws them in: a line is few runs, nearly in order,
@@ -1853,7 +1858,8 @@ func (e *dwrite) glyphPixels(n int) []byte {
 // addresses directly to SyscallN, which keeps them live for the call
 // without allocating a separate copy of the rectangle or arguments.
 func createAlpha(a, kind uintptr, r dwRect, pixels []byte) bool {
-	hr, _, _ := syscall.SyscallN(vtable(a, glyphsCreateAlphaTexture), a, kind, uintptr(unsafe.Pointer(&r)), uintptr(unsafe.Pointer(&pixels[0])), uintptr(len(pixels)))
+	hr, _, _ := syscall.SyscallN(vtable(a, glyphsCreateAlphaTexture), a, kind,
+		uintptr(unsafe.Pointer(&r)), uintptr(unsafe.Pointer(&pixels[0])), uintptr(len(pixels)))
 	return !failed(hr)
 }
 
