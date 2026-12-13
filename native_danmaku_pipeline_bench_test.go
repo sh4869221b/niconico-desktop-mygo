@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"image"
 	"net/http"
@@ -56,7 +57,7 @@ func commentReplayJSON(count, step, burst int, variety string) string {
 	return data.String()
 }
 
-func replayCommentRequest(b *testing.B, data string) watchData {
+func replayCommentRequest(b testing.TB, data string) watchData {
 	previous := http.DefaultTransport
 	b.Cleanup(func() { http.DefaultTransport = previous })
 	http.DefaultTransport = requestFunc(func(*http.Request) (*http.Response, error) { return testResponse(200, data), nil })
@@ -99,7 +100,8 @@ func BenchmarkNativeCommentReplay(b *testing.B) {
 			b.Run(cfg.name+"/"+label, func(b *testing.B) {
 				w := replayCommentRequest(b, commentReplayJSON(1200, cfg.step, cfg.burst, label))
 				var first, load time.Duration
-				var initial, peak, active, glyphs int
+				var initial, peak, active, glyphs, rebuilds, atlasBytes int
+				var updates uint64
 				durations := make([]time.Duration, 0, b.N*300)
 				var live int64
 				const frames = 300
@@ -130,8 +132,11 @@ func BenchmarkNativeCommentReplay(b *testing.B) {
 					}
 					t1 := time.Now()
 					load += t1.Sub(t0)
-					rec.Frame(0)
+					frame := rec.Frame(0)
 					first += time.Since(t1)
+					mask, color := frame.MaskAtlas, frame.ColorAtlas
+					mg, cg := mask.Generation(), color.Generation()
+					mv, cv := mask.Version(), color.Version()
 					initial += len(n.danmaku.active)
 					for i := 1; i <= frames; i++ {
 						start := time.Now()
@@ -140,7 +145,13 @@ func BenchmarkNativeCommentReplay(b *testing.B) {
 						peak = max(peak, len(n.danmaku.active))
 						active += len(n.danmaku.active)
 						glyphs += len(scene.Glyphs)
+						if mask.Generation() != mg || color.Generation() != cg {
+							rebuilds++
+							mg, cg = mask.Generation(), color.Generation()
+						}
 					}
+					updates += mask.Version() - mv + color.Version() - cv
+					atlasBytes += len(mask.Pix) + len(color.Pix)
 					b.StopTimer()
 					if n.danmaku.last < 4980 || len(n.commentRows) != len(rows) || peak == 0 {
 						b.Fatal("incomplete playback", n.danmaku.last, peak)
@@ -158,6 +169,9 @@ func BenchmarkNativeCommentReplay(b *testing.B) {
 					b.ReportMetric(float64(durations[(len(durations)*pct+99)/100-1])/1e6, fmt.Sprintf("p%d-ms", pct))
 				}
 				b.ReportMetric(float64(live)/float64(b.N)/(1<<20), "heap-MiB")
+				b.ReportMetric(float64(rebuilds)/float64(b.N), "atlas-refresh")
+				b.ReportMetric(float64(updates)/float64(b.N), "atlas-changes")
+				b.ReportMetric(float64(atlasBytes)/float64(b.N)/(1<<20), "atlas-MiB")
 				b.ReportMetric(float64(initial)/float64(b.N), "first-active")
 				b.ReportMetric(float64(peak), "peak-active")
 				b.ReportMetric(float64(active)/float64(b.N), "active-sum")
@@ -220,4 +234,113 @@ func BenchmarkNativeCommentRebuild(b *testing.B) {
 			}
 		})
 	}
+}
+
+// Check the player's own clock, ordered overlay and rendered output while
+// applying the same actions as the controls. Compare hashes on one host.
+func TestDanmakuPlayerTimeline(t *testing.T) {
+	w := replayCommentRequest(t, commentReplayJSON(340, 50, 32, "Unique"))
+	rows, err := nativeComments(t.Context(), w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := ui.NewVideoPlayer(danmakuTestVideo{image.NewRGBA(image.Rect(0, 0, 64, 36))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	n := &nativePlayer{stream: stream, recorded: true, showComments: true,
+		stagedComments: &nativeCommentData{rows: rows, cues: makeDanmakuCues(rows)}}
+	p := &playerWindow{native: n}
+	app := &browser{player: p}
+	view := ui.NewTesterWith(func(c *ui.Context) { app.drawPlayer(p, c) }, 960, 540, ui.TesterOptions{Now: time.Unix(1, 0)})
+	check := func(delta, wantMS int64) {
+		t.Helper()
+		if delta != 0 {
+			view.Advance(time.Duration(delta) * time.Millisecond)
+		}
+		view.Frame()
+		d := &n.danmaku
+		if d.last != wantMS || stream.Position().Milliseconds() != wantMS {
+			t.Fatalf("at %d ms, player %v, overlay %d ms", wantMS, stream.Position(), d.last)
+		}
+		i := 0
+		for _, c := range n.allCues {
+			if c.start <= wantMS && wantMS < c.end && !app.commentNG.blocked[c.author] {
+				if i >= len(d.active) || d.active[i].body != c.body || d.active[i].style != c.style || d.active[i].start != c.start || d.active[i].end != c.end {
+					t.Fatalf("at %d ms, missing or reordered cue %d", wantMS, i)
+				}
+				i++
+			}
+		}
+		if i == 0 || len(d.active) != i {
+			t.Fatalf("at %d ms, active=%d want %d", wantMS, len(d.active), i)
+		}
+		t.Logf("scale=player %dms active=%d image=%x", wantMS, i, sha256.Sum256(view.Image().Pix))
+	}
+	check(0, 0)
+	check(500, 500)
+	n.setPlaybackRate(2)
+	check(250, 1000)
+	n.setPlaybackRate(0.5)
+	check(500, 1250)
+	stream.Pause()
+	view.Frame()
+	check(400, 1250)
+	n.seek(8*time.Second, "comment")
+	check(0, 8000)
+	n.danmaku.setFontSize(39)
+	check(0, 8000)
+	app.commentNG.blocked = map[commentAuthor]bool{{ID: "1"}: true}
+	n.applyCommentNG(app.commentNG.blocked)
+	check(0, 8000)
+	app.commentNG.blocked = nil
+	n.applyCommentNG(nil)
+	n.seek(700*time.Millisecond, "comment")
+	check(0, 700)
+	n.setPlaybackRate(1)
+	stream.Play()
+	view.Frame()
+	check(500, 1200)
+}
+
+// Separate the worker's isolated DirectWrite work from UI time. Use a
+// completed batch to make its contents deterministic across revisions.
+// The real worker is asynchronous, can publish a prefix, and has a budget.
+func BenchmarkDanmakuPreparedStart(b *testing.B) {
+	if !ui.CanMeasureSystemTextApart() {
+		b.Skip("requires the isolated DirectWrite measurer")
+	}
+	rows, err := nativeComments(b.Context(), replayCommentRequest(b, commentReplayJSON(1200, 40, 112, "Unique")))
+	if err != nil {
+		b.Fatal(err)
+	}
+	cues := makeDanmakuCues(rows)
+	r := ui.Rect{W: 960, H: 540}
+	var worker, first time.Duration
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		var d danmakuOverlay
+		t := time.Now()
+		extent, closeMeasure := ui.MeasureSystemTextApart()
+		if extent == nil {
+			b.Fatal("no isolated shaper")
+		}
+		w := &danmakuStartWork{view: startView(r, 64, 36, 1, 26), started: t}
+		w.run(startMeasureKeys(cues, 0, nil), extent, func() bool { return true })
+		closeMeasure()
+		worker += time.Since(t)
+		batch := &danmakuStartBatch{entries: w.snapshot(), throughMS: startMetricsWindow.Milliseconds()}
+		rec := ui.NewRecorder(func(c *ui.Context) { d.drawWithStartMetrics(c, r, cues, 0, batch) }, ui.RecorderOptions{Width: 960, Height: 540})
+		t = time.Now()
+		rec.Frame(0)
+		first += time.Since(t)
+		rec.Close()
+		if w.published.Load() != startMetricsLimit || len(batch.entries) != 0 || len(d.active) != 133 {
+			b.Fatal("unexpected prepared opening", w.published.Load(), len(batch.entries), len(d.active))
+		}
+	}
+	b.ReportMetric(float64(worker)/float64(b.N)/1e6, "worker-ms")
+	b.ReportMetric(float64(first)/float64(b.N)/1e6, "ui-ms")
 }
