@@ -44,7 +44,7 @@ type savedPhase struct {
 	image   GlyphImage
 	scale   float32
 	offset  uint32
-	sourceW uint16 // nonzero for a verified shift of another image
+	sourceW uint16 // nonzero for a packed RGB image, possibly shifted
 	shift   int8
 }
 
@@ -172,9 +172,9 @@ func (h *labelCache) restore(s *System, k glyphKey, scale float32) (GlyphImage, 
 			h.stroke = make([]byte, size)
 		}
 		dst := h.stroke[:size]
-		row, stride := int(g.W)*4, int(old.sourceW)*4
+		row, stride := int(g.W)*4, packedStride(int(old.sourceW))
 		for i := range int(g.H) {
-			shiftCoverage(dst[i*row:][:row], pixels[i*stride:][:stride], int(old.shift))
+			unpackCoverage(dst[i*row:][:row], pixels[i*stride:][:stride], int(old.shift))
 		}
 		pixels = dst
 	}

@@ -26,21 +26,30 @@ func shiftedReference(src []byte, w, delta int) []byte {
 	return want
 }
 
-func TestShiftCoverage(t *testing.T) {
-	r := rand.New(rand.NewPCG(61, 789))
+func TestPackCoverage(t *testing.T) {
+	r := rand.New(rand.NewPCG(23, 124))
 	for w := 1; w <= 256; w++ {
-		src := make([]byte, 4*w)
-		for i := range src {
-			src[i] = byte(r.Uint32())
+		image := make([]byte, w*4)
+		for i := range image {
+			image[i] = byte(r.Uint32())
 		}
-		for size := max(1, w-2); size <= w+2; size++ {
-			for _, delta := range []int{-2, -1, 1, 2} {
-				got := bytes.Repeat([]byte{0x7b}, size*4)
-				shiftCoverage(got, src, delta)
-				if !bytes.Equal(got, shiftedReference(src, size, delta)) {
-					t.Fatalf("source width %d, target width %d, shift %d", w, size, delta)
+		orig := shiftedReference(image, w, 0)
+		p := bytes.Repeat([]byte{0xff}, packedStride(w))
+		if !packCoverage(p, orig) {
+			t.Fatal("pack", w)
+		}
+		for width := max(1, w-2); width <= w+1; width++ {
+			for delta := -2; delta <= 2; delta++ {
+				dst := bytes.Repeat([]byte{0x7b}, width*4)
+				unpackCoverage(dst, p, delta)
+				if !bytes.Equal(dst, shiftedReference(image, width, delta)) {
+					t.Fatal("reconstruction", w, width, delta)
 				}
 			}
+		}
+		orig[len(orig)-1] ^= 1
+		if packCoverage(p, orig) {
+			t.Fatal("failed alpha", w)
 		}
 	}
 }
@@ -82,6 +91,8 @@ func TestVerifiedSubpixelCache(t *testing.T) {
 	for i := range b.pix {
 		b.pix[i] = byte(i*43 + 17)
 	}
+	b.pix = shiftedReference(b.pix, b.w*b.h, 0)
+	original := bytes.Clone(b.pix)
 	c.record(key, 1, b)
 	var want []byte
 	for i := range b.h {
@@ -92,7 +103,7 @@ func TestVerifiedSubpixelCache(t *testing.T) {
 	k.subX = 2
 	b.w, b.pix = 6, bytes.Clone(want)
 	c.record(k, 1, b)
-	if len(c.pixels) != 60 || c.entries[k].sourceW != 5 {
+	if len(c.pixels) != packedStride(5)*3 || c.entries[k].sourceW != 5 {
 		t.Fatal("an exact shift should share storage")
 	}
 	if _, ok := h.restore(s, k, 1.001); ok {
@@ -102,19 +113,18 @@ func TestVerifiedSubpixelCache(t *testing.T) {
 		t.Fatal("inferred an unverified phase")
 	}
 
-	// A single alpha byte differs. It must be kept independently even
+	// A single alpha byte differs. It cannot be shared or packed, even
 	// though the RGB channels and bearings would permit the shift.
 	other := key
 	other.subX = 4
 	b.pix = b.pix[:0]
 	for i := range b.h {
-		b.pix = append(b.pix, shiftedReference(c.pixels[i*20:][:20], 6, -2)...)
+		b.pix = append(b.pix, shiftedReference(original[i*20:][:20], 6, -2)...)
 	}
 	b.pix[len(b.pix)-1] ^= 1
-	changed := bytes.Clone(b.pix)
 	c.record(other, 1, b)
 	clear(b.pix)
-	if len(c.pixels) != 60+len(changed) || c.entries[other].sourceW != 0 {
+	if _, ok := c.entries[other]; ok || len(c.pixels) != packedStride(5)*3 {
 		t.Fatal("accepted inexact alpha")
 	}
 	e := new(retryEngine)
@@ -123,25 +133,26 @@ func TestVerifiedSubpixelCache(t *testing.T) {
 	for _, item := range []struct {
 		k    glyphKey
 		want []byte
-	}{{k, want}, {other, changed}} {
+	}{{k, want}, {key, original}} {
 		g := s.Glyph(f, item.k.id, 1, float32(item.k.subX)/6, 0, true)
-		if e.calls != 0 || !g.OK || !g.Subpixel || !g.Thin || g.W != 6 || g.H != 3 || g.Left != -1 || g.Top != -7 {
+		stride := int(g.W) * 4
+		if e.calls != 0 || !g.OK || !g.Subpixel || !g.Thin || stride*b.h != len(item.want) || int(g.H) != b.h || g.Left != -1 || g.Top != -7 {
 			t.Fatalf("bad restored glyph %+v", g)
 		}
 		for y := range b.h {
 			off := ((int(g.Y)+y)*a.W + int(g.X)) * 4
-			if !bytes.Equal(a.Pix[off:][:24], item.want[y*24:][:24]) {
+			if !bytes.Equal(a.Pix[off:][:stride], item.want[y*stride:][:stride]) {
 				t.Fatalf("coverage changed at row %d", y)
 			}
 		}
 	}
 
 	large := bitmap{w: 256, h: 256, subpixel: true, pix: make([]byte, 256*256*4)}
-	for range 20 {
+	for range 25 {
 		key.id += 1
 		c.record(key, 1, large)
 	}
-	if len(c.entries) != 18 || len(c.pixels) > 4<<20 || cap(c.pixels) > 4<<20 {
+	if len(c.entries) != 2+(phaseBytes-packedStride(5)*3)/(packedStride(256)*256) || len(c.pixels) > 4<<20 || cap(c.pixels) > 4<<20 {
 		t.Fatalf("cache size %d, entries %d", len(c.pixels), len(c.entries))
 	}
 	// A position never seen before must go through the font engine. A
@@ -160,6 +171,8 @@ func TestVerifiedSubpixelCache(t *testing.T) {
 		}
 		clear(e.scratch[:])
 	}
+	clear(c.entries)
+	c.pixels = c.pixels[:0]
 	small := bitmap{w: 1, h: 1, pix: []byte{0, 0, 0, 0}, subpixel: true}
 	for range 4100 {
 		key.id++

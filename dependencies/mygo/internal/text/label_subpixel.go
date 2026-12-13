@@ -21,11 +21,27 @@ func (c *phaseCache) record(k glyphKey, scale float32, b bitmap) {
 	entry := savedPhase{image: image, scale: scale}
 	if k.subX < 6 && c.matchShift(k, &entry, b.pix) {
 		c.entries[k] = entry
-	} else if len(c.pixels)+len(b.pix) <= cap(c.pixels) {
-		entry.offset = uint32(len(c.pixels))
-		c.entries[k] = entry
-		c.pixels = append(c.pixels, b.pix...)
+		return
 	}
+	// Subpixel images normally store their mean coverage as alpha.
+	// Keep the RGB triples alone if the alpha bytes all agree. On
+	// failure render as usual without remembering an inexact image.
+	stride := packedStride(b.w)
+	size := stride * b.h
+	if len(c.pixels)+size > cap(c.pixels) {
+		return
+	}
+	entry.offset = uint32(len(c.pixels))
+	space := c.pixels[:len(c.pixels)+size]
+	dst := space[entry.offset:]
+	for y := range b.h {
+		if !packCoverage(dst[y*stride:][:stride], b.pix[4*y*b.w:][:4*b.w]) {
+			return
+		}
+	}
+	entry.sourceW = uint16(b.w)
+	c.pixels = space
+	c.entries[k] = entry
 }
 
 // ClearType can place a glyph at six positions per pixel. Two positions
@@ -41,7 +57,8 @@ func (c *phaseCache) matchShift(k glyphKey, e *savedPhase, data []byte) bool {
 			continue
 		}
 		ref, ok := c.entries[prev]
-		if !ok || ref.sourceW != 0 || ref.scale != e.scale || ref.image.H != e.image.H || ref.image.Top != e.image.Top {
+		if !ok || ref.shift != 0 || ref.sourceW == 0 || e.image.W > ref.sourceW+1 ||
+			ref.scale != e.scale || ref.image.H != e.image.H || ref.image.Top != e.image.Top {
 			continue
 		}
 		shift := 3*int(e.image.Left-ref.image.Left) + d/2
@@ -49,10 +66,10 @@ func (c *phaseCache) matchShift(k glyphKey, e *savedPhase, data []byte) bool {
 			continue
 		}
 		row := tmp[:int(e.image.W)*4]
-		src, stride := c.pixels[ref.offset:], int(ref.image.W)*4
+		src, stride := c.pixels[ref.offset:], packedStride(int(ref.sourceW))
 		match := true
 		for y := range int(e.image.H) {
-			shiftCoverage(row, src[y*stride:][:stride], shift)
+			unpackCoverage(row, src[y*stride:][:stride], shift)
 			if !bytes.Equal(row, data[y*len(row):][:len(row)]) {
 				match = false
 				break
@@ -66,38 +83,46 @@ func (c *phaseCache) matchShift(k glyphKey, e *savedPhase, data []byte) bool {
 	return false
 }
 
-// shiftCoverage reconstructs an RGBA row at a displacement of one or two
-// channels, with zero coverage beyond the source row. Each alpha is the
-// rounded mean of the three reconstructed channels.
-func shiftCoverage(dst, src []byte, delta int) {
-	if delta < 0 {
-		rgb := binary.LittleEndian.Uint32(src) << uint(-delta*8) & 0xffffff
-		binary.LittleEndian.PutUint32(dst, uint32(coverageAlpha(uint64(rgb))))
-		dst = dst[4:]
-		delta += 3
-	}
-	shift := uint(delta * 8)
-	const ones uint64 = 1<<32 | 1
-	keep := ones * (0xffffff >> shift)
-	moved := ones * ((1 << shift) - 1)
-	for len(dst) >= 8 && len(src) >= 12 {
-		a, b := binary.LittleEndian.Uint64(src), binary.LittleEndian.Uint64(src[4:])
-		rgb := a>>shift&keep | (b&moved)<<(24-shift)
-		binary.LittleEndian.PutUint64(dst, coverageAlpha(rgb))
-		src, dst = src[8:], dst[8:]
-	}
-	for len(dst) > 0 {
-		var pair uint64
-		if len(src) > 0 {
-			pair = uint64(binary.LittleEndian.Uint32(src) & 0xffffff)
-			src = src[4:]
-			if len(src) > 0 {
-				pair |= uint64(binary.LittleEndian.Uint32(src)) << 24
-			}
+// Leave two transparent channels on the left. The right margin must
+// cover a two-channel shift, one additional output pixel, and the last
+// pair's two-byte overread (seven bytes in total).
+func packedStride(w int) int { return 2 + 3*w + 8 }
+
+func packCoverage(dst, src []byte) bool {
+	clear(dst[:2])
+	clear(dst[len(dst)-8:])
+	dst = dst[2:]
+	for len(src) >= 8 {
+		pair := binary.LittleEndian.Uint64(src)
+		rgb := pair & 0x00ffffff00ffffff
+		if pair != coverageAlpha(rgb) {
+			return false
 		}
-		rgb := pair >> shift & 0xffffff
-		binary.LittleEndian.PutUint32(dst, uint32(coverageAlpha(rgb)))
-		dst = dst[4:]
+		binary.LittleEndian.PutUint64(dst, rgb&0xffffff|rgb>>8&0xffffff000000)
+		src, dst = src[8:], dst[6:]
+	}
+	if len(src) > 0 {
+		one := binary.LittleEndian.Uint32(src)
+		if one != uint32(coverageAlpha(uint64(one&0xffffff))) {
+			return false
+		}
+		binary.LittleEndian.PutUint32(dst, one&0xffffff)
+	}
+	return true
+}
+
+// Expand into a row up to one pixel wider, shifted by at most two channels.
+func unpackCoverage(dst, src []byte, shift int) {
+	src = src[2+shift:]
+	for len(dst) >= 8 {
+		pair := binary.LittleEndian.Uint64(src)
+		rgb := pair&0xffffff | (pair>>24&0xffffff)<<32
+		binary.LittleEndian.PutUint64(dst, coverageAlpha(rgb))
+		src, dst = src[6:], dst[8:]
+	}
+	if len(dst) > 0 {
+		one := binary.LittleEndian.Uint32(src) & 0xffffff
+		binary.LittleEndian.PutUint32(dst, uint32(coverageAlpha(uint64(one))))
 	}
 }
 
