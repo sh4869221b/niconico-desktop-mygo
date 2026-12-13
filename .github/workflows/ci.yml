@@ -85,6 +85,8 @@ jobs:
               if ($LASTEXITCODE) { throw "Failed replay $arm" }
               & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^Benchmark(CommentRequest|AnonymousCommentRequest|NativeCommentRebuild)$' '-test.benchtime=300ms' '-test.benchmem'
               if ($LASTEXITCODE) { throw "Failed rebuild $arm" }
+              & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkDanmakuFrame/(Moving|Unique|Long|Paused|Seek|ColdSeek)$' '-test.benchtime=250ms' '-test.benchmem'
+              if ($LASTEXITCODE) { throw "Failed overlay $arm" }
               & "$tmp/gpu-$arm.exe" '-test.run' '^TestGlyphRun' '-test.bench' '^BenchmarkClippedGlyphRuns$' '-test.benchtime=300ms' '-test.benchmem'
               if ($LASTEXITCODE) { throw "Failed glyph instance check $arm" }
             }

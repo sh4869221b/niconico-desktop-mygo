@@ -21,6 +21,7 @@ func TestDanmakuPaintMatchesTextElements(t *testing.T) {
 		{Body: "🧑‍💻 مرحبا\nabc", VposMs: 0, Commands: []string{"shita", "black"}},
 		{Body: "שלום مرحبا", VposMs: 900, Commands: []string{"small", "cyan"}},
 		{Body: "ABC\u2028  test e\u0301  ", VposMs: 1010},
+		{Body: strings.Repeat("i", 117), VposMs: 50, Commands: []string{"small", "yellow"}},
 		{Body: strings.Repeat("長い　", 15) + "\n固定", VposMs: 180, Commands: []string{"ue", "big", "#abcdef"}},
 	}
 	for i := range 30 {

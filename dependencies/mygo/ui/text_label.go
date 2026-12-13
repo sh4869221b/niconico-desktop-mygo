@@ -1,8 +1,10 @@
 package ui
 
 import (
+	"math"
 	"unicode"
 
+	"github.com/egoist/mygo/internal/scene"
 	"github.com/egoist/mygo/internal/text"
 )
 
@@ -63,6 +65,74 @@ func (labels TextLabels) Draw(p *Painter, r Rect, content string, font Font, fil
 	if !p.transform.Set {
 		p.opaque = p.covered(intersect(r, p.clip))
 	}
-	p.textForeground(l, r.X, r.Y, fill, textStyle{size: font.Size, strokeWidth: stroke.width, strokeColor: stroke.color}, nil)
+	if !p.paintCachedLabel(l, r, fill, stroke) {
+		p.textForeground(l, r.X, r.Y, fill, textStyle{size: font.Size, strokeWidth: stroke.width, strokeColor: stroke.color}, nil)
+	}
 	p.opaque = saved
+}
+
+// paintCachedLabel asks for both images under one lock, then emits the
+// same two runs as textForeground. Longer lines than fit in scratch and
+// any uncached label follow textForeground without a partial draw.
+func (p *Painter) paintCachedLabel(l *text.Layout, r Rect, fill Color, stroke TextStroke) bool {
+	if l == nil || len(l.Lines) != 1 || stroke.width <= 0 || stroke.color.A == 0 ||
+		p.transform.Set || p.inline != nil && (p.inline.first != nil || p.inline.world.Set) {
+		return false
+	}
+	line := &l.Lines[0]
+	if r.Y+line.Y > p.clip.Y+p.clip.H || r.Y+line.Y+line.Height < p.clip.Y {
+		return true
+	}
+	shade := text.ShadeOf(fill.R, fill.G, fill.B)
+	var scratch [64]text.LabelGlyph
+	glyphs, join := p.rt.text.CachedLabel(scratch[:], line, scene.Rect(r), scene.Rect(p.clip), p.scale, stroke.width, shade, p.opaque)
+	if glyphs == nil {
+		return false
+	}
+	begin := int32(len(p.s.Glyphs))
+	border := stroke.color.Alpha(p.opacity)
+	for i := range glyphs {
+		g := &glyphs[i]
+		if g.Stroke.OK {
+			p.s.Glyphs = append(p.s.Glyphs, p.labelGlyph(g, g.Stroke, border))
+		}
+	}
+	mid := int32(len(p.s.Glyphs))
+	if mid != begin {
+		p.add(scene.Op{Kind: scene.OpGlyphs, Start: begin, End: mid})
+	}
+	var run *glyphRun
+	if join {
+		run = &p.rt.glyphRun
+		run.ids, run.pens, run.glyphs = run.ids[:0], run.pens[:0], run.glyphs[:0]
+		run.scale = p.scale
+	}
+	color := fill.Alpha(p.opacity)
+	for i := range glyphs {
+		g := &glyphs[i]
+		if !g.Fill.OK {
+			continue
+		}
+		sg := p.labelGlyph(g, g.Fill, color)
+		if run != nil {
+			run.add(p, line.Glyphs[g.Index], g.Fill, g.Pen, sg, shade, g.Baseline)
+		} else {
+			p.s.Glyphs = append(p.s.Glyphs, sg)
+		}
+	}
+	if run != nil {
+		run.flush(p)
+	}
+	if end := int32(len(p.s.Glyphs)); end > mid {
+		p.add(scene.Op{Kind: scene.OpGlyphs, Start: mid, End: end})
+	}
+	return true
+}
+
+func (p *Painter) labelGlyph(g *text.LabelGlyph, gi text.GlyphImage, c Color) scene.Glyph {
+	return scene.Glyph{
+		X: float32(math.Floor(float64(g.Pen))) + gi.Left, Y: g.Baseline + gi.Top, W: float32(gi.W), H: float32(gi.H),
+		U: gi.X, V: gi.Y, UW: gi.W, VH: gi.H,
+		Color: c.scene(), Wide: p.glyphWide(c), Colored: gi.Colored, Subpixel: gi.Subpixel, Thin: gi.Thin,
+	}
 }

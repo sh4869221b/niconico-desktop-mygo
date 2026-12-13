@@ -344,8 +344,11 @@ func (s *System) Glyph(f *Font, id uint32, scale, x float32, shade Shade, opaque
 // their pixels. Text stroked under its fill (CSS's paint-order: stroke
 // fill) shows the half outside the glyph.
 func (s *System) StrokeGlyph(f *Font, id uint32, scale, x float32, shade Shade, opaque bool, width float32) GlyphImage {
-	w := min(max(width*16+0.5, 1), 128*16) // at most 128 pixels
-	return s.glyph(f, id, scale, x, shade, opaque, uint16(w), 0, (*System).rasterizeStroke)
+	return s.glyph(f, id, scale, x, shade, opaque, strokeKey(width), 0, (*System).rasterizeStroke)
+}
+
+func strokeKey(width float32) uint16 {
+	return uint16(min(max(width*16+0.5, 1), 128*16)) // at most 128 pixels
 }
 
 // ShadowGlyph returns the coverage mask of the glyph Glyph returns for the
