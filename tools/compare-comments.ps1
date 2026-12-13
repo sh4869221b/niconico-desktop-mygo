@@ -69,11 +69,15 @@ try {
     }
     if ($RenderD3D11) {
         $frames = @{}
-        foreach ($arm in 'base','head') {
+        foreach ($arm in 'base','repeat','head') {
+            $env:MYGO_REPLAY_TMP = $tmp
+            $env:MYGO_REPLAY_ARM = $arm
+            if ($arm -eq 'repeat') { $arm = 'base' }
             Write-Output "Direct3D comparison, $arm"
             $lines = & "$tmp/$arm.exe" '-test.run' '^TestDanmakuD3D11$' '-test.v'
             $lines
             if ($LASTEXITCODE) { throw "Failed D3D11 rendering $arm" }
+            if ($env:MYGO_REPLAY_ARM -eq 'repeat') { continue }
             $frames[$arm] = @($lines | Where-Object { $_ -match 'digest=' } | ForEach-Object { $_ -replace '^.*D3D11 ', '' })
         }
         if ($frames.base.Count -ne 18 -or ($frames.base -join '|') -cne ($frames.head -join '|')) {
