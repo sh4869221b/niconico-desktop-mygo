@@ -388,6 +388,7 @@ func (d *danmakuOverlay) paint(p *ui.Painter, bounds ui.Rect) {
 }
 
 func (d *danmakuOverlay) paintLabels(p *ui.Painter, r ui.Rect) {
+	labels := d.labels.Painter(p)
 	stroke := 2 * max(1, r.H/280)
 	dark, light := ui.NewTextStroke(stroke, ui.RGB(0, 0, 0)), ui.NewTextStroke(stroke, ui.RGB(255, 255, 255))
 	font := ui.Font{Family: "Arial", Weight: 700, Lang: "ja", LineHeight: 1.15}
@@ -409,7 +410,7 @@ func (d *danmakuOverlay) paintLabels(p *ui.Painter, r ui.Rect) {
 		}
 		font.Size = item.fontSize
 		box := ui.Rect{X: r.X + x, Y: r.Y + item.y, W: item.width + 0.5, H: item.height}
-		d.labels.Draw(p, box, item.body, font, color, border, fixed)
+		labels.Draw(box, item.body, font, color, border, fixed)
 	}
 }
 

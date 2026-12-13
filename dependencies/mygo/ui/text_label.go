@@ -34,9 +34,24 @@ func (labels TextLabels) Extent(content string, font Font, width float32, center
 	return layoutExtent(s.Layout(extentParams(content, font, width, centered)), centered)
 }
 
+// LabelPainter collects consecutive labels in the same clip during one
+// paint callback. Each glyph has its own color, so the stroke and fill
+// of one label can precede those of the next in a single scene operation.
+type LabelPainter struct {
+	p    *Painter
+	dir  Direction
+	last int
+}
+
+// Painter starts a group at the current clip. Use it only in this callback.
+func (labels TextLabels) Painter(p *Painter) LabelPainter {
+	return LabelPainter{p: p, dir: labels.dir}
+}
+
 // Draw paints a non-wrapping label with the same alignment, stroke and
 // glyph placement as a Text element. The caller clips the group of labels.
-func (labels TextLabels) Draw(p *Painter, r Rect, content string, font Font, fill Color, stroke TextStroke, centered bool) {
+func (labels *LabelPainter) Draw(r Rect, content string, font Font, fill Color, stroke TextStroke, centered bool) {
+	p := labels.p
 	params := text.Params{Text: content, Style: font.style(), KeepSpaces: true}
 	var l *text.Layout
 	if !centered && labels.dir != RightToLeft {
@@ -65,7 +80,8 @@ func (labels TextLabels) Draw(p *Painter, r Rect, content string, font Font, fil
 	if !p.transform.Set {
 		p.opaque = p.covered(intersect(r, p.clip))
 	}
-	if !p.paintCachedLabel(l, r, fill, stroke) {
+	if !labels.paintCachedLabel(l, r, fill, stroke) {
+		labels.last = 0
 		p.textForeground(l, r.X, r.Y, fill, textStyle{size: font.Size, strokeWidth: stroke.width, strokeColor: stroke.color}, nil)
 	}
 	p.opaque = saved
@@ -75,7 +91,8 @@ func (labels TextLabels) Draw(p *Painter, r Rect, content string, font Font, fil
 // the whole label before drawing so all strokes precede all fills, even on
 // a cache miss or when we run out of scratch and use textForeground.
 // Leave wide colors to the usual painter to record their scene indices.
-func (p *Painter) paintCachedLabel(l *text.Layout, r Rect, fill Color, stroke TextStroke) bool {
+func (labels *LabelPainter) paintCachedLabel(l *text.Layout, r Rect, fill Color, stroke TextStroke) bool {
+	p := labels.p
 	const capacity = 64
 	if l == nil || len(l.Lines) > capacity || stroke.width <= 0 || stroke.color.A == 0 ||
 		fill.wide.ok() || stroke.color.wide.ok() || p.transform.Set ||
@@ -107,10 +124,6 @@ func (p *Painter) paintCachedLabel(l *text.Layout, r Rect, fill Color, stroke Te
 			p.s.Glyphs = append(p.s.Glyphs, labelGlyph(g, &g.Stroke, border))
 		}
 	}
-	mid := int32(len(p.s.Glyphs))
-	if mid != begin {
-		p.add(scene.Op{Kind: scene.OpGlyphs, Start: begin, End: mid})
-	}
 	color := fill.Alpha(p.opacity).scene()
 	if !join {
 		for i := range glyphs {
@@ -140,8 +153,15 @@ func (p *Painter) paintCachedLabel(l *text.Layout, r Rect, fill Color, stroke Te
 			first = int(ends[i])
 		}
 	}
-	if end := int32(len(p.s.Glyphs)); end > mid {
-		p.add(scene.Op{Kind: scene.OpGlyphs, Start: mid, End: end})
+	if end := int32(len(p.s.Glyphs)); end > begin {
+		// Only extend our own last op, never across a new clip or
+		// another paint command.
+		if n := len(p.s.Ops); n > 0 && labels.last == n && p.s.Ops[n-1].End == begin {
+			p.s.Ops[n-1].End = end
+		} else {
+			p.add(scene.Op{Kind: scene.OpGlyphs, Start: begin, End: end})
+			labels.last = len(p.s.Ops)
+		}
 	}
 	return true
 }
