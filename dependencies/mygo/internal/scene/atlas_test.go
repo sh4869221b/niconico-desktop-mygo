@@ -3,6 +3,7 @@ package scene
 import (
 	"bytes"
 	"image"
+	"math/rand/v2"
 	"slices"
 	"testing"
 )
@@ -143,6 +144,54 @@ func TestAtlasGrowForMatchesSequentialDoubling(t *testing.T) {
 				!slices.Equal(got.shelves, want.shelves) || !slices.Equal(got.transient, want.transient) ||
 				got.bottom != want.bottom || got.top != want.top {
 				t.Fatalf("%d B/px, %+v: changed texture, shelf or renderer state", bpp, tc)
+			}
+		}
+	}
+}
+
+func TestRepackSourceRows(t *testing.T) {
+	rng := rand.New(rand.NewPCG(654, 123))
+	for _, bpp := range []int{1, 4} {
+		for trial := range 220 {
+			a := NewAtlas(bpp, 64+rng.IntN(64), 64+rng.IntN(64))
+			// Leave stale nonzero pixels, even in gaps that must be cleared.
+			for i := range a.Pix {
+				a.Pix[i] = byte(i*71 + i/257 + trial)
+			}
+			var rects []image.Rectangle
+			for j := range 250 {
+				w, h := 1+rng.IntN(15), 1+rng.IntN(17)
+				x, y, ok := a.Alloc(w, h)
+				if !ok {
+					continue
+				}
+				if j%4 <= trial%4 {
+					rects = append(rects, image.Rect(x, y, x+w, y+h))
+				}
+			}
+			if trial%7 == 0 {
+				rects = append(rects, image.Rect(2, 4, 11, 13), image.Rect(4, 6, 12, 14))
+			}
+			rng.Shuffle(len(rects), func(i, j int) { rects[i], rects[j] = rects[j], rects[i] })
+			before := slices.Clone(a.Pix)
+			gen := a.Generation()
+			pos, ok := a.Repack(rects)
+			if !ok {
+				if a.Generation() != gen || !bytes.Equal(before, a.Pix) {
+					t.Fatalf("changed failed repack %d", trial)
+				}
+				continue
+			}
+			want := make([]byte, len(a.Pix))
+			for i, r := range rects {
+				for row := range r.Dy() {
+					src := ((r.Min.Y+row)*a.W + r.Min.X) * a.BPP
+					dst := ((pos[i].Y+row)*a.W + pos[i].X) * a.BPP
+					copy(want[dst:], before[src:][:r.Dx()*a.BPP])
+				}
+			}
+			if !bytes.Equal(a.Pix, want) {
+				t.Fatalf("trial %d at %d B/px: changed texels or padding", trial, bpp)
 			}
 		}
 	}

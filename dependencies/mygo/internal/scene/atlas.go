@@ -251,33 +251,97 @@ func (a *Atlas) Repack(rects []image.Rectangle) ([]image.Point, bool) {
 		}
 		pos[i] = image.Pt(x, y)
 	}
-	// A dense frame can retain thousands of glyphs. Preserve their
-	// pixels in one buffer, in exactly the same order as rects and pos.
+	// A dense frame can retain thousands of glyphs. Use free rows as
+	// scratch when possible. Otherwise, keep one contiguous copy.
 	size := 0
 	for _, r := range rects {
 		size += r.Dx() * r.Dy() * a.BPP
 	}
-	saved := make([]byte, 0, size)
-	for _, r := range rects {
-		row := r.Dx() * a.BPP
-		for j := 0; j < r.Dy(); j++ {
-			src := ((r.Min.Y+j)*a.W + r.Min.X) * a.BPP
-			saved = append(saved, a.Pix[src:][:row]...)
+	if !a.compactRows(rects, order, pos, plan.bottom, size) {
+		saved := make([]byte, 0, size)
+		for _, r := range rects {
+			row := r.Dx() * a.BPP
+			for j := 0; j < r.Dy(); j++ {
+				src := ((r.Min.Y+j)*a.W + r.Min.X) * a.BPP
+				saved = append(saved, a.Pix[src:][:row]...)
+			}
 		}
-	}
-	clear(a.Pix)
-	for i, r := range rects {
-		row := r.Dx() * a.BPP
-		for j := 0; j < r.Dy(); j++ {
-			dst := ((pos[i].Y+j)*a.W + pos[i].X) * a.BPP
-			copy(a.Pix[dst:][:row], saved[:row])
-			saved = saved[row:]
+		clear(a.Pix)
+		for i, r := range rects {
+			row := r.Dx() * a.BPP
+			for j := 0; j < r.Dy(); j++ {
+				dst := ((pos[i].Y+j)*a.W + pos[i].X) * a.BPP
+				copy(a.Pix[dst:][:row], saved[:row])
+				saved = saved[row:]
+			}
 		}
 	}
 	a.shelves, a.bottom = plan.shelves, plan.bottom
 	a.ResetTransient()
 	a.changedAll()
 	return pos, true
+}
+
+// Try to use the bottom of this atlas as scratch. Each source shelf
+// is traversed from bottom right, so compaction into the tail cannot
+// overwrite pixels that have yet to be read. A second traversal uses
+// the same order to restore the rows at their new positions.
+func (a *Atlas) compactRows(rects []image.Rectangle, order []int, pos []image.Point, bottom, size int) bool {
+	cut := len(a.Pix) - size
+	if cut < bottom*a.W*a.BPP {
+		return false
+	}
+	slices.SortFunc(order, func(i, j int) int {
+		x, y := rects[i], rects[j]
+		return cmp.Or(cmp.Compare(y.Min.Y, x.Min.Y), cmp.Compare(y.Min.X, x.Min.X))
+	})
+	// Require nonoverlapping shelves. Fall back to a separate copy
+	// when the caller is repacking arbitrary subrectangles.
+	right, bottomEdge, shelfY := a.W, a.H, a.H
+	for _, i := range order {
+		r := rects[i]
+		if r.Min.Y != shelfY {
+			right, bottomEdge, shelfY = a.W, shelfY, r.Min.Y
+		}
+		if r.Max.X > right || r.Max.Y > bottomEdge {
+			return false
+		}
+		right = r.Min.X
+	}
+	for pass := range 2 {
+		if pass == 1 {
+			clear(a.Pix[:cut])
+		}
+		// Each shelf consists of rectangles with equal top edges, but
+		// their heights can differ. Walk physical rows, not whole glyphs.
+		tail := len(a.Pix)
+		for i := 0; i < len(order); {
+			first, h, y := i, 0, rects[order[i]].Min.Y
+			for i < len(order) && rects[order[i]].Min.Y == y {
+				h = max(h, rects[order[i]].Dy())
+				i++
+			}
+			for row := h - 1; row >= 0; row-- {
+				for _, k := range order[first:i] {
+					r := rects[k]
+					if row >= r.Dy() {
+						continue
+					}
+					width := r.Dx() * a.BPP
+					tail -= width
+					if pass == 0 {
+						src := ((r.Min.Y+row)*a.W + r.Min.X) * a.BPP
+						copy(a.Pix[tail:][:width], a.Pix[src:])
+					} else {
+						dst := ((pos[k].Y+row)*a.W + pos[k].X) * a.BPP
+						copy(a.Pix[dst:][:width], a.Pix[tail:])
+					}
+				}
+			}
+		}
+	}
+	clear(a.Pix[cut:])
+	return true
 }
 
 // Reset empties the atlas: every allocation becomes invalid.
