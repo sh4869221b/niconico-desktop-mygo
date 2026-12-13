@@ -21,15 +21,17 @@ func TestDanmakuD3D11(t *testing.T) {
 	for _, cfg := range []struct {
 		name, kind          string
 		step, burst, active int
+		width, height       int
 	}{
-		{"Normal", "Unique", 200, 0, 4537},
-		{"Opening", "CJK", 40, 112, 42101},
-		{"Dense", "Unique", 10, 0, 88655},
+		{"Normal", "Unique", 200, 0, 4537, 1280, 720},
+		{"Opening", "CJK", 40, 112, 42101, 1280, 720},
+		{"Dense", "Unique", 10, 0, 88655, 1280, 720},
+		{"OpeningFullHD", "CJK", 40, 112, 42101, 1920, 1080},
 	} {
 		t.Run(cfg.name, func(t *testing.T) {
 			runtime.LockOSThread()
 			defer runtime.UnlockOSThread()
-			const width, height = 1280, 720
+			width, height := cfg.width, cfg.height
 			renderer, err := ui.NewTestFrames(width, height)
 			if err != nil {
 				t.Fatal(err)
