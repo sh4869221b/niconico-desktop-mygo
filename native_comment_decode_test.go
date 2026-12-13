@@ -113,12 +113,12 @@ func FuzzStreamCommentRows(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		want, wantErr := bulkCommentRows(data, "sm9")
-		got, gotErr := streamCommentRows(data, "sm9")
-		if gotErr == errRepeatedCommentArray {
-			got, gotErr = bulkCommentRows(data, "sm9")
-		}
-		if !errors.Is(gotErr, wantErr) || !reflect.DeepEqual(got, want) {
-			t.Fatalf("bulk %v (%d rows), streamed %v (%d rows)", wantErr, len(want), gotErr, len(got))
+		mid := len(data) / 2
+		for _, parts := range []commentBlocks{{data}, {data[:mid], data[mid:]}} {
+			got, gotErr := parts.decode("sm9")
+			if !errors.Is(gotErr, wantErr) || !reflect.DeepEqual(got, want) {
+				t.Fatalf("bulk %v (%d rows), %d blocks %v (%d rows)", wantErr, len(want), len(parts), gotErr, len(got))
+			}
 		}
 	})
 }

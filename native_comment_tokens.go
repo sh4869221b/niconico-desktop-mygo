@@ -6,24 +6,40 @@ import (
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"io"
 	"strconv"
 	"strings"
 )
 
 // Leave the envelope and thread metadata to encoding/json. Their two arrays
 // share a retention budget, even when a thread has many filtered rows.
-func streamCommentRows(data []byte, videoID string) ([]timedComment, error) {
+func streamCommentRows(parts commentBlocks, videoID string) ([]timedComment, error) {
 	var envelope streamEnvelope[struct{ Threads commentThreads }]
 	threads := &envelope.Data.Threads
 	threads.scope = scopeForVideo(videoID)
 	// A brace count is only a capacity hint. Bound it for deeply nested
 	// metadata and strings containing braces. The decoder enforces the cap.
-	hint := min(nativeCommentLimit, len(data)/32, bytes.Count(data, []byte("}")))
+	var n, braces int
+	for _, data := range parts {
+		n += len(data)
+		braces += bytes.Count(data, []byte("}"))
+	}
+	hint := min(nativeCommentLimit, n/32, braces)
 	threads.rows = make([]timedComment, 0, hint)
 	// We discard the entire result on error. Validate as we consume it
 	// instead of pre-scanning the document and each nested array solely
 	// to report a v1 syntax error before any type error.
-	if err := jsonv2.Unmarshal(data, &envelope, json.DefaultOptionsV1(), json.ReportErrorsWithLegacySemantics(false)); err != nil {
+	var err error
+	if len(parts) == 1 {
+		err = jsonv2.Unmarshal(parts[0], &envelope, json.DefaultOptionsV1(), json.ReportErrorsWithLegacySemantics(false))
+	} else {
+		readers := make([]io.Reader, len(parts))
+		for i, part := range parts {
+			readers[i] = bytes.NewReader(part)
+		}
+		err = jsonv2.UnmarshalRead(io.MultiReader(readers...), &envelope, json.DefaultOptionsV1(), json.ReportErrorsWithLegacySemantics(false))
+	}
+	if err != nil {
 		if errors.Is(err, errRepeatedCommentArray) {
 			return nil, errRepeatedCommentArray
 		}

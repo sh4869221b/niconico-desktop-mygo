@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"slices"
 	"strings"
 
@@ -13,13 +15,88 @@ const nativeCommentLimit = 15000
 var errRepeatedCommentArray = errors.New("repeated comment array")
 
 func decodeNativeCommentRows(data []byte, videoID string) ([]timedComment, error) {
-	rows, err := streamCommentRows(data, videoID)
+	return commentBlocks{data}.decode(videoID)
+}
+
+// All bytes of one bounded response, kept until decoding succeeds.
+type commentBlocks [][]byte
+
+func (parts commentBlocks) decode(videoID string) ([]timedComment, error) {
+	rows, err := streamCommentRows(parts, videoID)
 	if err != errRepeatedCommentArray {
 		return rows, err
 	}
 	// encoding/json can merge repeated slices into their old elements,
 	// including rows already filtered out. Replay that uncommon shape.
-	return bulkCommentRows(data, videoID)
+	if len(parts) == 1 {
+		return bulkCommentRows(parts[0], videoID)
+	}
+	return bulkCommentRows(bytes.Join(parts, nil), videoID)
+}
+
+// Known lengths already need a single allocation. For chunked and
+// transparently decompressed responses keep the original blocks for
+// duplicate-array replay instead of also concatenating a full copy.
+func readCommentBlocks(r io.Reader, length int64) (commentBlocks, error) {
+	if length > 0 && length <= streamResponseLimit {
+		data, err := readBounded(r, length, streamResponseLimit)
+		if err != nil || len(data) > streamResponseLimit {
+			return nil, errStreamRead
+		}
+		return commentBlocks{data}, nil
+	}
+	const blockSize = 64 << 10
+	var blocks commentBlocks
+	total, size := 0, 1<<10
+	join := false
+	for {
+		block := make([]byte, min(size, streamResponseLimit+1-total))
+		n := 0
+		var err error
+		// ReadFull cannot distinguish an ordinary short final block
+		// from an unexpected EOF reported by the transport.
+		for n < len(block) && err == nil {
+			var count int
+			count, err = r.Read(block[n:])
+			n += count
+		}
+		total += n
+		if total > streamResponseLimit || err != nil && err != io.EOF {
+			return nil, errStreamRead
+		}
+		// A streaming decoder can grow to hold a whole token, including
+		// whitespace. When a sample has no clear string boundary, use
+		// contiguous input to avoid buffering a huge field twice.
+		if !join && n == len(block) && !hasJSONQuote(block[:min(n, 1024)]) {
+			join = true
+		}
+		if n > 0 || len(blocks) == 0 {
+			blocks = append(blocks, block[:n])
+		}
+		if err == io.EOF {
+			break
+		}
+		if join {
+			// Larger blocks reduce the number of copies for huge fields.
+			size = min(size*4, 256<<10)
+		} else {
+			size = min(size*4, blockSize)
+		}
+	}
+	if join && len(blocks) > 1 {
+		return commentBlocks{bytes.Join(blocks, nil)}, nil
+	}
+	return blocks, nil
+}
+
+// A hint for choosing storage only. JSON validation stays in the decoder.
+func hasJSONQuote(block []byte) bool {
+	for i := 1; i < len(block); i++ {
+		if block[i] == '"' && block[i-1] != '\\' {
+			return true
+		}
+	}
+	return false
 }
 
 func bulkCommentRows(data []byte, videoID string) ([]timedComment, error) {

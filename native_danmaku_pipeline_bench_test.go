@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
+	"io"
 	"net/http"
 	"runtime"
 	"slices"
@@ -64,9 +65,13 @@ func commentReplayJSON(count, step, burst int, variety string) string {
 }
 
 func replayCommentRequest(b testing.TB, data string) watchData {
+	return replayCommentTransport(b, func(*http.Request) (*http.Response, error) { return testResponse(200, data), nil })
+}
+
+func replayCommentTransport(b testing.TB, transport requestFunc) watchData {
 	previous := http.DefaultTransport
 	b.Cleanup(func() { http.DefaultTransport = previous })
-	http.DefaultTransport = requestFunc(func(*http.Request) (*http.Response, error) { return testResponse(200, data), nil })
+	http.DefaultTransport = transport
 	var w watchData
 	w.Video.ID = "sm9"
 	w.Comment.NVComment.Server = "https://nvcomment.nicovideo.jp"
@@ -79,16 +84,66 @@ func BenchmarkCommentRequest(b *testing.B)          { benchmarkRequest(b, "Uniqu
 func BenchmarkAnonymousCommentRequest(b *testing.B) { benchmarkRequest(b, "Anonymous") }
 
 // Extra post fields are common even though only four affect the overlay.
-func BenchmarkCommentMetadata(b *testing.B) {
+func replayCommentMetadata() string {
 	data := commentReplayJSON(nativeCommentLimit, 10, 112, "Unique")
-	raw := []byte(strings.ReplaceAll(data, `"isPremium":false`,
-		`"isPremium":false,"nicoruId":null,"source":"nicoru","score":0,"postedAt":"2020-03-10","sharedNgLevel":"NONE","isMyPost":false,"nicoruCount":0`))
+	return strings.ReplaceAll(data, `"isPremium":false`,
+		`"isPremium":false,"nicoruId":null,"source":"nicoru","score":0,"postedAt":"2020-03-10","sharedNgLevel":"NONE","isMyPost":false,"nicoruCount":0`)
+}
+
+func BenchmarkCommentMetadata(b *testing.B) {
+	raw := []byte(replayCommentMetadata())
 	b.ReportAllocs()
 	for b.Loop() {
 		rows, err := decodeNativeCommentRows(raw, "sm9")
 		if err != nil || len(rows) != nativeCommentLimit {
 			b.Fatal("incomplete metadata response", err)
 		}
+	}
+}
+
+// Limit the size of individual reads without adding any network delay.
+type commentReads struct{ io.Reader }
+
+func (r commentReads) Read(p []byte) (int, error) { return r.Reader.Read(p[:min(len(p), 913)]) }
+
+// The same player request with a known length, short reads, and extra
+// server metadata. The fixture and replacement transport are not timed.
+func BenchmarkCommentResponse(b *testing.B) {
+	for _, kind := range []string{"Small", "Known", "ShortReads", "Metadata", "Large"} {
+		b.Run(kind, func(b *testing.B) {
+			n := nativeCommentLimit
+			var data string
+			switch kind {
+			case "Small":
+				n = 1200
+				data = commentReplayJSON(n, 10, 112, "Unique")
+			case "Known", "ShortReads":
+				data = commentReplayJSON(n, 10, 112, "Unique")
+			case "Metadata":
+				data = replayCommentMetadata()
+			case "Large":
+				data = strings.ReplaceAll(replayCommentMetadata(), `"isPremium":false`, `"isPremium":false,"extra":"`+strings.Repeat("a", 232)+`"`)
+			}
+			w := replayCommentTransport(b, func(*http.Request) (*http.Response, error) {
+				r := testResponse(200, data)
+				r.ContentLength = -1
+				if kind == "Known" {
+					r.ContentLength = int64(len(data))
+				}
+				if kind == "ShortReads" {
+					r.Body = io.NopCloser(commentReads{r.Body})
+				}
+				return r, nil
+			})
+			b.SetBytes(int64(len(data)))
+			b.ReportAllocs()
+			for b.Loop() {
+				rows, err := nativeComments(b.Context(), w)
+				if err != nil || len(rows) != n || rows[0].VposMs != 0 || rows[n-1].VposMs != int64(n-112)*10 {
+					b.Fatal("incomplete response", err)
+				}
+			}
+		})
 	}
 }
 

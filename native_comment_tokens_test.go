@@ -65,7 +65,7 @@ func TestCommandBlocksPreserveRowsAndRepeatedFields(t *testing.T) {
 	}
 	data.WriteString(`]}]`)
 	raw := largeCommentResponse(data.String(), 200)
-	got, err := streamCommentRows(raw, "sm9")
+	got, err := streamCommentRows(commentBlocks{raw}, "sm9")
 	want, refErr := bulkCommentRows(raw, "sm9")
 	if err != nil || refErr != nil || !reflect.DeepEqual(got, want) {
 		t.Fatal("commands changed across blocks or repeated fields", err, refErr)
