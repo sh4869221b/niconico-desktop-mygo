@@ -172,14 +172,14 @@ func (a *Atlas) Grow() bool {
 }
 
 // GrowRows adds shelves without changing the width or moving bitmaps.
-// At a thousand rows the texture can already be several MiB, so add
-// three quarters of its height to limit retained space and full uploads.
+// Grow large coverage masks by three quarters. The four-channel atlas
+// needs the full step to avoid another upload of all its subpixel phases.
 func (a *Atlas) GrowRows() bool {
 	if a.H >= MaxAtlasSize {
 		return false
 	}
 	extra := a.H
-	if a.H >= 1024 {
+	if a.BPP == 1 && a.H >= 1024 {
 		extra = 3 * a.H / 4
 	}
 	return a.grow(a.W, min(a.H+extra, MaxAtlasSize))
