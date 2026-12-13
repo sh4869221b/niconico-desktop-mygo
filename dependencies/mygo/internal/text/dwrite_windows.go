@@ -1739,7 +1739,7 @@ func (e *dwrite) glyph(f *Font, id uint32, scale, dx float32, _ Shade, subpixel 
 		}
 		return bitmap{left: int(r.left), top: int(r.top), w: w, h: h, pix: pix, subpixel: true}
 	}
-	alpha := e.alpha(a, r)
+	alpha := e.alpha(a, r, e.glyphPixels(w*h))
 	if alpha == nil {
 		return bitmap{}
 	}
@@ -1750,33 +1750,62 @@ func (e *dwrite) glyph(f *Font, id uint32, scale, dx float32, _ Shade, subpixel 
 // turn.
 func (e *dwrite) join() bool { return false }
 
+// The atlas copies an engine bitmap before requesting another. Reuse
+// that storage for ordinary glyphs, keeping large one-offs out of it.
+func (e *dwrite) glyphPixels(n int) []byte {
+	if n > 256<<10 {
+		return make([]byte, n)
+	}
+	if cap(e.scratch) < n {
+		e.scratch = make([]byte, n)
+	}
+	return e.scratch[:n]
+}
+
 // subpixels returns the ClearType coverage of an analyzed run's pixels in
 // r, red, green, blue and their mean for each, at the system's ClearType
 // level: none (0) is the mean of the three.
 func (e *dwrite) subpixels(a uintptr, r dwRect) []byte {
 	w, h := int(r.right-r.left), int(r.bottom-r.top)
-	n := 3 * w * h
-	if cap(e.scratch) < n {
-		e.scratch = make([]byte, n)
-	}
-	buf := e.scratch[:n]
-	if failed(call(a, glyphsCreateAlphaTexture, textureClearType3x1, uintptr(unsafe.Pointer(&r)), uintptr(unsafe.Pointer(&buf[0])), uintptr(n))) {
+	pix := e.glyphPixels(4 * w * h)
+	if failed(call(a, glyphsCreateAlphaTexture, textureClearType3x1, uintptr(unsafe.Pointer(&r)), uintptr(unsafe.Pointer(&pix[0])), uintptr(3*w*h))) {
 		return nil
 	}
-	out := make([]byte, 4*w*h)
-	level := min(max(e.clearLevel, 0), 1)
-	for i := range w * h {
-		c := buf[3*i : 3*i+3]
-		if e.bgr {
-			c = []byte{c[2], c[1], c[0]}
+	expandSubpixels(pix, min(max(e.clearLevel, 0), 1), e.bgr)
+	return pix
+}
+
+// Expand RGB to RGBA backwards. Read the current triple before
+// overwriting it, leaving all triples still to be read untouched.
+func expandSubpixels(pix []byte, level float32, bgr bool) {
+	// Full strength keeps each channel. The mean of three bytes
+	// never lands exactly on a rounding tie.
+	if level == 1 {
+		for i := len(pix)/4 - 1; i >= 0; i-- {
+			data := pix[3*i:][:3]
+			r, g, b := data[0], data[1], data[2]
+			if bgr {
+				r, b = b, r
+			}
+			out := pix[4*i:][:4]
+			out[0], out[1], out[2] = r, g, b
+			out[3] = uint8((uint16(r) + uint16(g) + uint16(b) + 1) / 3)
 		}
-		mean := (float32(c[0]) + float32(c[1]) + float32(c[2])) / 3
-		for k := range 3 {
-			out[4*i+k] = uint8(mean + (float32(c[k])-mean)*level + 0.5)
-		}
-		out[4*i+3] = uint8(mean + 0.5)
+		return
 	}
-	return out
+	for i := len(pix)/4 - 1; i >= 0; i-- {
+		data := pix[3*i:][:3]
+		r, g, b := data[0], data[1], data[2]
+		if bgr {
+			r, b = b, r
+		}
+		out := pix[4*i:][:4]
+		mean := (float32(r) + float32(g) + float32(b)) / 3
+		out[0] = uint8(mean + (float32(r)-mean)*level + 0.5)
+		out[1] = uint8(mean + (float32(g)-mean)*level + 0.5)
+		out[2] = uint8(mean + (float32(b)-mean)*level + 0.5)
+		out[3] = uint8(mean + 0.5)
+	}
 }
 
 // isThin reports whether a face is of a family whose strokes are too thin
@@ -1931,9 +1960,11 @@ func (e *dwrite) texture(mode uintptr, clearType bool) uintptr {
 }
 
 // alpha returns the coverage of an analyzed run's pixels in r.
-func (e *dwrite) alpha(a uintptr, r dwRect) []byte {
+func (e *dwrite) alpha(a uintptr, r dwRect, out []byte) []byte {
 	w, h := int(r.right-r.left), int(r.bottom-r.top)
-	out := make([]byte, w*h)
+	if out == nil {
+		out = make([]byte, w*h)
+	}
 	if e.factory2 != 0 || e.aliased {
 		if failed(call(a, glyphsCreateAlphaTexture, textureAliased1x1, uintptr(unsafe.Pointer(&r)), uintptr(unsafe.Pointer(&out[0])), uintptr(len(out)))) {
 			return nil
@@ -1941,10 +1972,9 @@ func (e *dwrite) alpha(a uintptr, r dwRect) []byte {
 		return out
 	}
 	n := 3 * w * h
-	if cap(e.scratch) < n {
-		e.scratch = make([]byte, n)
-	}
-	buf := e.scratch[:n]
+	// out may share the scratch. Read three bytes before writing
+	// their mean to the first of them or earlier in the buffer.
+	buf := e.glyphPixels(n)
 	if failed(call(a, glyphsCreateAlphaTexture, textureClearType3x1, uintptr(unsafe.Pointer(&r)), uintptr(unsafe.Pointer(&buf[0])), uintptr(n))) {
 		return nil
 	}
@@ -1987,7 +2017,8 @@ func (e *dwrite) colorGlyph(run *dwGlyphRun, dx float32) (bitmap, bool) {
 		if !ok {
 			continue
 		}
-		alpha := e.alpha(a, r)
+		// Keep this layer until all layers have been composited.
+		alpha := e.alpha(a, r, nil)
 		release(a)
 		if alpha == nil {
 			continue

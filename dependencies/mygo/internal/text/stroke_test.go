@@ -147,3 +147,31 @@ func BenchmarkCommentStrokes(b *testing.B) {
 		})
 	}
 }
+
+// Measure drawing a glyph that missed both the atlas and the retry cache.
+func BenchmarkCommentGlyphBitmap(b *testing.B) {
+	s := New()
+	defer s.CloseEngine()
+	style := Style{Family: "Arial", Size: 52, Weight: 700, Lang: "ja", LineHeight: 1.15}
+	l := s.Layout(Params{Text: "弾幕テスト漢字あ日様野良猫！abc#0123456", Style: style})
+	glyphs := l.Lines[0].Glyphs
+	if len(glyphs) == 0 {
+		b.Skip("no system glyphs available")
+	}
+	for _, mode := range []string{"Mask", "Subpixel"} {
+		b.Run(mode, func(b *testing.B) {
+			eng := s.engine()
+			subpixel := mode == "Subpixel"
+			count, i := 0, 0
+			for b.Loop() {
+				g := glyphs[i%len(glyphs)]
+				m := eng.glyph(g.Font, g.ID, 1, float32(i%6)/6, 0, subpixel)
+				if m.subpixel {
+					count++
+				}
+				i++
+			}
+			b.ReportMetric(float64(count)/float64(b.N), "subpixel/op")
+		})
+	}
+}
