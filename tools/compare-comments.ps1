@@ -67,11 +67,132 @@ try {
     }
     Write-Output 'All 50 frame hashes and active counts match.'
 
-    # Separate glyph storage changes from DirectWrite recommendation reuse.
+    # Compare UpdateSubresource on the same glyph pixels per frame.
+    # Each strategy gets a separate device. Rotate the first device used.
+    # This measures the CPU call on the runner, not the hardware GPU.
+    $scene = (Resolve-Path 'dependencies/mygo/internal/scene/atlas.go').Path
+    $render = (Resolve-Path 'dependencies/mygo/internal/gpu/d3d11/offscreen.go').Path
+    $test = (Resolve-Path 'native_danmaku_d3d11_windows_test.go').Path
+    $src = (Get-Content -Raw $scene).Replace('type Atlas struct {', 'type Atlas struct { StudyPlan int;')
+    $src = $src.Replace('var bands [32]image.Rectangle', 'var pool [32]image.Rectangle; bands := pool[:max(1,min(32,a.StudyPlan))]')
+    $src = $src.Replace('area, n := 0, 0', 'if a.StudyPlan > 32 {bands=a.compact(bands,recent,union)}; area, n := 0, 0')
+    $src += @'
+
+func (a *Atlas) compact(bands,recent []image.Rectangle, union image.Rectangle) []image.Rectangle {
+    if a.StudyPlan == 128 {
+        clear(bands)
+        for _,r:=range recent {
+            j:=(r.Min.Y-union.Min.Y)*len(bands)/union.Dy()
+            bands[j]=bands[j].Union(r)
+        }
+        return bands
+    }
+    cost:=func(r image.Rectangle) int{return r.Dx()*r.Dy()*a.BPP}
+    out:=bands[:0]
+    for _,r:=range bands {
+        if r.Empty(){continue}
+        if len(out)>0 {
+            prev:=&out[len(out)-1]
+            both:=prev.Union(r)
+            if cost(both)<=cost(*prev)+cost(r)+4096{*prev=both;continue}
+        }
+        out=append(out,r)
+    }
+    return out
+}
+'@
+    $src | Set-Content "$tmp/study-atlas.go"
+    $src = Get-Content -Raw $render
+    $src += @'
+
+func (f *Frames) StudyUpload(s *scene.Scene, plan int) error {
+    r:=f.r
+    s.MaskAtlas.StudyPlan, s.ColorAtlas.StudyPlan = plan,plan
+    if err := r.syncAtlas(&r.mask, s.MaskAtlas, formatR8Unorm); err != nil {return err}
+    return r.syncAtlas(&r.color, s.ColorAtlas, formatR8G8B8A8Unorm)
+}
+'@
+    $src | Set-Content "$tmp/study-render.go"
+    $src = Get-Content -Raw $test
+    $src += @'
+
+func BenchmarkD3D11Transfers(b *testing.B) {
+    runtime.LockOSThread()
+    defer runtime.UnlockOSThread()
+    now:=replayClock(b)
+    w:=replayCommentRequest(b,commentReplayJSON(1200,40,112,"CJK"))
+    rows,err:=nativeComments(b.Context(),w)
+    if err!=nil{b.Fatal(err)}
+    stream,err:=ui.NewVideoPlayer(danmakuTestVideo{image.NewRGBA(image.Rect(0,0,64,36))})
+    if err!=nil{b.Fatal(err)}
+    defer stream.Close()
+    n:=&nativePlayer{stream:stream,recorded:true,showComments:true,stagedComments:&nativeCommentData{rows:rows,cues:makeDanmakuCues(rows)}}
+    p:=&playerWindow{native:n}
+    app:=&browser{player:p}
+    rec:=ui.NewRecorder(func(c *ui.Context){app.drawPlayer(p,c)},ui.RecorderOptions{Width:1280,Height:720})
+    defer rec.Close()
+    frame:=rec.Frame(0)
+    mask,color:=frame.MaskAtlas, frame.ColorAtlas
+    mv,cv,mg,cg:=mask.Version(),color.Version(),mask.Generation(),color.Generation()
+    plans:=[...]int{1,8,16,32,64,128}
+    var elapsed [len(plans)]time.Duration
+    var bytes [len(plans)]int64
+    var calls [len(plans)]int
+    var upload [len(plans)]func()error
+    for j,plan:=range plans {
+        renderer,err:=ui.NewTestFrames(1280,720)
+        if err!=nil{b.Fatal(err)}
+        defer renderer.Release()
+        upload[j]=func()error{return renderer.StudyUpload(frame,plan)}
+        if err:=upload[j]();err!=nil{b.Fatal(err)}
+        if j==0{b.Logf("Transfer adapter %q",renderer.Name())}
+    }
+    bursts,active:=0,0
+    for i:=1;i<=300;i++ {
+        frame=rec.Frame(time.Duration(i)*time.Second/60)
+        active+=len(n.danmaku.active)
+        burst:=mg==mask.Generation() && cg==color.Generation() && (mask.Version()-mv>32||color.Version()-cv>32)
+        if burst{bursts++}
+        for k:=range plans{
+            j:=(i+k)%len(plans)
+            start:=now()
+            err:=upload[j]()
+            spent:=now()-start
+            if err!=nil {b.Fatal(err)}
+            if burst {
+                elapsed[j]+=spent
+                r,full:=mask.Changes(mg,mv)
+                bytes[j]+=textureUpdateBytes(r,full,len(mask.Pix),mask.BPP)
+                calls[j]+=countTransfers(r,full)
+                r,full=color.Changes(cg,cv)
+                bytes[j]+=textureUpdateBytes(r,full,len(color.Pix),color.BPP)
+                calls[j]+=countTransfers(r,full)
+            }
+        }
+        mv,cv,mg,cg=mask.Version(),color.Version(),mask.Generation(),color.Generation()
+    }
+    if active!=42101||bursts==0{b.Fatal(active,bursts)}
+    for j,plan:=range plans{
+        b.Logf("Burst plan=%d frames=%d us=%d bytes=%d calls=%d",plan,bursts,elapsed[j].Microseconds(),bytes[j],calls[j])
+    }
+}
+'@
+    $src | Set-Content "$tmp/study-test.go"
+    $ov = @{}
+    $ov[$scene] = "$tmp/study-atlas.go"
+    $ov[$render] = "$tmp/study-render.go"
+    $ov[$test] = "$tmp/study-test.go"
+    @{Replace=$ov} | ConvertTo-Json | Set-Content "$tmp/upload.json"
+    go test -mod=readonly -buildvcs=false "-overlay=$tmp/upload.json" -tags mygo_danmaku_render -c -o "$tmp/transfer.exe" .
+    if ($LASTEXITCODE) { throw 'Cannot compile transfer probe' }
+    & "$tmp/transfer.exe" '-test.run' '^$' '-test.bench' '^BenchmarkD3D11Transfers$' '-test.benchtime=1x' '-test.count=9' '-test.v'
+    if ($LASTEXITCODE) { throw 'Cannot run transfer probe' }
+
+    # Use the same tests with the compact cue index before and after
+    # caching lane entry times, and the older per-cue author field.
     $steps = [ordered]@{
-        pair     = '742060630f70e4f3960b16e469b51e3119080f3d'
-        previous = 'aaaf8c259413930b0b0b1fab3382e8c2bbe6b384'
-        scratch  = 'd40cdd30aa27d0a1290db23f8d0ba2fa5356bfa1'
+        pair = '742060630f70e4f3960b16e469b51e3119080f3d'
+        previous = '38a4fe2ae5228605125017681d7dfb538f273db2'
     }
     foreach ($arm in $steps.Keys) {
         $revision = $steps[$arm]
@@ -82,34 +203,26 @@ try {
         if ($LASTEXITCODE) { throw "Cannot export $revision" }
         tar -xf "$tmp/$arm.tar" -C "$tmp/$arm"
         if ($LASTEXITCODE) { throw "Cannot unpack $revision" }
-        Copy-Item dependencies/mygo/internal/text/stroke_test.go "$tmp/$arm/dependencies/mygo/internal/text/"
+        Copy-Item native_danmaku_pipeline_bench_test.go "$tmp/$arm/"
+        Copy-Item dependencies/mygo/internal/gpu/glyph_test.go "$tmp/$arm/dependencies/mygo/internal/gpu/"
         Push-Location "$tmp/$arm"
         try {
             go test -mod=readonly -buildvcs=false -tags mygo_danmaku_render -c -o "$tmp/$arm.exe" .
             if ($LASTEXITCODE) { throw "Cannot compile $revision" }
-            go test -mod=readonly -buildvcs=false -c -o "$tmp/text-$arm.exe" github.com/egoist/mygo/internal/text
-            if ($LASTEXITCODE) { throw "Cannot compile text for $revision" }
+            go test -mod=readonly -buildvcs=false -c -o "$tmp/gpu-$arm.exe" github.com/egoist/mygo/internal/gpu
+            if ($LASTEXITCODE) { throw "Cannot compile GPU tests $revision" }
         } finally { Pop-Location }
     }
-    go test -mod=readonly -buildvcs=false -c -o "$tmp/text-head.exe" github.com/egoist/mygo/internal/text
-    if ($LASTEXITCODE) { throw 'Cannot compile text tests' }
-    foreach ($arm in 'pair','previous','head') {
-        Write-Output "Profile paused seek for $arm"
-        & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentRebuild/Seek$' '-test.benchtime=7s' '-test.benchmem' "-test.cpuprofile=$tmp/seek-$arm.pprof"
-        if ($LASTEXITCODE) { throw "Cannot profile $arm" }
-        go tool pprof -top -nodecount=28 "$tmp/$arm.exe" "$tmp/seek-$arm.pprof"
-        if ($LASTEXITCODE) { throw "Cannot inspect $arm" }
-        go tool pprof -top -cum -nodecount=30 "$tmp/$arm.exe" "$tmp/seek-$arm.pprof"
-        if ($LASTEXITCODE) { throw "Cannot inspect $arm" }
-    }
-    $order = @('previous','scratch','head')
+    $order = @('pair','previous','head')
     foreach ($pair in 1..7) {
         foreach ($arm in $order) {
             Write-Output "Cache $pair, $arm"
-            & "$tmp/text-$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkCommentGlyphBitmap$' '-test.benchtime=300ms' '-test.benchmem'
-            if ($LASTEXITCODE) { throw "Failed raster comparison $arm" }
-            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentReplay/(Normal|Opening|Dense)/(CJK|Unique)$' '-test.benchtime=1x' '-test.benchmem'
-            if ($LASTEXITCODE) { throw "Failed playback comparison $arm" }
+            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^Benchmark(DanmakuLanes|DanmakuSeekLanes)$' '-test.benchtime=180ms' '-test.benchmem'
+            if ($LASTEXITCODE) { throw "Failed lane comparison $arm" }
+            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentRebuild/(Seek|NG)$' '-test.benchtime=350ms' '-test.benchmem'
+            if ($LASTEXITCODE) { throw "Failed seek comparison $arm" }
+            & "$tmp/gpu-$arm.exe" '-test.run' '^TestGlyphRun' '-test.bench' '^BenchmarkClippedGlyph(Runs|Start)$' '-test.benchtime=240ms' '-test.benchmem'
+            if ($LASTEXITCODE) { throw "Failed clipped glyph comparison $arm" }
         }
         $order = @($order[1],$order[2],$order[0])
     }
@@ -124,9 +237,11 @@ try {
             if ($LASTEXITCODE) { throw "Failed rebuild $arm" }
             & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^Benchmark(CommentLoad|CommentPreparation)$' '-test.benchtime=250ms' '-test.benchmem'
             if ($LASTEXITCODE) { throw "Failed comment preparation $arm" }
+            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^Benchmark(DanmakuLanes|DanmakuSeekLanes)$' '-test.benchtime=180ms' '-test.benchmem'
+            if ($LASTEXITCODE) { throw "Failed lane comparison $arm" }
             & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkDanmakuFrame/(Moving|Unique|Long|Paused|Seek|ColdSeek)$' '-test.benchtime=250ms' '-test.benchmem'
             if ($LASTEXITCODE) { throw "Failed overlay $arm" }
-            & "$tmp/gpu-$arm.exe" '-test.run' '^TestGlyphRun' '-test.bench' '^BenchmarkClippedGlyphRuns$' '-test.benchtime=300ms' '-test.benchmem'
+            & "$tmp/gpu-$arm.exe" '-test.run' '^TestGlyphRun' '-test.bench' '^BenchmarkClippedGlyph(Runs|Start)$' '-test.benchtime=300ms' '-test.benchmem'
             if ($LASTEXITCODE) { throw "Failed glyph instance check $arm" }
         }
     }
