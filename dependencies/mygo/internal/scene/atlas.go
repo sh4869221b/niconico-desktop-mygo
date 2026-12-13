@@ -171,13 +171,18 @@ func (a *Atlas) Grow() bool {
 	return a.grow(min(a.W*2, MaxAtlasSize), min(a.H*2, MaxAtlasSize))
 }
 
-// GrowRows doubles only the height. It preserves the same bitmap
-// positions as Grow while adding one atlas of space instead of three.
+// GrowRows adds shelves without changing the width or moving bitmaps.
+// At a thousand rows the texture can already be several MiB, so add
+// three quarters of its height to limit retained space and full uploads.
 func (a *Atlas) GrowRows() bool {
 	if a.H >= MaxAtlasSize {
 		return false
 	}
-	return a.grow(a.W, min(a.H*2, MaxAtlasSize))
+	extra := a.H
+	if a.H >= 1024 {
+		extra = 3 * a.H / 4
+	}
+	return a.grow(a.W, min(a.H+extra, MaxAtlasSize))
 }
 
 func (a *Atlas) grow(w, h int) bool {

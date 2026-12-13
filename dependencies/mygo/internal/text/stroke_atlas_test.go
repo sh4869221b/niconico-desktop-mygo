@@ -85,6 +85,24 @@ func TestSubpixelAtlasGrowthNeedsOutlinedText(t *testing.T) {
 	}
 }
 
+func TestGrowingLabelAtlasKeepsPixelsAndMaximum(t *testing.T) {
+	a := scene.NewAtlas(4, 64, 1024)
+	x, y, ok := a.Alloc(1, 1)
+	if !ok {
+		t.Fatal("fixture does not fit")
+	}
+	a.Put(x, y, 1, 1, []byte{17, 0, 0, 255}, 4)
+	for _, h := range []int{1792, 3136, scene.MaxAtlasSize} {
+		gen := a.Generation()
+		if !a.GrowRows() || a.W != 64 || a.H != h || a.Generation() == gen || a.Pix[4*(y*a.W+x)] != 17 {
+			t.Fatalf("unexpected atlas after growth to %d rows", h)
+		}
+	}
+	if a.GrowRows() {
+		t.Fatal("height limit changed")
+	}
+}
+
 func TestGlyphHintsRespectCollisionsAndEviction(t *testing.T) {
 	s := newSystem()
 	s.EnableGlyphHints()
