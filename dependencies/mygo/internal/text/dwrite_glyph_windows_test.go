@@ -148,7 +148,7 @@ func BenchmarkCommentShape(b *testing.B) {
 func TestDirectWriteExpandSubpixels(t *testing.T) {
 	// All byte values, including equal channels, and rows that do not end
 	// on word boundaries. Compare to writing into a separate zeroed RGBA buffer.
-	for _, count := range []int{0, 1, 2, 13, 65537} {
+	for _, count := range []int{0, 1, 2, 3, 4, 6, 7, 8, 9, 13, 14, 15, 16, 65537} {
 		src := make([]byte, 3*count)
 		for i := range count {
 			src[3*i], src[3*i+1], src[3*i+2] = byte(i), byte(i>>8), byte(i*37+i>>8)

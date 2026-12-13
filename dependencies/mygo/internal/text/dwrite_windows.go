@@ -1925,17 +1925,23 @@ func expandSubpixels(pix []byte, level float32, bgr bool) {
 		const ones uint64 = 1<<32 | 1
 		const mask = ones * 255
 		n := len(pix) / 4
-		for i := n - 2; i >= 0; i -= 2 {
-			pair := binary.LittleEndian.Uint64(pix[3*i:])
-			rgb := pair&0xffffff | (pair>>24&0xffffff)<<32
-			if bgr {
-				rgb = rgb&(mask<<8) | (rgb&mask)<<16 | (rgb >> 16 & mask)
+		if n >= 2 {
+			// Shrink both windows from the end. Each read consumes
+			// six input bytes, each write produces eight output bytes.
+			src, dst := pix[:3*n+2], pix
+			for len(src) >= 8 {
+				pair := binary.LittleEndian.Uint64(src[len(src)-8:])
+				rgb := pair&0xffffff | (pair>>24&0xffffff)<<32
+				if bgr {
+					rgb = rgb&(mask<<8) | (rgb&mask)<<16 | (rgb >> 16 & mask)
+				}
+				sum := (rgb & mask) + (rgb >> 8 & mask) + (rgb >> 16 & mask) + ones
+				// For 0..766 this divides by 3 exactly, rounding down:
+				// 3*683 = 2049, so the error is less than 1/3 in each lane.
+				mean := sum * 683 >> 11 & mask
+				binary.LittleEndian.PutUint64(dst[len(dst)-8:], rgb|mean<<24)
+				src, dst = src[:len(src)-6], dst[:len(dst)-8]
 			}
-			sum := (rgb & mask) + (rgb >> 8 & mask) + (rgb >> 16 & mask) + ones
-			// For 0..766 this divides by 3 exactly, rounding down:
-			// 3*683 = 2049, so the error is less than 1/3 in each lane.
-			mean := sum * 683 >> 11 & mask
-			binary.LittleEndian.PutUint64(pix[4*i:], rgb|mean<<24)
 		}
 		if n%2 != 0 {
 			if bgr {
