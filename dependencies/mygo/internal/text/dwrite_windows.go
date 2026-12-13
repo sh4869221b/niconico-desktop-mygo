@@ -4,6 +4,7 @@ package text
 
 import (
 	"cmp"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"hash/maphash"
@@ -1816,15 +1817,28 @@ func expandSubpixels(pix []byte, level float32, bgr bool) {
 	// Full strength keeps each channel. The mean of three bytes
 	// never lands exactly on a rounding tie.
 	if level == 1 {
-		for i := len(pix)/4 - 1; i >= 0; i-- {
-			data := pix[3*i:][:3]
-			r, g, b := data[0], data[1], data[2]
+		// Expand two RGB triples in parallel in two 32-bit lanes.
+		// The two extra bytes of the load are within the RGBA output.
+		const ones uint64 = 1<<32 | 1
+		const mask = ones * 255
+		n := len(pix) / 4
+		for i := n - 2; i >= 0; i -= 2 {
+			pair := binary.LittleEndian.Uint64(pix[3*i:])
+			rgb := pair&0xffffff | (pair>>24&0xffffff)<<32
 			if bgr {
-				r, b = b, r
+				rgb = rgb&(mask<<8) | (rgb&mask)<<16 | (rgb >> 16 & mask)
 			}
-			out := pix[4*i:][:4]
-			out[0], out[1], out[2] = r, g, b
-			out[3] = uint8((uint16(r) + uint16(g) + uint16(b) + 1) / 3)
+			sum := (rgb & mask) + (rgb >> 8 & mask) + (rgb >> 16 & mask) + ones
+			// For 0..766 this divides by 3 exactly, rounding down:
+			// 3*683 = 2049, so the error is less than 1/3 in each lane.
+			mean := sum * 683 >> 11 & mask
+			binary.LittleEndian.PutUint64(pix[4*i:], rgb|mean<<24)
+		}
+		if n%2 != 0 {
+			if bgr {
+				pix[0], pix[2] = pix[2], pix[0]
+			}
+			pix[3] = uint8((uint16(pix[0]) + uint16(pix[1]) + uint16(pix[2]) + 1) / 3)
 		}
 		return
 	}
