@@ -149,11 +149,9 @@ func benchmarkNativeCommentReplay(b *testing.B, width, height int) {
 		{"Opening", 40, 112, 133, 207, 42101},
 		{"Dense", 10, 0, 86, 386, 88655},
 	} {
-		varieties := []string{"Repeated", "Unique"}
-		if cfg.name == "Opening" {
-			varieties = append(varieties, "CJK")
-		}
-		for _, label := range varieties {
+		// Distinguish varied lines that reuse digits from lines that
+		// keep bringing new CJK glyphs into the atlases.
+		for _, label := range []string{"Repeated", "Unique", "CJK"} {
 			b.Run(cfg.name+"/"+label, func(b *testing.B) {
 				w := replayCommentRequest(b, commentReplayJSON(1200, cfg.step, cfg.burst, label))
 				now := replayClock(b)

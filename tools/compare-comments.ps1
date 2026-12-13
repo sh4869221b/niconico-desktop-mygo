@@ -76,7 +76,286 @@ try {
     }
     $layouts = $null
     $expected = $null
-    $checks = if ($FullHD) { 16 } else { 9 }
+    $checks = if ($FullHD) { 20 } else { 11 }
+    # Check changes to glyph emission independently, without changing the charged clock.
+    $path = (Resolve-Path 'dependencies/mygo/ui/text_label.go').Path
+    $orig = (Get-Content $path -Raw).Replace("`r`n","`n")
+    $order = @('previous','scratch','write','append','head')
+    foreach ($arm in $order) {
+        if ($arm -eq 'head') { continue }
+        $src=$orig
+        if ($arm -in 'previous','write') {
+$before = @'
+type LabelPainter struct {
+	p       *Painter
+	dir     Direction
+	last    int
+	scratch [64]text.LabelGlyph // reused within this callback only
+}
+
+// Painter starts a group at the current clip. Use it only in this callback.
+func (labels TextLabels) Painter(p *Painter) LabelPainter {
+	return LabelPainter{p: p, dir: labels.dir}
+}
+
+// ReserveGlyphs leaves room for a batch of labels. The estimate counts
+// the outline and fill separately. Additional glyphs grow as usual.
+func (labels *LabelPainter) ReserveGlyphs(n int) {
+'@
+$after = @'
+type LabelPainter struct {
+	p    *Painter
+	dir  Direction
+	last int
+}
+
+// Painter starts a group at the current clip. Use it only in this callback.
+func (labels TextLabels) Painter(p *Painter) LabelPainter {
+	return LabelPainter{p: p, dir: labels.dir}
+}
+
+// ReserveGlyphs leaves room for a batch of labels. The estimate counts
+// the outline and fill separately. Additional glyphs grow as usual.
+func (labels LabelPainter) ReserveGlyphs(n int) {
+'@
+        $before = $before.Replace("`r`n","`n")
+        if (!$src.Contains($before)) { throw "Missing source for $arm" }
+        $src = $src.Replace($before,$after.Replace("`r`n","`n"))
+$before = @'
+const capacity = len(labels.scratch)
+	if l == nil || len(l.Lines) > capacity || stroke.width <= 0 || stroke.color.A == 0 ||
+		fill.wide.ok() || stroke.color.wide.ok() || p.transform.Set ||
+		p.inline != nil && (p.inline.first != nil || p.inline.world.Set) {
+		return false
+	}
+	shade := text.ShadeOf(fill.R, fill.G, fill.B)
+	scratch := &labels.scratch
+'@
+$after = @'
+const capacity = 64
+	if l == nil || len(l.Lines) > capacity || stroke.width <= 0 || stroke.color.A == 0 ||
+		fill.wide.ok() || stroke.color.wide.ok() || p.transform.Set ||
+		p.inline != nil && (p.inline.first != nil || p.inline.world.Set) {
+		return false
+	}
+	shade := text.ShadeOf(fill.R, fill.G, fill.B)
+	var scratch [capacity]text.LabelGlyph
+'@
+        $before = $before.Replace("`r`n","`n")
+        if (!$src.Contains($before)) { throw "Missing source for $arm" }
+        $src = $src.Replace($before,$after.Replace("`r`n","`n"))
+        }
+        if ($arm -in 'previous','scratch') {
+$before = @'
+border := stroke.color.Alpha(p.opacity).scene()
+	color := fill.Alpha(p.opacity).scene()
+	// Write to the existing scene storage. Some glyphs have only an
+	// outline at the clip edge, or neither pass for a space.
+	dst := slices.Grow(p.s.Glyphs, 2*len(glyphs))
+	n := len(dst)
+	dst = dst[:n+2*len(glyphs)]
+	for i := range glyphs {
+		g := &glyphs[i]
+		if g.Stroke.OK {
+			setLabelGlyph(&dst[n], g, &g.Stroke, border)
+			n++
+		}
+	}
+	if !join {
+		for i := range glyphs {
+			g := &glyphs[i]
+			if g.Fill.OK {
+				setLabelGlyph(&dst[n], g, &g.Fill, color)
+				n++
+			}
+		}
+	}
+	p.s.Glyphs = dst[:n]
+	if join {
+		run := &p.rt.glyphRun
+		run.ids, run.pens, run.glyphs = run.ids[:0], run.pens[:0], run.glyphs[:0]
+		run.scale = p.scale
+		// Overlapping fills can join only within a line. The glyph indices
+		// used by the joiner are also relative to that line.
+		first := 0
+		for i := range l.Lines {
+			line := &l.Lines[i]
+			for j := first; j < int(ends[i]); j++ {
+				g := &glyphs[j]
+				if !g.Fill.OK {
+					continue
+				}
+				var sg scene.Glyph
+				setLabelGlyph(&sg, g, &g.Fill, color)
+				run.add(p, line.Glyphs[g.Index], g.Fill, g.Pen, sg, shade, g.Baseline)
+			}
+			run.flush(p)
+			first = int(ends[i])
+		}
+	}
+	if end := int32(len(p.s.Glyphs)); end > begin {
+		// Only extend our own last op, never across a new clip or
+		// another paint command.
+		if n := len(p.s.Ops); n > 0 && labels.last == n && p.s.Ops[n-1].End == begin {
+			p.s.Ops[n-1].End = end
+		} else {
+			p.add(scene.Op{Kind: scene.OpGlyphs, Start: begin, End: end})
+			labels.last = len(p.s.Ops)
+		}
+	}
+	return true
+}
+
+// Write every field, including the unused transform and wide color.
+// A different paint operation may have occupied this slot last frame.
+func setLabelGlyph(dst *scene.Glyph, g *text.LabelGlyph, gi *text.GlyphImage, c scene.Color) {
+	dst.Transform = scene.Affine{}
+	dst.Wide = 0
+	dst.X = float32(math.Floor(float64(g.Pen))) + gi.Left
+	dst.Y = g.Baseline + gi.Top
+	dst.W = float32(gi.W)
+	dst.H = float32(gi.H)
+	dst.U, dst.V, dst.UW, dst.VH = gi.X, gi.Y, gi.W, gi.H
+	dst.Color, dst.Colored, dst.Subpixel, dst.Thin = c, gi.Colored, gi.Subpixel, gi.Thin
+}
+'@
+$after = @'
+border := stroke.color.Alpha(p.opacity).scene()
+	for i := range glyphs {
+		g := &glyphs[i]
+		if g.Stroke.OK {
+			p.s.Glyphs = append(p.s.Glyphs, labelGlyph(g, &g.Stroke, border))
+		}
+	}
+	color := fill.Alpha(p.opacity).scene()
+	if !join {
+		for i := range glyphs {
+			g := &glyphs[i]
+			if g.Fill.OK {
+				p.s.Glyphs = append(p.s.Glyphs, labelGlyph(g, &g.Fill, color))
+			}
+		}
+	} else {
+		run := &p.rt.glyphRun
+		run.ids, run.pens, run.glyphs = run.ids[:0], run.pens[:0], run.glyphs[:0]
+		run.scale = p.scale
+		// Overlapping fills can join only within a line. The glyph indices
+		// used by the joiner are also relative to that line.
+		first := 0
+		for i := range l.Lines {
+			line := &l.Lines[i]
+			for j := first; j < int(ends[i]); j++ {
+				g := &glyphs[j]
+				if !g.Fill.OK {
+					continue
+				}
+				sg := labelGlyph(g, &g.Fill, color)
+				run.add(p, line.Glyphs[g.Index], g.Fill, g.Pen, sg, shade, g.Baseline)
+			}
+			run.flush(p)
+			first = int(ends[i])
+		}
+	}
+	if end := int32(len(p.s.Glyphs)); end > begin {
+		// Only extend our own last op, never across a new clip or
+		// another paint command.
+		if n := len(p.s.Ops); n > 0 && labels.last == n && p.s.Ops[n-1].End == begin {
+			p.s.Ops[n-1].End = end
+		} else {
+			p.add(scene.Op{Kind: scene.OpGlyphs, Start: begin, End: end})
+			labels.last = len(p.s.Ops)
+		}
+	}
+	return true
+}
+
+func labelGlyph(g *text.LabelGlyph, gi *text.GlyphImage, c scene.Color) scene.Glyph {
+	return scene.Glyph{
+		X: float32(math.Floor(float64(g.Pen))) + gi.Left, Y: g.Baseline + gi.Top, W: float32(gi.W), H: float32(gi.H),
+		U: gi.X, V: gi.Y, UW: gi.W, VH: gi.H,
+		Color: c, Colored: gi.Colored, Subpixel: gi.Subpixel, Thin: gi.Thin,
+	}
+}
+'@
+        $before = $before.Replace("`r`n","`n")
+        if (!$src.Contains($before)) { throw "Missing source for $arm" }
+        $src = $src.Replace($before,$after.Replace("`r`n","`n"))
+        }
+        if ($arm -eq 'append') {
+$before = @'
+// Write to the existing scene storage. Some glyphs have only an
+	// outline at the clip edge, or neither pass for a space.
+	dst := slices.Grow(p.s.Glyphs, 2*len(glyphs))
+	n := len(dst)
+	dst = dst[:n+2*len(glyphs)]
+	for i := range glyphs {
+		g := &glyphs[i]
+		if g.Stroke.OK {
+			setLabelGlyph(&dst[n], g, &g.Stroke, border)
+			n++
+		}
+	}
+	if !join {
+		for i := range glyphs {
+			g := &glyphs[i]
+			if g.Fill.OK {
+				setLabelGlyph(&dst[n], g, &g.Fill, color)
+				n++
+			}
+		}
+	}
+	p.s.Glyphs = dst[:n]
+'@
+$after = @'
+// Write to the existing scene storage. Some glyphs have only an
+	// outline at the clip edge, or neither pass for a space.
+	dst := p.s.Glyphs
+	for i := range glyphs {
+		g := &glyphs[i]
+		if g.Stroke.OK {
+			dst = append(dst, scene.Glyph{})
+			setLabelGlyph(&dst[len(dst)-1], g, &g.Stroke, border)
+		}
+	}
+	if !join {
+		for i := range glyphs {
+			g := &glyphs[i]
+			if g.Fill.OK {
+				dst = append(dst, scene.Glyph{})
+				setLabelGlyph(&dst[len(dst)-1], g, &g.Fill, color)
+			}
+		}
+	}
+	p.s.Glyphs = dst
+'@
+        $before = $before.Replace("`r`n","`n")
+        if (!$src.Contains($before)) { throw "Missing source for $arm" }
+        $src = $src.Replace($before,$after.Replace("`r`n","`n"))
+        }
+        $src | Set-Content "$tmp/$arm.go"
+        $map=@{}
+        $map[$path]="$tmp/$arm.go"
+        @{ Replace=$map } | ConvertTo-Json | Set-Content "$tmp/$arm.json"
+        go test -mod=readonly -buildvcs=false "-overlay=$tmp/$arm.json" -tags mygo_danmaku_render -c -o "$tmp/$arm.exe" .
+        if ($LASTEXITCODE) { throw "Cannot build $arm" }
+    }
+    $ref=$null
+    foreach ($pair in 1..9) {
+        foreach ($arm in $order) {
+            Write-Output "GlyphWrites $pair, $arm"
+            $lines = & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentReplay$/(Normal|Opening|Dense)$/Unique$' '-test.benchtime=1x' '-test.benchmem'
+            $lines
+            if ($LASTEXITCODE) { throw "Cannot replay $arm" }
+            $counts = @($lines | Where-Object { $_ -match 'frame-counts=' } | ForEach-Object { $_ -replace '^.*frame-counts=', '' })
+            if ($null -eq $ref) { $ref = $counts -join '|' }
+            if ($counts.Count -ne 3 -or ($counts -join '|') -cne $ref) {
+                throw "Different playback counts in $arm, pair $pair"
+            }
+            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkDanmakuFrame$/(Moving|Unique|Paused|Long|Seek)$' '-test.benchtime=200ms' '-test.benchmem'
+            if ($LASTEXITCODE) { throw "Cannot draw $arm" }
+        }
+        $order = @($order[2..4]) + @($order[0..1])
+    }
     # Compare cache choices with the same glyph and layout inputs.
     $ov=@{}
     $file = (Resolve-Path 'dependencies/mygo/internal/text/label_phases.go').Path
@@ -398,7 +677,7 @@ func TestSmallPressureCache(t *testing.T) {
     if ($LASTEXITCODE) { throw 'Cannot build pressure variants' }
     go test -mod=readonly -buildvcs=false "-overlay=$tmp/pressure.json" -c -o "$tmp/pressure-text.exe" github.com/egoist/mygo/internal/text
     if ($LASTEXITCODE) { throw 'Cannot build pressure test' }
-    $order = @('previous','head','one','two','three','fast','small','large','first','packed')
+    $order = @('previous','packed','head')
     foreach ($arm in $order) {
         & "$tmp/pressure-text.exe" '-test.run' '^Test(ShiftCoverage|SmallPressureCache|PressurePacking)' "-pressure=$arm"
         if ($LASTEXITCODE) { throw "Failed shifted bitmap coverage $arm" }
@@ -409,7 +688,8 @@ func TestSmallPressureCache(t *testing.T) {
         if ($LASTEXITCODE) { throw "Failed retained heap comparison $arm" }
     }
     $reference = $null
-    foreach ($pair in 1..7) {
+    $denseCounts = $null
+    foreach ($pair in 1..9) {
         foreach ($arm in $order) {
             Write-Output "Pressure $pair, $arm"
             $flags = @('-test.run','^$','-test.bench','^BenchmarkNativeCommentReplay(FullHD)?$/Opening/CJK$','-test.benchtime=1x','-test.benchmem')
@@ -422,8 +702,18 @@ func TestSmallPressureCache(t *testing.T) {
             if ($tallies.Count -ne 2 -or ($tallies -join '|') -cne $reference) {
                 throw "Different playback counts in $arm, pair $pair"
             }
+            $dense = @('-test.run','^$','-test.bench','^BenchmarkNativeCommentReplay$/Dense/CJK$','-test.benchtime=1x','-test.benchmem')
+            if ($arm -eq 'head') { $lines = & "$tmp/head.exe" @dense }
+            else { $lines = & "$tmp/pressure.exe" @dense "-pressure=$arm" }
+            $lines
+            if ($LASTEXITCODE) { throw "Failed dense replay under atlas pressure $arm" }
+            $tallies = @($lines | Where-Object { $_ -match 'frame-counts=' } | ForEach-Object { $_ -replace '^.*frame-counts=', '' })
+            if ($null -eq $denseCounts) { $denseCounts = $tallies -join '|' }
+            if ($tallies.Count -ne 1 -or ($tallies -join '|') -cne $denseCounts) {
+                throw "Different dense counts in $arm, pair $pair"
+            }
         }
-        $order = @($order[3..9]) + @($order[0..2])
+        $order = @($order[1], $order[2], $order[0])
     }
     foreach ($round in 1..$Rounds) {
         $order = if ($round % 2) { 'base','head' } else { 'head','base' }
@@ -475,7 +765,7 @@ func TestSmallPressureCache(t *testing.T) {
         $scenes = 3
         if ($FullHD) {
             $draw = '^TestDanmakuD3D11$'
-            $scenes = 4
+            $scenes = 5
         }
         # Alternate up to three unmodified runs on the same device.
         # Each draw also synchronizes a full offscreen readback. Exclude

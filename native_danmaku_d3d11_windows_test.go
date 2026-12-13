@@ -24,6 +24,7 @@ var renderScenes = []replayScene{
 	{"Normal", "Unique", 200, 0, 4537, 1280, 720},
 	{"Opening", "CJK", 40, 112, 42101, 1280, 720},
 	{"Dense", "Unique", 10, 0, 88655, 1280, 720},
+	{"DenseCJK", "CJK", 10, 0, 88655, 1280, 720},
 	{"OpeningFullHD", "CJK", 40, 112, 42101, 1920, 1080},
 }
 
