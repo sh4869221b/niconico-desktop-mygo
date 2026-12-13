@@ -266,6 +266,7 @@ func (n *nativePlayer) installComments(blocked map[commentAuthor]bool) {
 		n.stagedComments = nil
 		n.allComments, n.allCues, n.commentNotice = data.rows, data.cues, data.notice
 		n.filteredCues = nil
+		clear(n.danmaku.layouts) // row indices belong to one response
 		if w := n.startMetrics; w != nil && w.source != data {
 			n.cancelStartMetrics()
 		}

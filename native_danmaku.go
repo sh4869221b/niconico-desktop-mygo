@@ -148,6 +148,7 @@ type commentBox struct {
 	start, end    int64
 	width, height float32
 	y             float32
+	row           uint16 // original row, stable across NG edits
 }
 
 func (c commentBox) x(at int64, areaWidth float32) float32 {
@@ -289,8 +290,12 @@ type danmakuOverlay struct {
 }
 
 func (d *danmakuOverlay) invalidateLayout() {
-	d.prewarm.reset()
 	clear(d.layouts)
+	d.rebuildLanes()
+}
+
+func (d *danmakuOverlay) rebuildLanes() {
+	d.prewarm.reset()
 	d.layoutDirty = true
 }
 
@@ -330,9 +335,15 @@ func (d *danmakuOverlay) drawWithStartMetrics(ctx *ui.Context, r ui.Rect, commen
 		}
 		d.metricsScaleChanged = false
 	}
+	var held []ui.LabelLayout
 	if resized || d.layoutDirty || ms < d.last || ms-d.last >= scrollLifetime {
 		d.prewarm.reset()
 		d.layoutDirty = false
+		// Smaller bursts usually fit in the shared text cache. Avoid a
+		// separate row index for ordinary seeks and font changes.
+		if d.height == r.H && len(d.active) >= 1024 {
+			held = d.liveLayouts(ms)
+		}
 		d.width, d.height = r.W, r.H
 		d.lanes.reset(r.H)
 		clear(d.active)
@@ -373,13 +384,16 @@ func (d *danmakuOverlay) drawWithStartMetrics(ctx *ui.Context, r ui.Rect, commen
 		if width <= 0 || height <= 0 {
 			continue
 		}
-		box := commentBox{start: c.start, end: c.end, width: width, height: height}
+		box := commentBox{row: c.row, start: c.start, end: c.end, width: width, height: height}
 		box.y = d.lanes.place(box, style.position, r.W, r.H)
 		if c.end > ms {
 			if len(d.active) == 0 || c.end < d.nextExpiry {
 				d.nextExpiry = c.end
 			}
 			d.active = append(d.active, drawnComment{box, c.body, m.fontSize, style})
+			if int(c.row) < len(held) && layout == (ui.LabelLayout{}) {
+				layout = held[c.row]
+			}
 			d.layouts = append(d.layouts, layout)
 		}
 	}
@@ -392,6 +406,30 @@ func (d *danmakuOverlay) drawWithStartMetrics(ctx *ui.Context, r ui.Rect, commen
 		d.drawLabels = d.paint
 	}
 	ui.Box(ctx).Absolute().Left(r.X).Top(r.Y).Size(r.W, r.H).IgnoreInput(true).AccessHidden(true).Draw(d.drawLabels)
+}
+
+// Shared text cache eviction can otherwise reshape a whole large burst
+// on a small seek or NG edit. Carry only the layouts still alive at ms
+// into this rebuild. Coordinates and lanes are always calculated anew.
+func (d *danmakuOverlay) liveLayouts(ms int64) []ui.LabelLayout {
+	maxRow := -1
+	for i := range d.active {
+		c := &d.active[i]
+		if c.start <= ms && ms < c.end && d.layouts[i] != (ui.LabelLayout{}) {
+			maxRow = max(maxRow, int(c.row))
+		}
+	}
+	if maxRow < 0 {
+		return nil
+	}
+	held := make([]ui.LabelLayout, maxRow+1)
+	for i := range d.active {
+		c := &d.active[i]
+		if c.start <= ms && ms < c.end && int(c.row) < len(held) {
+			held[c.row] = d.layouts[i]
+		}
+	}
+	return held
 }
 
 // reserveBurst avoids repeated growth and copying when a frame admits

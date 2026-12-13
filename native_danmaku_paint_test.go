@@ -66,6 +66,54 @@ func TestDanmakuBurstGrowsForAdmittedLabelsOnly(t *testing.T) {
 	}
 }
 
+func TestDanmakuLargeRebuildUsesOriginalRows(t *testing.T) {
+	// More distinct labels than fit in the shared text cache.
+	rows := make([]timedComment, 4200)
+	block := commentAuthor{ID: "a"}
+	for i := range rows {
+		rows[i] = timedComment{Body: fmt.Sprintf("row%d", i), author: commentAuthor{ID: "b"}}
+		if i%17 == 0 {
+			rows[i].author = block
+		}
+		if i%9 == 0 {
+			rows[i].Commands = []string{"ue"}
+		}
+	}
+	n := &nativePlayer{showComments: true, allComments: rows, allCues: makeDanmakuCues(rows)}
+	n.applyCommentNG(nil)
+	d := &n.danmaku
+	ms := int64(1000)
+	rec := ui.NewRecorder(func(c *ui.Context) {
+		d.draw(c, ui.Rect{W: 640, H: 360}, n.comments, ms)
+	}, ui.RecorderOptions{Width: 640, Height: 360})
+	defer rec.Close()
+	rec.Frame(0)
+	if len(d.active) != len(rows) || slices.Contains(d.layouts, ui.LabelLayout{}) {
+		t.Fatal("missing initial layouts")
+	}
+	held := make([]ui.LabelLayout, len(rows))
+	for i, item := range d.active {
+		held[item.row] = d.layouts[i]
+	}
+	ms = 500
+	n.applyCommentNG(map[commentAuthor]bool{block: true})
+	rec.Frame(time.Second)
+	if len(d.active) != len(n.commentRows) || len(d.active) == len(rows) {
+		t.Fatal("NG did not filter the active burst")
+	}
+	for i, item := range d.active {
+		if rows[item.row].author == block || rows[item.row].Body != item.body || d.layouts[i] != held[item.row] {
+			t.Fatalf("wrong layout or author at %d, row %d", i, item.row)
+		}
+	}
+	n.applyCommentNG(map[commentAuthor]bool{block: true, {ID: "b"}: true})
+	for _, layout := range d.layouts {
+		if layout != (ui.LabelLayout{}) {
+			t.Fatal("kept layouts after blocking all comments")
+		}
+	}
+}
+
 // Use one tester and blank frames between captures so glyphs have the
 // same device origin, font state and backdrop. Cover saturation, trailing
 // spaces, paragraph direction, clipping, resize, seeks and font changes.

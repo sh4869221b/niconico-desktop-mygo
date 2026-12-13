@@ -527,7 +527,14 @@ func BenchmarkNativeCommentLimit(b *testing.B) {
 			}
 			cues := makeDanmakuCues(rows)
 			now := replayClock(b)
-			var first, next time.Duration
+			var first, next, seek, filter, restore time.Duration
+			blocked := map[commentAuthor]bool{{ID: "1"}: true}
+			remaining := 0
+			for _, r := range rows {
+				if !blocked[r.author] {
+					remaining++
+				}
+			}
 			glyphs := 0
 			b.ReportAllocs()
 			b.ResetTimer()
@@ -556,6 +563,31 @@ func BenchmarkNativeCommentLimit(b *testing.B) {
 					b.Fatal("incomplete simultaneous burst", a, len(n.danmaku.active), len(n.commentRows), n.danmaku.last)
 				}
 				glyphs += g + len(frame.Glyphs)
+				// Report overlapping seeks and NG edits separately from
+				// the timed first two frames and their allocations.
+				stream.Pause()
+				rec.Frame(time.Second) // settle pause before advancing the recorder clock
+				at := now()
+				n.seek(500*time.Millisecond, "comment")
+				rec.Frame(2 * time.Second)
+				seek += now() - at
+				if len(n.danmaku.active) != nativeCommentLimit || n.danmaku.last != 500 {
+					b.Fatal("backward seek lost visible cues", n.danmaku.last, len(n.danmaku.active), stream.Position(), stream.Paused())
+				}
+				at = now()
+				n.applyCommentNG(blocked)
+				rec.Frame(3 * time.Second)
+				filter += now() - at
+				if remaining == nativeCommentLimit || len(n.danmaku.active) != remaining || len(n.commentRows) != remaining {
+					b.Fatal("incorrect NG count")
+				}
+				at = now()
+				n.applyCommentNG(nil)
+				rec.Frame(4 * time.Second)
+				restore += now() - at
+				if !stream.Paused() || n.danmaku.last != 500 || len(n.danmaku.active) != nativeCommentLimit {
+					b.Fatal("NG restore changed playback or visible cues")
+				}
 				for i, c := range cues {
 					got := n.danmaku.active[i]
 					if got.body != c.body || got.style != c.style || got.start != c.start || got.end != c.end {
@@ -567,6 +599,9 @@ func BenchmarkNativeCommentLimit(b *testing.B) {
 			}
 			b.ReportMetric(float64(first)/1e6/float64(b.N), "first-ms")
 			b.ReportMetric(float64(next)/1e6/float64(b.N), "next-ms")
+			b.ReportMetric(float64(seek)/1e6/float64(b.N), "seek-ms")
+			b.ReportMetric(float64(filter)/1e6/float64(b.N), "filter-ms")
+			b.ReportMetric(float64(restore)/1e6/float64(b.N), "restore-ms")
 			b.ReportMetric(float64(glyphs)/float64(b.N*2), "glyphs/frame")
 		})
 	}
