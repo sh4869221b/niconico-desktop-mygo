@@ -2,7 +2,7 @@
 # All comment responses and video frames are synthetic. No login, network
 # playback or installed app is required. On Windows, -RenderD3D11 also
 # draws the full sequences in a hidden window, using WARP if necessary.
-# -FullHD repeats the 720p player scenarios at 1920x1080.
+# -FullHD repeats the player scenarios at 1920x1080 and tests 15,000 simultaneous comments.
 param(
     [ValidateRange(1, 99)][int]$Rounds = 5,
     [switch]$RenderD3D11,
@@ -70,51 +70,170 @@ try {
     Write-Output 'All 50 frame hashes and active counts match.'
 
     $playback = if ($FullHD) {
-        '^Benchmark(NativeCommentReplay(FullHD)?|DanmakuPreparedStart)$'
+        '^Benchmark(NativeCommentReplay(FullHD)?|NativeCommentLimit|DanmakuPreparedStart)$'
     } else {
         '^Benchmark(NativeCommentReplay|DanmakuPreparedStart)$'
     }
-    # Change only DirectWrite, using the same recorder, text system,
-    # test and inputs for all four variants.
-    $steps = [ordered]@{
-        previous = 'd45246a834833c4d1e234d8645903d19078ccf75'
-        native = '7b3caeb6d61c4581a9d26fc32dc294dfaaf3bec0'
-        reuse = '79f0729a26216018e0e2729a922dff232a02b3f7'
+    # Compare UpdateSubresource on the same glyph pixels per frame.
+    # Each strategy gets a separate device. Rotate the first device used.
+    # This measures the CPU call on the runner, not the hardware GPU.
+    $scene = (Resolve-Path 'dependencies/mygo/internal/scene/atlas.go').Path
+    $render = (Resolve-Path 'dependencies/mygo/internal/gpu/d3d11/offscreen.go').Path
+    $test = (Resolve-Path 'native_danmaku_d3d11_windows_test.go').Path
+    # Simulate the same log eviction point as the current implementation,
+    # and compare retaining all 512 changes or up to 2,048 of them.
+    $src = (Get-Content -Raw $scene).Replace('type Atlas struct {', 'type Atlas struct { StudyPlan int; short int;')
+    $src = $src.Replace('a.log = append(a.log, r)', 'a.short++; if a.short>atlasLog { a.short=atlasLog/2 }; a.log = append(a.log, r)')
+    $src = $src.Replace('if len(a.log) > atlasLog {', 'if len(a.log)>4096 {')
+    $src = $src.Replace('len(a.log)-atlasLog/2:', 'len(a.log)-2048:')
+    $src = $src.Replace('a.log = a.log[:0]', 'a.short=0; a.log = a.log[:0]')
+    $src = $src.Replace('if n > uint64(len(a.log)) {', 'if n>uint64(len(a.log)) || a.StudyPlan==0 && n>uint64(a.short) || a.StudyPlan==1 && n>512 || n>2048 {')
+    $src = $src.Replace('var bands [32]image.Rectangle', 'var pool [128]image.Rectangle; bands := pool[:max(32,a.StudyPlan)]')
+    $src += @'
+
+// Test-only access to the occupied rows at the end of each frame.
+func (a *Atlas) TransferHeight() int {
+    if a.top!=a.H {return a.H};return a.bottom
+}
+'@
+    $src | Set-Content "$tmp/study-atlas.go"
+    $src = Get-Content -Raw $render
+    $src += @'
+
+func (f *Frames) StudyUpload(s *scene.Scene, plan int) error {
+    r:=f.r
+    s.MaskAtlas.StudyPlan, s.ColorAtlas.StudyPlan = plan,plan
+    if err := r.syncAtlas(&r.mask, s.MaskAtlas, formatR8Unorm); err != nil {return err}
+    return r.syncAtlas(&r.color, s.ColorAtlas, formatR8G8B8A8Unorm)
+}
+'@
+    $src | Set-Content "$tmp/study-render.go"
+    $src = Get-Content -Raw $test
+    $src += @'
+
+func BenchmarkD3D11Transfers(b *testing.B) {
+    for _,h:=range []int{720,1080}{
+       benchmarkTransfers(b,h*16/9,h)
     }
-    $file = 'dependencies/mygo/internal/text/dwrite_windows.go'
+}
+func benchmarkTransfers(b *testing.B,width,height int) {
+    runtime.LockOSThread()
+    defer runtime.UnlockOSThread()
+    now:=replayClock(b)
+    w:=replayCommentRequest(b,commentReplayJSON(1200,40,112,"CJK"))
+    rows,err:=nativeComments(b.Context(),w)
+    if err!=nil{b.Fatal(err)}
+    stream,err:=ui.NewVideoPlayer(danmakuTestVideo{image.NewRGBA(image.Rect(0,0,64,36))})
+    if err!=nil{b.Fatal(err)}
+    defer stream.Close()
+    n:=&nativePlayer{stream:stream,recorded:true,showComments:true,stagedComments:&nativeCommentData{rows:rows,cues:makeDanmakuCues(rows)}}
+    p:=&playerWindow{native:n}
+    app:=&browser{player:p}
+    rec:=ui.NewRecorder(func(c *ui.Context){app.drawPlayer(p,c)},ui.RecorderOptions{Width:width,Height:height})
+    defer rec.Close()
+    frame:=rec.Frame(0)
+    mask,color:=frame.MaskAtlas, frame.ColorAtlas
+    mv,cv,mg,cg:=mask.Version(),color.Version(),mask.Generation(),color.Generation()
+    plans:=[...]int{0,1,32,48,64,96,128}
+    var elapsed [len(plans)]time.Duration
+    var bytes,all [len(plans)]int64
+    var full,used int64
+    var refresh,tooMany,maxN int
+    var calls [len(plans)]int
+    var upload [len(plans)]func()error
+    for j,plan:=range plans {
+        renderer,err:=ui.NewTestFrames(width,height)
+        if err!=nil{b.Fatal(err)}
+        defer renderer.Release()
+        upload[j]=func()error{return renderer.StudyUpload(frame,plan)}
+        if err:=upload[j]();err!=nil{b.Fatal(err)}
+        if j==0{b.Logf("Transfer adapter %q",renderer.Name())}
+    }
+    bursts,active:=0,0
+    for i:=1;i<=300;i++ {
+        frame=rec.Frame(time.Duration(i)*time.Second/60)
+        active+=len(n.danmaku.active)
+        burst:=mg==mask.Generation() && cg==color.Generation() && (mask.Version()-mv>32||color.Version()-cv>32)
+        if burst{bursts++}
+        if mg!=mask.Generation(){refresh++;full+=int64(len(mask.Pix));used+=int64(mask.TransferHeight()*mask.W*mask.BPP)}
+        if cg!=color.Generation(){refresh++;full+=int64(len(color.Pix));used+=int64(color.TransferHeight()*color.W*color.BPP)}
+        if mg==mask.Generation() && mask.Version()-mv>256{tooMany++}
+        if cg==color.Generation() && color.Version()-cv>256{tooMany++}
+        if mg==mask.Generation() {maxN=max(maxN,int(mask.Version()-mv))}
+        if cg==color.Generation() {maxN=max(maxN,int(color.Version()-cv))}
+        for k:=range plans{
+            j:=(i+k)%len(plans)
+            start:=now()
+            err:=upload[j]()
+            spent:=now()-start
+            if err!=nil {b.Fatal(err)}
+            rc,whole:=mask.Changes(mg,mv)
+            all[j]+=textureUpdateBytes(rc,whole,len(mask.Pix),mask.BPP)
+            rc,whole=color.Changes(cg,cv)
+            all[j]+=textureUpdateBytes(rc,whole,len(color.Pix),color.BPP)
+            if burst {
+                elapsed[j]+=spent
+                r,full:=mask.Changes(mg,mv)
+                bytes[j]+=textureUpdateBytes(r,full,len(mask.Pix),mask.BPP)
+                calls[j]+=countTransfers(r,full)
+                r,full=color.Changes(cg,cv)
+                bytes[j]+=textureUpdateBytes(r,full,len(color.Pix),color.BPP)
+                calls[j]+=countTransfers(r,full)
+            }
+        }
+        mv,cv,mg,cg=mask.Version(),color.Version(),mask.Generation(),color.Generation()
+    }
+    if active!=42101||bursts==0{b.Fatal(active,bursts)}
+    b.Logf("Repack h=%d refresh=%d full=%d used=%d over256=%d max=%d",height,refresh,full,used,tooMany,maxN)
+    for j,plan:=range plans{
+        b.Logf("Burst h=%d plan=%d frames=%d us=%d bytes=%d calls=%d total=%d",height,plan,bursts,elapsed[j].Microseconds(),bytes[j],calls[j],all[j])
+    }
+}
+'@
+    $src | Set-Content "$tmp/study-test.go"
+    $ov = @{}
+    $ov[$scene] = "$tmp/study-atlas.go"
+    $ov[$render] = "$tmp/study-render.go"
+    $ov[$test] = "$tmp/study-test.go"
+    @{Replace=$ov} | ConvertTo-Json | Set-Content "$tmp/upload.json"
+    go test -mod=readonly -buildvcs=false "-overlay=$tmp/upload.json" -tags mygo_danmaku_render -c -o "$tmp/transfer.exe" .
+    if ($LASTEXITCODE) { throw 'Cannot compile transfer probe' }
+    & "$tmp/transfer.exe" '-test.run' '^$' '-test.bench' '^BenchmarkD3D11Transfers$' '-test.benchtime=1x' '-test.count=7' '-test.v'
+    if ($LASTEXITCODE) { throw 'Cannot run transfer probe' }
+
+    # Use identical limit and five-second workloads while varying only
+    # label retention and burst reservation.
+    $steps = [ordered]@{
+        previous = '4340ff97440d7d9da15ce9bf4b003f08d024b1a9'
+        held = '8b9879249c8b00f84c706559d64c8f9c5cd91c5d'
+    }
+    $files = @('native_danmaku.go','native_player.go','dependencies/mygo/ui/text_label.go')
     foreach ($arm in $steps.Keys) {
         $revision = $steps[$arm]
         git fetch --no-tags --depth=1 origin $revision
         if ($LASTEXITCODE) { throw "Cannot fetch $revision" }
         New-Item -ItemType Directory "$tmp/$arm" -Force | Out-Null
-        git archive -o "$tmp/$arm.tar" $revision -- $file
+        git archive -o "$tmp/$arm.tar" $revision -- @files
         if ($LASTEXITCODE) { throw "Cannot export $revision" }
         tar -xf "$tmp/$arm.tar" -C "$tmp/$arm"
         if ($LASTEXITCODE) { throw "Cannot unpack $revision" }
         $ov = @{}
-        $ov[(Resolve-Path $file).Path] = "$tmp/$arm/$file"
+        foreach ($file in $files) { $ov[(Resolve-Path $file).Path] = "$tmp/$arm/$file" }
         @{Replace=$ov} | ConvertTo-Json | Set-Content "$tmp/$arm.json"
         go test -mod=readonly -buildvcs=false "-overlay=$tmp/$arm.json" -tags mygo_danmaku_render -c -o "$tmp/$arm.exe" .
         if ($LASTEXITCODE) { throw "Cannot build player for $arm" }
-        go test -mod=readonly -buildvcs=false "-overlay=$tmp/$arm.json" -c -o "$tmp/dw-$arm.exe" github.com/egoist/mygo/internal/text
-        if ($LASTEXITCODE) { throw "Cannot build text tests for $arm" }
+
     }
-    go test -mod=readonly -buildvcs=false -c -o "$tmp/dw-head.exe" github.com/egoist/mygo/internal/text
-    if ($LASTEXITCODE) { throw 'Cannot build text tests' }
-    $order = @('previous','native','reuse','head')
-    foreach ($arm in $order) {
-        & "$tmp/dw-$arm.exe" '-test.run' '^TestDirectWrite' '-test.v'
-        if ($LASTEXITCODE) { throw "DirectWrite parity failed in $arm" }
-    }
-    foreach ($pair in 1..7) {
+    $order = @('previous','held','head')
+    foreach ($pair in 1..6) {
         foreach ($arm in $order) {
             Write-Output "Cache $pair, $arm"
-            & "$tmp/dw-$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkCommentGlyphBitmap$' '-test.benchtime=300ms' '-test.benchmem'
-            if ($LASTEXITCODE) { throw "Failed bitmap comparison $arm" }
-            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentReplay(FullHD)?/Opening/CJK$' '-test.benchtime=1x' '-test.benchmem'
-            if ($LASTEXITCODE) { throw "Failed opening comparison $arm" }
+            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentLimit$' '-test.benchtime=1x' '-test.benchmem'
+            if ($LASTEXITCODE) { throw "Failed limit comparison $arm" }
+            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentReplay$/(Normal|Opening|Dense)/(CJK|Unique)$' '-test.benchtime=1x' '-test.benchmem'
+            if ($LASTEXITCODE) { throw "Failed replay comparison $arm" }
         }
-        $order = @($order[1], $order[2], $order[3], $order[0])
+        $order = @($order[1], $order[2], $order[0])
     }
 
     foreach ($round in 1..$Rounds) {
