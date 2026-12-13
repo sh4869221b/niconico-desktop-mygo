@@ -120,38 +120,49 @@ func (comments *boundedThreadRows) UnmarshalJSONFrom(d *jsontext.Decoder) error 
 
 func (threads *commentThreads) readCommentRow(d *jsontext.Decoder, row *timedComment, keep bool) error {
 	var authorID string
-	err := commentContainer(d, '{', '}', func() error {
+	// Read the closing brace in the same pass as the field names. A
+	// null array element leaves the zero-valued row for normal filtering.
+	first, err := d.ReadToken()
+	if err != nil {
+		return err
+	}
+	if first.Kind() == 'n' {
+		return nil
+	}
+	if first.Kind() != '{' {
+		return errInvalidStreamJSON
+	}
+	for {
 		t, err := d.ReadToken()
-		if err != nil || t.Kind() != '"' {
+		if err != nil {
+			return err
+		}
+		if t.Kind() == '}' {
+			break
+		}
+		if t.Kind() != '"' {
 			return errInvalidStreamJSON
 		}
 		switch commentField(t.String()) {
 		case "body":
-			switch d.PeekKind() {
-			case 'n':
-				err = d.SkipValue()
-			case '"':
-				if keep {
-					// Decode directly into the string. The decoder already
-					// knows whether this UTF-8 value needs unescaping.
-					err = jsonv2.UnmarshalDecode(d, &row.Body)
-				} else {
-					err = d.SkipValue()
-				}
-			default:
-				return errInvalidStreamJSON
-			}
-		case "vposMs":
-			if d.PeekKind() == 'n' {
-				err = d.SkipValue()
+			// Decode kept strings directly with the envelope's v1 options.
+			// Discarded rows still have to pass the same type checks.
+			if keep {
+				err = jsonv2.UnmarshalDecode(d, &row.Body)
 			} else {
-				if d.PeekKind() != '0' {
+				if k := d.PeekKind(); k != '"' && k != 'n' {
 					return errInvalidStreamJSON
 				}
-				v, e := d.ReadValue()
-				if e != nil {
-					return e
-				}
+				err = d.SkipValue()
+			}
+		case "vposMs":
+			// ReadValue checks the JSON syntax. ParseInt also rejects any
+			// non-integer type. In v1 a repeated null leaves the value alone.
+			v, e := d.ReadValue()
+			if e != nil {
+				return e
+			}
+			if v[0] != 'n' {
 				row.VposMs, err = strconv.ParseInt(string(v), 10, 64)
 			}
 		case "commands":
@@ -174,12 +185,14 @@ func (threads *commentThreads) readCommentRow(d *jsontext.Decoder, row *timedCom
 		default:
 			err = d.SkipValue()
 		}
-		return err
-	})
-	if err == nil && authorID != "" {
+		if err != nil {
+			return err
+		}
+	}
+	if authorID != "" {
 		row.author = threads.scope.author(authorID, row.Commands)
 	}
-	return err
+	return nil
 }
 
 func skipCommentCommands(d *jsontext.Decoder) error {
@@ -222,7 +235,7 @@ func commentField(key string) string {
 // A repeated commands field must merge into the row under the usual v1
 // rules, including null elements that leave earlier values in place.
 func (threads *commentThreads) readCommands(d *jsontext.Decoder, dst *[]string) error {
-	if *dst != nil || d.PeekKind() != '[' {
+	if *dst != nil {
 		return jsonv2.UnmarshalDecode(d, dst)
 	}
 	const common = 4
