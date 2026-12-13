@@ -67,12 +67,11 @@ try {
     }
     Write-Output 'All 50 frame hashes and active counts match.'
 
-    # Keep each successive change separate for a short seek/NG benchmark.
+    # Separate glyph storage changes from DirectWrite recommendation reuse.
     $steps = [ordered]@{
-        previous = '0da9af19ab18a379ae496bb730d36ebc8c54e2c5'
         pair     = '742060630f70e4f3960b16e469b51e3119080f3d'
-        index    = 'ac683cc03ea79c48084af1f5e2fcf34ca9f52164'
-        bounds   = '094c8a3596caa53d2a169a0c4e4036e250796d91'
+        previous = 'aaaf8c259413930b0b0b1fab3382e8c2bbe6b384'
+        scratch  = 'd40cdd30aa27d0a1290db23f8d0ba2fa5356bfa1'
     }
     foreach ($arm in $steps.Keys) {
         $revision = $steps[$arm]
@@ -83,61 +82,37 @@ try {
         if ($LASTEXITCODE) { throw "Cannot export $revision" }
         tar -xf "$tmp/$arm.tar" -C "$tmp/$arm"
         if ($LASTEXITCODE) { throw "Cannot unpack $revision" }
+        Copy-Item dependencies/mygo/internal/text/stroke_test.go "$tmp/$arm/dependencies/mygo/internal/text/"
         Push-Location "$tmp/$arm"
         try {
             go test -mod=readonly -buildvcs=false -tags mygo_danmaku_render -c -o "$tmp/$arm.exe" .
             if ($LASTEXITCODE) { throw "Cannot compile $revision" }
+            go test -mod=readonly -buildvcs=false -c -o "$tmp/text-$arm.exe" github.com/egoist/mygo/internal/text
+            if ($LASTEXITCODE) { throw "Cannot compile text for $revision" }
         } finally { Pop-Location }
     }
-    $order = @($steps.Keys) + @('head')
+    go test -mod=readonly -buildvcs=false -c -o "$tmp/text-head.exe" github.com/egoist/mygo/internal/text
+    if ($LASTEXITCODE) { throw 'Cannot compile text tests' }
+    foreach ($arm in 'pair','previous','head') {
+        Write-Output "Profile paused seek for $arm"
+        & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentRebuild/Seek$' '-test.benchtime=7s' '-test.benchmem' "-test.cpuprofile=$tmp/seek-$arm.pprof"
+        if ($LASTEXITCODE) { throw "Cannot profile $arm" }
+        go tool pprof -top -nodecount=28 "$tmp/$arm.exe" "$tmp/seek-$arm.pprof"
+        if ($LASTEXITCODE) { throw "Cannot inspect $arm" }
+        go tool pprof -top -cum -nodecount=30 "$tmp/$arm.exe" "$tmp/seek-$arm.pprof"
+        if ($LASTEXITCODE) { throw "Cannot inspect $arm" }
+    }
+    $order = @('previous','scratch','head')
     foreach ($pair in 1..7) {
         foreach ($arm in $order) {
             Write-Output "Cache $pair, $arm"
-            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentRebuild/(Seek|NG)$' '-test.benchtime=340ms' '-test.benchmem'
-            if ($LASTEXITCODE) { throw "Failed seek comparison $arm" }
-            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkDanmakuFrame/(Moving|Unique|Seek)$' '-test.benchtime=200ms' '-test.benchmem'
-            if ($LASTEXITCODE) { throw "Failed paint comparison $arm" }
+            & "$tmp/text-$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkCommentGlyphBitmap$' '-test.benchtime=300ms' '-test.benchmem'
+            if ($LASTEXITCODE) { throw "Failed raster comparison $arm" }
+            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentReplay/(Normal|Opening|Dense)/(CJK|Unique)$' '-test.benchtime=1x' '-test.benchmem'
+            if ($LASTEXITCODE) { throw "Failed playback comparison $arm" }
         }
-        [array]::Reverse($order)
+        $order = @($order[1],$order[2],$order[0])
     }
-
-    # Count the same set of actual dirty rectangles for each partition.
-    # Use a separate, untimed binary so the probes do not slow measured draws.
-    $scene = (Resolve-Path 'dependencies/mygo/internal/scene/atlas.go').Path
-    $test = (Resolve-Path 'native_danmaku_pipeline_bench_test.go').Path
-    $src = (Get-Content -Raw $scene).Replace('type Atlas struct {', 'type Atlas struct { Probes [10][2]int;').Replace('return a.uploadBands(recent), false','a.measureBands(recent); return a.uploadBands(recent), false')
-    $src += @'
-
-func (a *Atlas) measureBands(recent []image.Rectangle) {
-    for i, shape := range [][2]int{{1,8},{1,16},{2,4},{4,4},{4,8},{8,4},{8,2},{2,8},{8,1},{1,32}} {
-        w,h:=shape[0],shape[1]
-        var tiles [32]image.Rectangle
-        var union image.Rectangle
-        for _,r:=range recent {
-            idx := (r.Min.Y*h/a.H)*w + r.Min.X*w/a.W
-            tiles[idx]=tiles[idx].Union(r)
-            union=union.Union(r)
-        }
-        n,area:=0,0
-        for _,r:=range tiles {
-            if !r.Empty() { n++;area+=r.Dx()*r.Dy() }
-        }
-        if area*2>=union.Dx()*union.Dy(){area=union.Dx()*union.Dy();n=1}
-        a.Probes[i][0]+=n
-        a.Probes[i][1]+=area*a.BPP
-    }
-}
-'@
-    $src | Set-Content "$tmp/transfer.go"
-    (Get-Content -Raw $test).Replace('atlasBytes += len(mask.Pix)', 'fmt.Println("Transfer", cfg.name, label, mask.Probes,color.Probes); atlasBytes += len(mask.Pix)') | Set-Content "$tmp/transfer_test.go"
-    $ov = @{}
-    $ov[$scene] = "$tmp/transfer.go"
-    $ov[$test] = "$tmp/transfer_test.go"
-    @{Replace=$ov} | ConvertTo-Json | Set-Content "$tmp/probe.json"
-    go test -mod=readonly -buildvcs=false "-overlay=$tmp/probe.json" -tags mygo_danmaku_render -c -o "$tmp/transfer.exe" .
-    if ($LASTEXITCODE) { throw 'Cannot compile transfer probe' }
-    & "$tmp/transfer.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentReplay$' '-test.benchtime=1x' '-test.v' | Select-String 'Transfer '
-    if ($LASTEXITCODE) { throw 'Cannot run transfer probe' }
 
     foreach ($round in 1..$Rounds) {
         $order = if ($round % 2) { 'base','head' } else { 'head','base' }
