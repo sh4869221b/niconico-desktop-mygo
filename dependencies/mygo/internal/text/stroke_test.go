@@ -28,7 +28,7 @@ func TestStrokeBitmapCoverage(t *testing.T) {
 					b.pix[i] = byte(rng.Uint32())
 				}
 			}
-			for _, r := range []float32{1.0 / 32, 0.5, 31.0 / 32, 1, 1.03125, 1.5, 1.9375, 2, 2.5625, 3.84375, 7.71875} {
+			for _, r := range []float32{1.0 / 32, 0.5, 31.0 / 32, 1, 1.03125, 1.5, 1.9375, 2, 2.5625, 3.84375, 5, 5.03125, 7.71875} {
 				got := strokeBitmap(b, r)
 				pad := int(math.Ceil(float64(r))) + 1
 				if got.w != b.w+2*pad || got.h != b.h+2*pad || got.left != b.left-pad || got.top != b.top-pad || got.color || got.subpixel {
@@ -38,6 +38,19 @@ func TestStrokeBitmapCoverage(t *testing.T) {
 					t.Fatalf("%s %dx%d radius %g changed stroke", mode, b.w, b.h, r)
 				}
 			}
+		}
+	}
+}
+
+func TestStrokeBitmapAllCoverageLevels(t *testing.T) {
+	b := bitmap{w: 16, h: 16, pix: make([]byte, 256)}
+	for i := range b.pix {
+		b.pix[i] = byte(i)
+	}
+	for i := 1; i <= 6*32; i++ {
+		r := float32(i) / 32
+		if !bytes.Equal(strokeBitmap(b, r).pix, referenceStroke(b, r, int(math.Ceil(float64(r)))+1)) {
+			t.Fatalf("different coverage at radius %g", r)
 		}
 	}
 }

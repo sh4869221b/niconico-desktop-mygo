@@ -13,7 +13,11 @@ func strokeBitmap(b bitmap, r float32) bitmap {
 	// Pad the source once, including the neighborhood of edge pixels.
 	// The common mask already holds exactly the coverage bytes we need.
 	stride := w + 2*pad
-	cov := make([]byte, stride*(h+2*pad))
+	var smallCov [64 * 64]byte
+	cov := smallCov[:]
+	if size := stride * (h + 2*pad); size > len(cov) {
+		cov = make([]byte, size)
+	}
 	for y := range b.h {
 		row := cov[(y+2*pad)*stride+2*pad:][:b.w]
 		if !b.color && !b.subpixel {
@@ -29,39 +33,54 @@ func strokeBitmap(b bitmap, r float32) bitmap {
 			}
 		}
 	}
-	// The pixels a pixel's coverage reaches: within r of its edge, which
-	// is up to a pixel from its center.
+	// One quadrant enumerates all four rotations of each nonzero
+	// offset. They have equal distance, so only their maximum (or
+	// minimum for a solid center) can affect the result. The offsets
+	// fit in int32 even at the 2048-pixel glyph and 64-pixel radius limits.
 	type offset struct {
-		step int
+		a, b int32
 		d    float32
 	}
 	// Nearest first, as the coverage of a pixel saturates soonest: by
 	// their squared distances, counted.
 	reach := r + 1
 	maxSq := 2 * pad * pad
-	counts := make([]int, maxSq+2)
-	for dy := -pad; dy <= pad; dy++ {
-		for dx := -pad; dx <= pad; dx++ {
+	const smallPad = 6
+	var smallCounts [2*smallPad*smallPad + 2]int
+	counts := smallCounts[:]
+	if maxSq+2 > len(counts) {
+		counts = make([]int, maxSq+2)
+	}
+	counts = counts[:maxSq+2]
+	for dy := 0; dy <= pad; dy++ {
+		for dx := 1; dx <= pad; dx++ {
 			counts[dx*dx+dy*dy+1]++
 		}
 	}
 	for i := 1; i < len(counts); i++ {
 		counts[i] += counts[i-1]
 	}
-	kernel := make([]offset, counts[len(counts)-1])
-	for dy := -pad; dy <= pad; dy++ {
-		for dx := -pad; dx <= pad; dx++ {
+	var smallKernel [smallPad * (smallPad + 1)]offset
+	n := counts[len(counts)-1]
+	kernel := smallKernel[:]
+	if n > len(kernel) {
+		kernel = make([]offset, n)
+	}
+	kernel = kernel[:n]
+	for dy := 0; dy <= pad; dy++ {
+		for dx := 1; dx <= pad; dx++ {
 			sq := dx*dx + dy*dy
-			kernel[counts[sq]] = offset{dy*stride + dx, float32(math.Sqrt(float64(sq)))}
+			kernel[counts[sq]] = offset{int32(dy*stride + dx), int32(dx*stride - dy), float32(math.Sqrt(float64(sq)))}
 			counts[sq]++
 		}
 	}
 	for len(kernel) > 0 && kernel[len(kernel)-1].d >= reach {
 		kernel = kernel[:len(kernel)-1]
 	}
+	// The outer row and column are at least r+1 from the source.
 	pix := make([]byte, w*h)
-	for y := range h {
-		for x := range w {
+	for y := 1; y < h-1; y++ {
+		for x := 1; x < w-1; x++ {
 			i := (y+pad)*stride + x + pad
 			center := cov[i]
 			// Every other pixel is at least one unit away, contributing
@@ -73,19 +92,21 @@ func strokeBitmap(b bitmap, r float32) bitmap {
 				c := float32(center) / 255
 				v = min(r+c, 1) + min(reach-c, 1) - 1
 			} else {
-				for _, k := range kernel[1:] {
+				for _, k := range kernel {
 					if v >= reach-k.d {
 						break
 					}
-					a := cov[i+k.step]
-					if a == center {
-						continue
-					}
-					c := float32(a) / 255
+					a, b := int(k.a), int(k.b)
 					if center == 0 {
-						v = max(v, r+c-k.d)
+						c := max(cov[i+a], cov[i-a], cov[i+b], cov[i-b])
+						if c != 0 {
+							v = max(v, r+float32(c)/255-k.d)
+						}
 					} else {
-						v = max(v, reach-c-k.d)
+						c := min(cov[i+a], cov[i-a], cov[i+b], cov[i-b])
+						if c != 255 {
+							v = max(v, reach-float32(c)/255-k.d)
+						}
 					}
 					if v >= 1 {
 						v = 1
