@@ -10,23 +10,30 @@ import "math"
 func strokeBitmap(b bitmap, r float32) bitmap {
 	pad := int(math.Ceil(float64(r))) + 1
 	w, h := b.w+2*pad, b.h+2*pad
-	cov := make([]float32, b.w*b.h)
-	for i := range cov {
-		switch {
-		case b.color:
-			cov[i] = float32(b.pix[4*i+3]) / 255
-		case b.subpixel:
-			p := b.pix[4*i:]
-			cov[i] = float32(max(p[0], p[1], p[2])) / 255
-		default:
-			cov[i] = float32(b.pix[i]) / 255
+	// Pad the source once, including the neighborhood of edge pixels.
+	// The common mask already holds exactly the coverage bytes we need.
+	stride := w + 2*pad
+	cov := make([]byte, stride*(h+2*pad))
+	for y := range b.h {
+		row := cov[(y+2*pad)*stride+2*pad:][:b.w]
+		if !b.color && !b.subpixel {
+			copy(row, b.pix[y*b.w:][:b.w])
+			continue
+		}
+		for x := range row {
+			p := b.pix[4*(y*b.w+x):]
+			if b.color {
+				row[x] = p[3]
+			} else {
+				row[x] = max(p[0], p[1], p[2])
+			}
 		}
 	}
 	// The pixels a pixel's coverage reaches: within r of its edge, which
 	// is up to a pixel from its center.
 	type offset struct {
-		dx, dy int
-		d      float32
+		step int
+		d    float32
 	}
 	// Nearest first, as the coverage of a pixel saturates soonest: by
 	// their squared distances, counted.
@@ -45,38 +52,50 @@ func strokeBitmap(b bitmap, r float32) bitmap {
 	for dy := -pad; dy <= pad; dy++ {
 		for dx := -pad; dx <= pad; dx++ {
 			sq := dx*dx + dy*dy
-			kernel[counts[sq]] = offset{dx, dy, float32(math.Sqrt(float64(sq)))}
+			kernel[counts[sq]] = offset{dy*stride + dx, float32(math.Sqrt(float64(sq)))}
 			counts[sq]++
 		}
 	}
 	for len(kernel) > 0 && kernel[len(kernel)-1].d >= reach {
 		kernel = kernel[:len(kernel)-1]
 	}
-	at := func(x, y int) float32 {
-		if x < 0 || y < 0 || x >= b.w || y >= b.h {
-			return 0
-		}
-		return cov[y*b.w+x]
-	}
 	pix := make([]byte, w*h)
 	for y := range h {
 		for x := range w {
-			// out is what the dilated glyph covers, in what the eroded
-			// background does.
-			var out, in float32
-			for _, k := range kernel {
-				c := at(x-pad+k.dx, y-pad+k.dy)
-				if c > 0 {
-					out = max(out, min(r+c-k.d, 1))
+			i := (y+pad)*stride + x + pad
+			center := cov[i]
+			// Every other pixel is at least one unit away, contributing
+			// at most r to either dilation. A partly covered center thus
+			// determines both maxima. A solid or empty one saturates one
+			// side; only the opposite side needs a neighborhood search.
+			var v float32
+			if center != 0 && center != 255 {
+				c := float32(center) / 255
+				v = min(r+c, 1) + min(reach-c, 1) - 1
+			} else {
+				for _, k := range kernel[1:] {
+					if v >= reach-k.d {
+						break
+					}
+					a := cov[i+k.step]
+					if a == center {
+						continue
+					}
+					c := float32(a) / 255
+					if center == 0 {
+						v = max(v, r+c-k.d)
+					} else {
+						v = max(v, reach-c-k.d)
+					}
+					if v >= 1 {
+						v = 1
+						break
+					}
 				}
-				if c < 1 {
-					in = max(in, min(r+1-c-k.d, 1))
-				}
-				if out >= 1 && in >= 1 {
-					break
-				}
+				// Preserve the rounding of the original sum minus one.
+				v = v + 1 - 1
 			}
-			if v := out + in - 1; v > 0 {
+			if v > 0 {
 				pix[y*w+x] = uint8(v*255 + 0.5)
 			}
 		}

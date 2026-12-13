@@ -1,0 +1,107 @@
+package text
+
+import (
+	"bytes"
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"testing"
+)
+
+// Compare coverage byte-for-byte with the direct definition, including
+// rounding at fractional radii and the empty space around a glyph.
+func TestStrokeBitmapCoverage(t *testing.T) {
+	rng := rand.New(rand.NewPCG(7, 11))
+	for _, mode := range []string{"gray", "color", "subpixel"} {
+		for _, size := range []int{1, 7, 19} {
+			b := bitmap{left: -2, top: -5, w: size, h: size + 2, color: mode == "color", subpixel: mode == "subpixel"}
+			n := b.w * b.h
+			if mode != "gray" {
+				n *= 4
+			}
+			b.pix = make([]byte, n)
+			for i := range b.pix {
+				switch rng.IntN(4) {
+				case 0:
+					b.pix[i] = 255
+				case 1:
+					b.pix[i] = byte(rng.Uint32())
+				}
+			}
+			for _, r := range []float32{1.0 / 32, 0.5, 31.0 / 32, 1, 1.03125, 1.5, 1.9375, 2, 2.5625, 3.84375, 7.71875} {
+				got := strokeBitmap(b, r)
+				pad := int(math.Ceil(float64(r))) + 1
+				if got.w != b.w+2*pad || got.h != b.h+2*pad || got.left != b.left-pad || got.top != b.top-pad || got.color || got.subpixel {
+					t.Fatal("changed stroke bounds or format")
+				}
+				if !bytes.Equal(got.pix, referenceStroke(b, r, pad)) {
+					t.Fatalf("%s %dx%d radius %g changed stroke", mode, b.w, b.h, r)
+				}
+			}
+		}
+	}
+}
+
+func referenceStroke(b bitmap, r float32, pad int) []byte {
+	w, h := b.w+2*pad, b.h+2*pad
+	out := make([]byte, w*h)
+	for y := range h {
+		for x := range w {
+			var ink, inverse float32
+			for dy := -pad; dy <= pad; dy++ {
+				for dx := -pad; dx <= pad; dx++ {
+					d := float32(math.Sqrt(float64(dx*dx + dy*dy)))
+					if d >= r+1 {
+						continue
+					}
+					u, v := x+dx-pad, y+dy-pad
+					var a byte
+					if u >= 0 && u < b.w && v >= 0 && v < b.h {
+						i := v*b.w + u
+						switch {
+						case b.color:
+							a = b.pix[i*4+3]
+						case b.subpixel:
+							a = max(b.pix[i*4], b.pix[i*4+1], b.pix[i*4+2])
+						default:
+							a = b.pix[i]
+						}
+					}
+					c := float32(a) / 255
+					if c > 0 {
+						ink = max(ink, min(r+c-d, 1))
+					}
+					if c < 1 {
+						inverse = max(inverse, min(r+1-c-d, 1))
+					}
+				}
+			}
+			if a := ink + inverse - 1; a > 0 {
+				out[y*w+x] = byte(a*255 + 0.5)
+			}
+		}
+	}
+	return out
+}
+
+func BenchmarkStrokeBitmap(b *testing.B) {
+	for _, size := range []int{24, 48, 96} {
+		mask := bitmap{w: size, h: size, pix: make([]byte, size*size)}
+		for i := range mask.pix {
+			x, y := i%size, i/size
+			d := min(x%(size/3), y%(size/3))
+			if d == 1 {
+				mask.pix[i] = 119
+			} else if d > 1 && d < 2+size/12 {
+				mask.pix[i] = 255
+			}
+		}
+		b.Run(fmt.Sprint(size), func(b *testing.B) {
+			r := float32(size)/24 + 0.25
+			b.ReportAllocs()
+			for b.Loop() {
+				strokeBitmap(mask, r)
+			}
+		})
+	}
+}
