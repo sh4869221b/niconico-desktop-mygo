@@ -46,51 +46,9 @@ jobs:
         if: github.event_name == 'pull_request' && github.head_ref == 'codex/optimize-danmaku-pipeline-613a92f'
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          $base = '613a92ff28423c769edd134ce9aa4a414b216835'
-          $tmp = Join-Path $env:RUNNER_TEMP 'danmaku'
-          New-Item -ItemType Directory "$tmp/base" -Force | Out-Null
-          git fetch --no-tags --depth=1 origin $base
+          git fetch --no-tags --depth=1 origin 613a92ff28423c769edd134ce9aa4a414b216835
           if ($LASTEXITCODE) { throw 'Cannot fetch reference commit' }
-          git archive -o "$tmp/base.tar" $base
-          if ($LASTEXITCODE) { throw 'Cannot export reference commit' }
-          tar -xf "$tmp/base.tar" -C "$tmp/base"
-          if ($LASTEXITCODE) { throw 'Cannot unpack reference commit' }
-          Copy-Item native_danmaku_pipeline_bench_test.go "$tmp/base/"
-          Copy-Item native_danmaku_clock_windows_test.go "$tmp/base/"
-          Copy-Item dependencies/mygo/internal/gpu/glyph_test.go "$tmp/base/dependencies/mygo/internal/gpu/"
-          $env:GOMAXPROCS = '2'
-          go version
-          $images = @{}
-          foreach ($arm in 'base','head') {
-            if ($arm -eq 'base') { Push-Location "$tmp/base" }
-            go test -mod=readonly -buildvcs=false -c -o "$tmp/$arm.exe" .
-            if ($LASTEXITCODE) { throw "Cannot build $arm" }
-            go test -mod=readonly -buildvcs=false -c -o "$tmp/gpu-$arm.exe" github.com/egoist/mygo/internal/gpu
-            if ($LASTEXITCODE) { throw "Cannot build GPU test $arm" }
-            if ($arm -eq 'base') { Pop-Location }
-            $lines = & "$tmp/$arm.exe" '-test.run' '^TestDanmaku(FrameSequence|PlayerTimeline)$' '-test.v'
-            if ($LASTEXITCODE) { $lines; throw "Failed rendering $arm" }
-            $images[$arm] = @($lines | Where-Object { $_ -match 'image=' } | ForEach-Object { $_ -replace '^.*scale=', 'scale=' })
-          }
-          if ($images.base.Count -ne 50 -or ($images.base -join '|') -cne ($images.head -join '|')) {
-            $images.base; $images.head; throw 'Different danmaku sequence'
-          }
-          Write-Output 'All 50 frame hashes and active counts match.'
-          foreach ($round in 1..5) {
-            $order = if ($round % 2) { 'base','head' } else { 'head','base' }
-            foreach ($arm in $order) {
-              Write-Output "Round $round, $arm"
-              & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^Benchmark(NativeCommentReplay|DanmakuPreparedStart)$' '-test.benchtime=1x' '-test.benchmem'
-              if ($LASTEXITCODE) { throw "Failed replay $arm" }
-              & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^Benchmark(CommentRequest|AnonymousCommentRequest|NativeCommentRebuild)$' '-test.benchtime=300ms' '-test.benchmem'
-              if ($LASTEXITCODE) { throw "Failed rebuild $arm" }
-              & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkDanmakuFrame/(Moving|Unique|Long|Paused|Seek|ColdSeek)$' '-test.benchtime=250ms' '-test.benchmem'
-              if ($LASTEXITCODE) { throw "Failed overlay $arm" }
-              & "$tmp/gpu-$arm.exe" '-test.run' '^TestGlyphRun' '-test.bench' '^BenchmarkClippedGlyphRuns$' '-test.benchtime=300ms' '-test.benchmem'
-              if ($LASTEXITCODE) { throw "Failed glyph instance check $arm" }
-            }
-          }
+          ./tools/compare-comments.ps1
       - name: Build and package
         env:
           VERIFY_PACKAGE: ${{ github.event_name == 'pull_request' && (github.head_ref == 'codex/issue-150-release-zip-size' || github.head_ref == 'codex/official-login-window') }}
