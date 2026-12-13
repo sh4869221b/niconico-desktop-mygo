@@ -513,3 +513,61 @@ func BenchmarkDanmakuLyrics(b *testing.B) {
 	}
 	b.ReportMetric(float64(glyphs), "glyphs/frame")
 }
+
+// Extreme admission case. All 15,000 retained rows are visible on one
+// frame, including the fixed rows whose timestamp matches the moving rows.
+func BenchmarkNativeCommentLimit(b *testing.B) {
+	for _, kind := range []string{"Repeated", "Unique"} {
+		b.Run(kind, func(b *testing.B) {
+			const count = nativeCommentLimit + 3
+			w := replayCommentRequest(b, commentReplayJSON(count, 10, count, kind))
+			rows, err := nativeComments(b.Context(), w)
+			if err != nil || len(rows) != nativeCommentLimit {
+				b.Fatal(len(rows), err)
+			}
+			cues := makeDanmakuCues(rows)
+			now := replayClock(b)
+			var first, next time.Duration
+			glyphs := 0
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				b.StopTimer()
+				runtime.GC()
+				stream, err := ui.NewVideoPlayer(danmakuTestVideo{image.NewRGBA(image.Rect(0, 0, 64, 36))})
+				if err != nil {
+					b.Fatal(err)
+				}
+				n := &nativePlayer{stream: stream, recorded: true, showComments: true, stagedComments: &nativeCommentData{rows: rows, cues: cues}}
+				p := &playerWindow{native: n}
+				app := &browser{player: p}
+				rec := ui.NewRecorder(func(c *ui.Context) { app.drawPlayer(p, c) }, ui.RecorderOptions{Width: 1920, Height: 1080})
+				b.StartTimer()
+				start := now()
+				frame := rec.Frame(0)
+				one := now()
+				a, g := len(n.danmaku.active), len(frame.Glyphs)
+				frame = rec.Frame(time.Second)
+				two := now()
+				b.StopTimer()
+				first += one - start
+				next += two - one
+				if a != nativeCommentLimit || len(n.danmaku.active) != nativeCommentLimit || len(n.commentRows) != nativeCommentLimit || n.danmaku.last != 1000 {
+					b.Fatal("incomplete simultaneous burst", a, len(n.danmaku.active), len(n.commentRows), n.danmaku.last)
+				}
+				glyphs += g + len(frame.Glyphs)
+				for i, c := range cues {
+					got := n.danmaku.active[i]
+					if got.body != c.body || got.style != c.style || got.start != c.start || got.end != c.end {
+						b.Fatalf("reordered cue %d", i)
+					}
+				}
+				rec.Close()
+				stream.Close()
+			}
+			b.ReportMetric(float64(first)/1e6/float64(b.N), "first-ms")
+			b.ReportMetric(float64(next)/1e6/float64(b.N), "next-ms")
+			b.ReportMetric(float64(glyphs)/float64(b.N*2), "glyphs/frame")
+		})
+	}
+}
