@@ -585,6 +585,7 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 					c2 = b.addStops(s, op)
 				}
 			}
+			var lastKind float32
 			for _, g := range s.Glyphs[op.Start:op.End] {
 				a, kind, contrast := s.MaskAtlas, float32(2), s.Text.Contrast
 				switch {
@@ -616,7 +617,24 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 					in.Color, in.Color2, in.Grad = c1, c2, op.Gradient
 					in.Params[2], in.Params[3] = float32(op.Paint), opacity(op.Opacity)
 				}
+				// An untransformed run of one kind shares the exact
+				// clip, shader class and batch of its first instance.
+				// Keep per-glyph colors, atlas coordinates and contrast.
+				plain := !op.Transform.Set && !g.Transform.Set && g.UW != 0 && g.VH != 0
+				if plain && lastKind == kind {
+					prev := &b.Instances[len(b.Instances)-1]
+					in.Clip, in.ClipRadii = prev.Clip, prev.ClipRadii
+					in.Transform0, in.Transform1, in.Transform2 = prev.Transform0, prev.Transform1, prev.Transform2
+					b.Instances = append(b.Instances, in)
+					b.Batches[len(b.Batches)-1].Count++
+					continue
+				}
+				lastKind = 0
+				n := len(b.Instances)
 				b.add(in, 0, op.Transform.Mul(g.Transform))
+				if plain && len(b.Instances) > n {
+					lastKind = kind
+				}
 			}
 		case scene.OpEffect:
 			if !op.Rect.Empty() && int(op.Start) < len(s.Effects) && s.Effects[op.Start].Effect != nil {

@@ -161,7 +161,15 @@ func (b *Builder) planCull(s *scene.Scene) {
 		if count > 0 {
 			vis := pi.vis
 			if op.Kind == scene.OpGlyphs {
-				vis = glyphsVisible(s, op, pi.vis)
+				// No glyph can be hidden by an occluder outside the
+				// scissor, e.g. the comment list beside a video.
+				vis = Scissor{}
+				for _, box := range occ[:count] {
+					if !box.intersect(pi.vis).Empty() {
+						vis = glyphsVisible(s, op, pi.vis)
+						break
+					}
+				}
 			}
 			if !vis.Empty() {
 				for k := 0; k < count; k++ {

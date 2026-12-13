@@ -33,7 +33,7 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Test
-        run: go test -mod=readonly ./... github.com/egoist/mygo/internal/windows github.com/egoist/mygo/ui github.com/egoist/mygo/internal/text
+        run: go test -mod=readonly ./... github.com/egoist/mygo/internal/windows github.com/egoist/mygo/ui github.com/egoist/mygo/internal/text github.com/egoist/mygo/internal/gpu
       - name: Test player media bridge
         run: node --test player_web.test.cjs
       - name: Test Media Foundation
@@ -57,6 +57,7 @@ jobs:
           tar -xf "$tmp/base.tar" -C "$tmp/base"
           if ($LASTEXITCODE) { throw 'Cannot unpack reference commit' }
           Copy-Item native_danmaku_pipeline_bench_test.go "$tmp/base/"
+          Copy-Item dependencies/mygo/internal/gpu/glyph_test.go "$tmp/base/dependencies/mygo/internal/gpu/"
           $env:GOMAXPROCS = '2'
           go version
           $images = @{}
@@ -64,6 +65,8 @@ jobs:
             if ($arm -eq 'base') { Push-Location "$tmp/base" }
             go test -mod=readonly -buildvcs=false -c -o "$tmp/$arm.exe" .
             if ($LASTEXITCODE) { throw "Cannot build $arm" }
+            go test -mod=readonly -buildvcs=false -c -o "$tmp/gpu-$arm.exe" github.com/egoist/mygo/internal/gpu
+            if ($LASTEXITCODE) { throw "Cannot build GPU test $arm" }
             if ($arm -eq 'base') { Pop-Location }
             $lines = & "$tmp/$arm.exe" '-test.run' '^TestDanmakuFrameSequence$' '-test.v'
             if ($LASTEXITCODE) { $lines; throw "Failed rendering $arm" }
@@ -81,6 +84,8 @@ jobs:
               if ($LASTEXITCODE) { throw "Failed replay $arm" }
               & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^Benchmark(CommentRequest|NativeCommentRebuild)$' '-test.benchtime=300ms' '-test.benchmem'
               if ($LASTEXITCODE) { throw "Failed rebuild $arm" }
+              & "$tmp/gpu-$arm.exe" '-test.run' '^TestGlyphRun' '-test.bench' '^BenchmarkClippedGlyphRuns$' '-test.benchtime=300ms' '-test.benchmem'
+              if ($LASTEXITCODE) { throw "Failed glyph instance check $arm" }
             }
           }
       - name: Build and package
