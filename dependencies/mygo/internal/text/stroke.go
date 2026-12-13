@@ -91,6 +91,18 @@ func strokeInto(b bitmap, r float32, small []byte) bitmap {
 		sat++
 	}
 	solid, ring := kernel[:sat], kernel[sat:]
+	// Every contributing offset lies in a square of radius pad-1.
+	// Track its coverage sum to skip wholly empty and wholly solid
+	// neighborhoods, including the large blank areas between strokes.
+	// One column sums at most 129 bytes (maximum radius 64).
+	var short [256]uint16
+	columns := short[:]
+	if stride > len(columns) {
+		columns = make([]uint16, stride)
+	}
+	columns = columns[:stride]
+	side := 2*pad - 1
+	full := 255 * side * side
 	// The outer row and column are at least r+1 from the source.
 	pix := small
 	if w*h > len(pix) {
@@ -98,8 +110,20 @@ func strokeInto(b bitmap, r float32, small []byte) bitmap {
 	}
 	pix = pix[:w*h]
 	for y := 1; y < h-1; y++ {
+		// Before the first step along each axis the square sees
+		// only the zero padding, so both running sums start at zero.
+		leaving := cov[y*stride:][:stride]
+		entering := cov[(y+side)*stride:][:stride]
+		for j := range columns {
+			columns[j] += uint16(entering[j]) - uint16(leaving[j])
+		}
+		sum := 0
 	pixels:
 		for x := 1; x < w-1; x++ {
+			sum += int(columns[x+side]) - int(columns[x])
+			if sum == 0 || sum == full {
+				continue
+			}
 			i := (y+pad)*stride + x + pad
 			center := cov[i]
 			// Every other pixel is at least one unit away, contributing

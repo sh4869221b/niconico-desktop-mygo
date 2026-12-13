@@ -175,3 +175,26 @@ func BenchmarkCommentGlyphBitmap(b *testing.B) {
 		})
 	}
 }
+
+func TestStrokeUniformAreasAndPadding(t *testing.T) {
+	// Include the wider column buffer, gaps, a solid core and both
+	// sides of the small output buffer limit.
+	for _, w := range []int{40, 71, 257} {
+		b := bitmap{w: w, h: 28, pix: make([]byte, w*28)}
+		for y := range b.h {
+			for x := range w {
+				if x < 18 || x > w-8 || x == w/2 && y == 13 {
+					b.pix[y*w+x] = 255
+				}
+			}
+		}
+		for _, radius := range []float32{0.125, 1.9375, 3.84375, 7.71875} {
+			var small [64 * 64]byte
+			got := strokeInto(b, radius, small[:])
+			want := referenceStroke(b, radius, strokePad(radius))
+			if !bytes.Equal(got.pix, want) {
+				t.Fatalf("width %d radius %g changed coverage", w, radius)
+			}
+		}
+	}
+}
