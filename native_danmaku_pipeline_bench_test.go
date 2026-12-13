@@ -39,6 +39,11 @@ func commentReplayJSON(count, step, burst int, variety string) string {
 			prefix := "弾幕テスト"
 			if variety == "CJK" {
 				prefix = fmt.Sprintf("漢字%c%c例", 0x4e00+i*2, 0x4e01+i*2)
+			} else if variety == "Scripts" {
+				// Include escaped controls on the wire. The player formats
+				// the list text before constructing the overlay.
+				text := [...]string{`  上\t段\r\n　下\u0000段`, `한글カナ`, `שלום مرحبا`, `a\u0301　字`, `🌐🦆✨`, `歌詞\n\n  三行目`}
+				prefix = text[i%len(text)]
 			}
 			cmd := `["white"]`
 			author := strconv.Itoa(i%53 + 1)
@@ -421,6 +426,7 @@ func TestDanmakuPlayerTimeline(t *testing.T) {
 		{"Mixed", 340, 50, 32, "Unique"},
 		{"OpeningCJK", 540, 40, 112, "CJK"},
 		{"Dense", 1300, 10, 0, "Unique"},
+		{"Scripts", 280, 55, 24, "Scripts"},
 	} {
 		t.Run(cfg.name, func(t *testing.T) {
 			checkPlayerTimeline(t, commentReplayJSON(cfg.count, cfg.step, cfg.burst, cfg.variety))
