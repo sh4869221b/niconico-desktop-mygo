@@ -110,6 +110,7 @@ func BenchmarkNativeCommentReplay(b *testing.B) {
 		for _, label := range varieties {
 			b.Run(cfg.name+"/"+label, func(b *testing.B) {
 				w := replayCommentRequest(b, commentReplayJSON(1200, cfg.step, cfg.burst, label))
+				now := replayClock(b)
 				var first, load time.Duration
 				var initial, peak, active, glyphs, rebuilds, atlasBytes int
 				var reloadBytes int64
@@ -133,7 +134,7 @@ func BenchmarkNativeCommentReplay(b *testing.B) {
 					app := &browser{player: p}
 					rec := ui.NewRecorder(func(c *ui.Context) { app.drawPlayer(p, c) }, ui.RecorderOptions{Width: 1280, Height: 720})
 					b.StartTimer()
-					t0 := time.Now()
+					t0 := now()
 					rows, err := nativeComments(b.Context(), w)
 					if err != nil || len(rows) != 1200 {
 						b.Fatal(len(rows), err)
@@ -142,18 +143,18 @@ func BenchmarkNativeCommentReplay(b *testing.B) {
 					for i := range rows {
 						rows[i].Commands = nil
 					}
-					t1 := time.Now()
-					load += t1.Sub(t0)
+					t1 := now()
+					load += t1 - t0
 					frame := rec.Frame(0)
-					first += time.Since(t1)
+					first += now() - t1
 					mask, color := frame.MaskAtlas, frame.ColorAtlas
 					mg, cg := mask.Generation(), color.Generation()
 					mv, cv := mask.Version(), color.Version()
 					initial += len(n.danmaku.active)
 					for i := 1; i <= frames; i++ {
-						start := time.Now()
+						start := now()
 						scene := rec.Frame(time.Duration(i) * time.Second / 60)
-						durations = append(durations, time.Since(start))
+						durations = append(durations, now()-start)
 						peak = max(peak, len(n.danmaku.active))
 						active += len(n.danmaku.active)
 						glyphs += len(scene.Glyphs)
@@ -342,25 +343,26 @@ func BenchmarkDanmakuPreparedStart(b *testing.B) {
 	}
 	cues := makeDanmakuCues(rows)
 	r := ui.Rect{W: 960, H: 540}
+	now := replayClock(b)
 	var worker, first time.Duration
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
 		var d danmakuOverlay
-		t := time.Now()
+		t := now()
 		extent, closeMeasure := ui.MeasureSystemTextApart()
 		if extent == nil {
 			b.Fatal("no isolated shaper")
 		}
-		w := &danmakuStartWork{view: startView(r, 64, 36, 1, 26), started: t}
+		w := &danmakuStartWork{view: startView(r, 64, 36, 1, 26), started: time.Now()}
 		w.run(startMeasureKeys(cues, 0, nil), extent, func() bool { return true })
 		closeMeasure()
-		worker += time.Since(t)
+		worker += now() - t
 		batch := &danmakuStartBatch{entries: w.snapshot(), throughMS: startMetricsWindow.Milliseconds()}
 		rec := ui.NewRecorder(func(c *ui.Context) { d.drawWithStartMetrics(c, r, cues, 0, batch) }, ui.RecorderOptions{Width: 960, Height: 540})
-		t = time.Now()
+		t = now()
 		rec.Frame(0)
-		first += time.Since(t)
+		first += now() - t
 		rec.Close()
 		if w.published.Load() != startMetricsLimit || len(batch.entries) != 0 || len(d.active) != 133 {
 			b.Fatal("unexpected prepared opening", w.published.Load(), len(batch.entries), len(d.active))

@@ -56,7 +56,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'Cannot export reference commit' }
           tar -xf "$tmp/base.tar" -C "$tmp/base"
           if ($LASTEXITCODE) { throw 'Cannot unpack reference commit' }
-          Copy-Item native_danmaku_pipeline_bench_test.go "$tmp/base/"
+          Copy-Item native_danmaku_pipeline_bench_test.go,native_danmaku_clock_windows_test.go "$tmp/base/"
           Copy-Item dependencies/mygo/internal/gpu/glyph_test.go "$tmp/base/dependencies/mygo/internal/gpu/"
           $env:GOMAXPROCS = '2'
           go version
