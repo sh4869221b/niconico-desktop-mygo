@@ -258,5 +258,25 @@ func TestNativeCommentBurstFromPlayerToggle(t *testing.T) {
 			n.allComments[1].Body != "弾幕テスト 0003！" || n.allComments[0].author.ID != "1" {
 			t.Fatal("the player lost the original tie order, body or author")
 		}
+		for _, visible := range []bool{false, true} {
+			if err := view.Click("弾幕を表示"); err != nil {
+				t.Fatal(err)
+			}
+			pump()
+			view.Frame()
+			if n.showComments != visible || !n.stream.Paused() || n.stream.Position() != 0 ||
+				requests() != 1 || len(n.danmaku.active) != 133 || len(n.danmaku.layouts) != 133 {
+				t.Fatal("toggling the overlay disturbed paused playback or reloaded comments")
+			}
+			for i, layout := range n.danmaku.layouts {
+				item := n.danmaku.active[i]
+				// A moving cue exactly at its start is still to the
+				// right of the viewport and needs no painted layout.
+				painted := visible && (item.style.position != scrollComment || item.start < 0)
+				if !visible && layout != (ui.LabelLayout{}) || painted && layout == (ui.LabelLayout{}) {
+					t.Fatalf("unexpected layout at index %d, visible=%t, start=%d", i, visible, item.start)
+				}
+			}
+		}
 	})
 }

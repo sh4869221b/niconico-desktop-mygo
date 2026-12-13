@@ -11,6 +11,61 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestDanmakuHeldLayoutsExpireWithLabels(t *testing.T) {
+	cues := makeDanmakuCues([]timedComment{
+		{Body: "流れる", VposMs: 0},
+		{Body: "上", VposMs: 0, Commands: []string{"ue"}},
+		{Body: "残る", VposMs: 1200},
+	})
+	var d danmakuOverlay
+	ms := int64(1500)
+	rec := ui.NewRecorder(func(c *ui.Context) {
+		d.draw(c, ui.Rect{W: 640, H: 360}, cues, ms)
+	}, ui.RecorderOptions{Width: 640, Height: 360})
+	defer rec.Close()
+	rec.Frame(0)
+	old := d.layouts
+	if len(old) != 3 || slices.Contains(old, ui.LabelLayout{}) {
+		t.Fatal("missing active layouts")
+	}
+	last := old[2]
+	ms = 3000
+	rec.Frame(time.Second)
+	if len(d.layouts) != 1 || d.active[0].body != "残る" || d.layouts[0] != last ||
+		old[1] != (ui.LabelLayout{}) || old[2] != (ui.LabelLayout{}) {
+		t.Fatal("compaction lost a visible layout or held expired labels")
+	}
+	d.invalidateLayout()
+	if old[0] != (ui.LabelLayout{}) {
+		t.Fatal("invalidated layout retained")
+	}
+	ms = 1500
+	rec.Frame(2 * time.Second)
+	if len(d.layouts) != 3 || slices.Contains(d.layouts, ui.LabelLayout{}) {
+		t.Fatal("did not restore layouts on seek")
+	}
+	ms = 4300
+	rec.Frame(3 * time.Second)
+	if len(d.layouts) != 0 || len(d.active) != 0 {
+		t.Fatal("labels remained after all cues expired")
+	}
+}
+
+func TestDanmakuBurstGrowsForAdmittedLabelsOnly(t *testing.T) {
+	cues := make([]danmakuCue, 200)
+	for i := range cues {
+		cues[i] = danmakuCue{body: "123弾", start: int64(i), end: int64(i + 70)}
+	}
+	var d danmakuOverlay
+	hint := d.reserveBurst(cues, 99)
+	if hint != 70*4*2 || len(d.active) != 0 || len(d.layouts) != 0 || cap(d.active) < 70 || cap(d.layouts) < 70 {
+		t.Fatal("expected storage for the 70 live labels")
+	}
+	if d.reserveBurst(cues, 0) != 0 || d.reserveBurst(cues, 500) != 0 {
+		t.Fatal("reserved for a single cue or expired burst")
+	}
+}
+
 // Use one tester and blank frames between captures so glyphs have the
 // same device origin, font state and backdrop. Cover saturation, trailing
 // spaces, paragraph direction, clipping, resize, seeks and font changes.
