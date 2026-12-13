@@ -2,9 +2,11 @@
 # All comment responses and video frames are synthetic. No login, network
 # playback or installed app is required. On Windows, -RenderD3D11 also
 # draws the full sequences in a hidden window, using WARP if necessary.
+# -FullHD repeats the 720p player scenarios at 1920x1080.
 param(
     [ValidateRange(1, 99)][int]$Rounds = 5,
-    [switch]$RenderD3D11
+    [switch]$RenderD3D11,
+    [switch]$FullHD
 )
 
 $ErrorActionPreference = 'Stop'
@@ -67,269 +69,351 @@ try {
     }
     Write-Output 'All 50 frame hashes and active counts match.'
 
-    # Compare graphics instance construction for the same player scenes.
-    $reference = 'cc67b0fb4d78a36707baca4da81f5f504fc7aee3'
+    $playback = if ($FullHD) {
+        '^Benchmark(NativeCommentReplay(FullHD)?|DanmakuPreparedStart)$'
+    } else {
+        '^Benchmark(NativeCommentReplay|DanmakuPreparedStart)$'
+    }
+    # Compare 720p and 1080p, changing only the bitmap work buffers
+    # and the source rows preserved during a repack.
+    $reference = 'af11c923192edafec97a2284a6968b99bdf0b11b'
     git fetch --no-tags --depth=1 origin $reference
     if ($LASTEXITCODE) { throw "Cannot fetch $reference" }
     New-Item -ItemType Directory "$tmp/previous" -Force | Out-Null
-    git archive -o "$tmp/previous.tar" $reference
+    $atlas = 'dependencies/mygo/internal/scene/atlas.go'
+    $old = @($atlas, 'dependencies/mygo/internal/text/raster.go', 'dependencies/mygo/internal/text/label_phases.go', 'dependencies/mygo/internal/text/stroke.go')
+    git archive -o "$tmp/previous.tar" $reference -- @old
     if ($LASTEXITCODE) { throw "Cannot export $reference" }
     tar -xf "$tmp/previous.tar" -C "$tmp/previous"
-    if ($LASTEXITCODE) { throw "Cannot unpack $reference" }
-    @'
-package ui
-import (
-    "github.com/egoist/mygo/internal/gpu"
-    "github.com/egoist/mygo/internal/scene"
-)
-type MeasureBuilder struct{ b gpu.Builder; gen,ver [2]uint64 }
-func imageID(i *scene.Image) uintptr {return uintptr(i.ID())}
-func (m *MeasureBuilder) Build(s *scene.Scene)(batches,instances,dirty int){
-    m.b.Classes=true
-    m.b.Build(s,imageID)
-    for i,a:=range []*scene.Atlas{s.MaskAtlas,s.ColorAtlas}{
-        if a==nil{continue}
-        rects,full:=a.Changes(m.gen[i],m.ver[i])
-        if full{ dirty+=a.W*a.H*a.BPP }
-        for _,rc:=range rects{dirty+=rc.Dx()*rc.Dy()*a.BPP}
-        m.gen[i],m.ver[i]=a.Generation(),a.Version()
-    }
-    return len(m.b.Batches),len(m.b.Instances)*gpu.InstanceSize,dirty
-}
-
-'@ | Set-Content "$tmp/measure.go"
-    @'
-package main
-import (
- "testing"
- "time"
- "image"
- "slices"
- "github.com/egoist/mygo/ui"
-)
-func BenchmarkGPUProbe(b *testing.B) {
- for _,cfg:=range []struct{name string;step,burst int;kind string}{{"Normal",200,0,"Unique"},{"Opening",40,112,"Unique"},{"OpeningCJK",40,112,"CJK"},{"Dense",10,0,"Unique"}}{
- b.Run(cfg.name,func(b *testing.B){
- w:=replayCommentRequest(b,commentReplayJSON(1200,cfg.step,cfg.burst,cfg.kind))
- rows,err:=nativeComments(b.Context(),w);if err!=nil{b.Fatal(err)}
- stream,err:=ui.NewVideoPlayer(danmakuTestVideo{image.NewRGBA(image.Rect(0,0,64,36))});if err!=nil{b.Fatal(err)};defer stream.Close()
- n:=&nativePlayer{stream:stream,recorded:true,showComments:true,stagedComments:&nativeCommentData{rows:rows,cues:makeDanmakuCues(rows)}}
- p:=&playerWindow{native:n};app:=&browser{player:p}
- rec:=ui.NewRecorder(func(c *ui.Context){app.drawPlayer(p,c)},ui.RecorderOptions{Width:1280,Height:720});defer rec.Close()
- var builder ui.MeasureBuilder
- _,inStart,dirtyStart:=builder.Build(rec.Frame(0));var batches,ins,dirty,ops,glyphs int
- const frames=300
- times:=make([]int64,frames);totals:=make([]int64,frames)
- now:=replayClock(b); b.ResetTimer()
- for i:=range frames{
-   t:=now();scene:=rec.Frame(time.Duration(i+1)*time.Second/60);start:=now()
-   bt,in,d:=builder.Build(scene);times[i]=int64(now()-start);totals[i]=int64(now()-t);ops+=len(scene.Ops);glyphs+=len(scene.Glyphs)
-   batches+=bt;ins+=in;dirty+=d
- }
- b.StopTimer()
- slices.Sort(times);slices.Sort(totals)
- for k,v:=range map[string]int{"initial-ins":inStart,"initial-dirty":dirtyStart,"batches":batches/frames,"ops":ops/frames,"glyphs":glyphs/frames,"inst-B":ins/frames,"dirty-B":dirty/frames,"build-us":int(times[149]/1000),"p95build-us":int(times[284]/1000),"p95full-us":int(totals[284]/1000)}{b.ReportMetric(float64(v),k)}
- })
- }
-}
-
-'@ | Set-Content "$tmp/measure_test.go"
-    foreach ($arm in 'previous','head') {
-        if ($arm -eq 'previous') { Push-Location "$tmp/previous" }
-        try {
-            $ov = @{}
-            $ov[(Join-Path $PWD.Path 'dependencies/mygo/ui/measure_gpu.go')] = "$tmp/measure.go"
-            $ov[(Join-Path $PWD.Path 'gpuprobe_test.go')] = "$tmp/measure_test.go"
-            @{Replace=$ov} | ConvertTo-Json | Set-Content "$tmp/groups.json"
-            go test -mod=readonly -buildvcs=false "-overlay=$tmp/groups.json" -c -o "$tmp/group-$arm.exe" .
-            if ($LASTEXITCODE) { throw "Cannot build group $arm" }
-        } finally { if ($arm -eq 'previous') { Pop-Location } }
-    }
-    foreach ($pair in 1..7) {
-        $order = if ($pair % 2) { 'previous','head' } else { 'head','previous' }
-        foreach ($arm in $order) {
-            Write-Output "Groups $pair, $arm"
-            & "$tmp/group-$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkGPUProbe/(Normal|Opening|Dense)$' '-test.benchtime=1x' '-test.benchmem'
-            if ($LASTEXITCODE) { throw "Failed group comparison $arm" }
+    if ($LASTEXITCODE) { throw 'Cannot unpack previous source' }
+    foreach ($arm in 'previous','buffers') {
+        $ov = @{}
+        foreach ($path in $old) {
+            if ($arm -eq 'previous' -or $path -eq $atlas) {
+                $ov[(Resolve-Path $path).Path] = "$tmp/previous/$path"
+            }
         }
+        @{Replace=$ov} | ConvertTo-Json | Set-Content "$tmp/$arm.json"
+        go test -mod=readonly -buildvcs=false "-overlay=$tmp/$arm.json" -tags mygo_danmaku_render -c -o "$tmp/$arm.exe" .
+        if ($LASTEXITCODE) { throw "Cannot build $arm" }
     }
-
-    # Compare how many old glyphs need copying and which recent
-    # positions help a 1080p opening under the same 4 MiB cap.
-    $src = (Resolve-Path 'native_danmaku_pipeline_bench_test.go').Path
-    $phase = (Resolve-Path 'dependencies/mygo/internal/text/label_phases.go').Path
-    $atlas = (Resolve-Path 'dependencies/mygo/internal/scene/atlas.go').Path
-    (Get-Content $src -Raw).Replace('Width: 1280, Height: 720','Width: 1920, Height: 1080') | Set-Content "$tmp/large.go"
-    $txt = Get-Content $phase -Raw
-    $txt = $txt.Replace('package text', 'package text; import "flag"')
-    $txt = $txt.Replace('recent := func(key', 'minAge,maxAge:=uint64(1),uint64(4); var bytesAt [5]int; recent := func(key')
-    $txt = $txt.Replace('e.used != s.frame && s.frame-e.used <= 4', 's.frame-e.used>=minAge && s.frame-e.used<=maxAge')
-    $txt = $txt.Replace('if recent(k, e) {', 'if recent(k, e) {bytesAt[s.frame-e.used]+=int(e.W)*int(e.H)*a.BPP;')
-    $txt = $txt.Replace('const maxBytes = 4 << 20', @'
-    const maxBytes = 4 << 20
-    if total>maxBytes {
-       switch *ageTest {
-       case "recent":
-         for total>maxBytes && maxAge>1 {total-=bytesAt[maxAge]; maxAge--}
-       case "older":
-         for total>maxBytes && minAge<4 {total-=bytesAt[minAge]; minAge++}
-       case "largest":
-         best,low,high:=0,0,0
-         for i:=1;i<=4;i++ {
-           chunk:=0
-           for j:=i;j<=4;j++ {
-              chunk+=bytesAt[j]
-              if chunk<=maxBytes&&chunk>best {best,low,high=chunk,i,j}
-           }
-         }
-         total=best
-         minAge,maxAge=uint64(low),uint64(high)
-       }
-    }
-'@)
-    $txt = $txt.Replace('*c = phaseCache{}','if *ageTest=="largest"||*ageTest=="recent"||*ageTest=="older" {clear(c.entries); c.pixels=c.pixels[:0]}else{*c=phaseCache{}}')
-    $txt += 'var ageTest = flag.String("ageStudy", "previous", "")'
-    $txt | Set-Content "$tmp/phase.go"
-    $txt = Get-Content $atlas -Raw
-    $txt = $txt.Replace('package scene', 'package scene; import "flag"')
-    $from = $txt.IndexOf('// A dense frame')
-    $until = $txt.IndexOf('a.shelves, a.bottom = plan.shelves')
-    $stage = @'
-if *moveTest=="tail" {
-    // Only rows [0,plan.bottom) can overwrite a source. Keep those
- // in order, and copy lower rows straight to their destination.
- size:=0
- for _,r:=range rects { if r.Min.Y<plan.bottom{size+=r.Dx()*r.Dy()*a.BPP} }
- saved:=make([]byte,0,size)
- for _,r:=range rects {
-    if r.Min.Y>=plan.bottom{continue}
-    row:=r.Dx()*a.BPP
-    for j:=range r.Dy(){
-        src:=((r.Min.Y+j)*a.W+r.Min.X)*a.BPP
-        saved=append(saved,a.Pix[src:][:row]...)
-    }
- }
- cut:=plan.bottom*a.W*a.BPP
- clear(a.Pix[:cut])
- for i,r:=range rects {
-    row:=r.Dx()*a.BPP
-    from,pitch:=saved,row
-    if r.Min.Y<plan.bottom{
-       saved=saved[row*r.Dy():]
-    }else{
-       from=a.Pix[(r.Min.Y*a.W+r.Min.X)*a.BPP:]
-       pitch=a.W*a.BPP
-    }
-    for j:=range r.Dy(){
-       dst:=((pos[i].Y+j)*a.W+pos[i].X)*a.BPP
-       copy(a.Pix[dst:][:row],from[j*pitch:][:row])
-    }
- }
- clear(a.Pix[cut:])
-
-    }else{
-       size:=0
-       for _,r:=range rects {size+=r.Dx()*r.Dy()*a.BPP}
-       if *moveTest!="compact" || !a.compactRows(rects,order,pos,plan.bottom,size){
-       saved := make([]byte, 0, size)
-	for _, r := range rects {
-		row := r.Dx() * a.BPP
-		for j := 0; j < r.Dy(); j++ {
-			src := ((r.Min.Y+j)*a.W + r.Min.X) * a.BPP
-			saved = append(saved, a.Pix[src:][:row]...)
-		}
-	}
-	clear(a.Pix)
-	for i, r := range rects {
-		row := r.Dx() * a.BPP
-		for j := 0; j < r.Dy(); j++ {
-			dst := ((pos[i].Y+j)*a.W + pos[i].X) * a.BPP
-			copy(a.Pix[dst:][:row], saved[:row])
-			saved = saved[row:]
-		}
-	}
-
-       }
-    }
-
-'@
-    $extra = @'
-// Try to use the bottom of this atlas as scratch. Each source shelf
-// is traversed from bottom right, so compaction into the tail cannot
-// overwrite pixels that have yet to be read. A second traversal uses
-// the same order to restore the rows at their new positions.
-func (a *Atlas) compactRows(rects []image.Rectangle, order []int,pos []image.Point,bottom,size int) bool {
-    cut:=len(a.Pix)-size
-    if cut < bottom*a.W*a.BPP{return false}
-    slices.SortFunc(order,func(i,j int)int{
-      x,y:=rects[i],rects[j]
-      return cmp.Or(cmp.Compare(y.Min.Y,x.Min.Y),cmp.Compare(y.Min.X,x.Min.X))
-    })
-    // Require nonoverlapping shelves. Fall back to a separate copy
-    // when the caller is repacking arbitrary subrectangles.
-    edge,y1,y0:=a.W,a.H,a.H
-    for _,i:=range order {
-        r:=rects[i]
-        if r.Min.Y!=y0 { edge,y1,y0=a.W,y0,r.Min.Y }
-        if r.Max.X>edge||r.Max.Y>y1{return false}
-        edge=r.Min.X
-    }
-    for pass:=range 2 {
-       if pass==1 {clear(a.Pix[:cut])}
-       tail:=len(a.Pix)
-       for i:=0;i<len(order);{
-          first,h,y:=i,0,rects[order[i]].Min.Y
-          for i<len(order)&&rects[order[i]].Min.Y==y { h=max(h,rects[order[i]].Dy());i++}
-          for row:=h-1;row>=0;row--{
-             for _,k:=range order[first:i]{
-                r:=rects[k]
-                if row>=r.Dy(){continue}
-                width:=r.Dx()*a.BPP
-                tail-=width
-                if pass==0{
-                   src:=((r.Min.Y+row)*a.W+r.Min.X)*a.BPP
-                   copy(a.Pix[tail:][:width],a.Pix[src:])
-                }else{
-                   dst:=((pos[k].Y+row)*a.W+pos[k].X)*a.BPP
-                   copy(a.Pix[dst:][:width],a.Pix[tail:])
-                }
-             }
-          }
-       }
-    }
-    clear(a.Pix[cut:])
-    return true
-}
-
-var moveTest = flag.String("moveStudy","previous","")
-'@
-    ($txt.Substring(0,$from) + $stage + $txt.Substring($until) + $extra) | Set-Content "$tmp/store.go"
-    $ov = @{}
-    $ov[$src] = "$tmp/large.go"
-    $ov[$phase] = "$tmp/phase.go"
-    $ov[$atlas] = "$tmp/store.go"
-    @{Replace=$ov} | ConvertTo-Json | Set-Content "$tmp/large.json"
-    go test -mod=readonly -buildvcs=false "-overlay=$tmp/large.json" -tags mygo_danmaku_render -c -o "$tmp/large.exe" .
-    if ($LASTEXITCODE) { throw 'Cannot compile 1080p study' }
-    $order = @('previous','tail','compact','recent','older','largest')
-    foreach ($pair in 1..5) {
+    $order = @('previous','buffers','head')
+    foreach ($pair in 1..6) {
         foreach ($arm in $order) {
             Write-Output "Cache $pair, $arm"
-            & "$tmp/large.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentReplay/Opening/CJK$' '-test.benchtime=1x' '-test.benchmem' "-ageStudy=$arm" "-moveStudy=$arm"
+            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentReplay(FullHD)?/Opening/(Unique|CJK)$' '-test.benchtime=1x' '-test.benchmem'
             if ($LASTEXITCODE) { throw "Failed opening comparison $arm" }
         }
-        $order = @($order[1..5]) + @($order[0])
+        $order = @($order[1], $order[2], $order[0])
+    }
+
+    # Test exact byte coverage tables for the outer ring of a stroke.
+    # The variant with inverted coverage avoids a per-sample branch.
+    $root = 'dependencies/mygo/internal/text'
+    $table = @'
+package text
+
+import (
+	"cmp"
+	"math"
+	"slices"
+)
+
+func strokePad(r float32) int { return int(math.Ceil(float64(r))) + 1 }
+
+// strokeBitmap returns the coverage of a stroke along the edge of the
+// coverage of b, reaching r pixels to each side of it, round at corners:
+// what b dilated by r covers and b eroded by r does not. An edge pixel's
+// coverage places the edge within it, so that the stroke's edges are as
+// smooth as the glyph's. Color glyphs stroke the edge of their alpha.
+func strokeBitmap(b bitmap, r float32) bitmap { return strokeInto(b, r, nil) }
+
+// scratch is zeroed space for the result and optionally its padded source.
+// The atlas copies the result before this storage can be reused.
+func strokeInto(b bitmap, r float32, scratch []byte) bitmap {
+	var k strokeKernel
+	return k.outline(b, r, scratch)
+}
+
+type strokeCurve [2][256]byte
+
+// Rounding after a maximum is equivalent to taking the maximum of
+// the rounded coverages. Preserve both orders of float32 operations,
+// including the final sum minus one. Zero coverage contributes nothing.
+func (v *strokeCurve) fill(r, d float32) {
+	for c := 1; c < 256; c++ {
+		ink := min(r+float32(c)/255-d, 1)
+		inverse := min(r+1-float32(255-c)/255-d, 1)
+		v[0][c] = byte(max(ink+1-1, 0)*255 + 0.5)
+		v[1][255-c] = byte(max(inverse+1-1, 0)*255 + 0.5)
+	}
+}
+
+func (k *strokeKernel) outline(b bitmap, r float32, scratch []byte) bitmap {
+	pad := strokePad(r)
+	w, h := b.w+2*pad, b.h+2*pad
+	// Pad the source once, including the neighborhood of edge pixels.
+	// The common mask already holds exactly the coverage bytes we need.
+	stride := w + 2*pad
+	var smallCov [64 * 64]byte
+	cov := smallCov[:]
+	if size := stride * (h + 2*pad); size > len(cov) {
+		if size+w*h <= len(scratch) {
+			cov = scratch[w*h:][:size]
+		} else {
+			cov = make([]byte, size)
+		}
+	}
+	for y := range b.h {
+		row := cov[(y+2*pad)*stride+2*pad:][:b.w]
+		if !b.color && !b.subpixel {
+			copy(row, b.pix[y*b.w:][:b.w])
+			continue
+		}
+		for x := range row {
+			p := b.pix[4*(y*b.w+x):]
+			if b.color {
+				row[x] = p[3]
+			} else {
+				row[x] = max(p[0], p[1], p[2])
+			}
+		}
+	}
+	k.prepare(r, pad, stride)
+	core, reach := k.core, r+1
+	solid, ring := k.points[:k.saturated], k.points[k.saturated:]
+	// Every contributing offset lies in a square of radius pad-1.
+	// Track its coverage sum to skip wholly empty and wholly solid
+	// neighborhoods, including the large blank areas between strokes.
+	// One column sums at most 129 bytes (maximum radius 64).
+	var short [256]uint16
+	columns := short[:]
+	if stride > len(columns) {
+		columns = make([]uint16, stride)
+	}
+	columns = columns[:stride]
+	side := 2*pad - 1
+	full := 255 * side * side
+	var smallInner [256]uint16
+	var inner []uint16
+	if core > 0 {
+		if stride <= len(smallInner) {
+			inner = smallInner[:stride]
+		} else {
+			inner = make([]uint16, stride)
+		}
+	}
+	inset, diameter := pad-1-core, 2*core+1
+	innerFull := 255 * diameter * diameter
+	// The outer row and column are at least r+1 from the source.
+	pix := scratch
+	if w*h > len(pix) {
+		pix = make([]byte, w*h)
+	}
+	pix = pix[: w*h : w*h]
+	for y := 1; y < h-1; y++ {
+		// Before the first step along each axis the square sees
+		// only the zero padding, so both running sums start at zero.
+		leaving := cov[y*stride:][:stride]
+		entering := cov[(y+side)*stride:][:stride]
+		innerLeaving := cov[(y+inset)*stride:][:stride]
+		innerEntering := cov[(y+inset+diameter)*stride:][:stride]
+		innerSum := 0
+		for j := range inner {
+			inner[j] += uint16(innerEntering[j]) - uint16(innerLeaving[j])
+		}
+		for j := range columns {
+			columns[j] += uint16(entering[j]) - uint16(leaving[j])
+		}
+		sum := 0
+	pixels:
+		for x := 1; x < w-1; x++ {
+			sum += int(columns[x+side]) - int(columns[x])
+			if inner != nil {
+				innerSum += int(inner[x+inset+diameter]) - int(inner[x+inset])
+				// Any ink and any gap in the inner square saturate
+				// both the dilation and its inverse.
+				if innerSum != 0 && innerSum != innerFull {
+					pix[y*w+x] = 255
+					continue
+				}
+			}
+			if sum == 0 || sum == full {
+				continue
+			}
+			i := (y+pad)*stride + x + pad
+			center := cov[i]
+			// Every other pixel is at least one unit away, contributing
+			// at most r to either dilation. A partly covered center thus
+			// determines both maxima. A solid or empty one saturates one
+			// side; only the opposite side needs a neighborhood search.
+			var v float32
+			if center != 0 && center != 255 {
+				if r >= 1 {
+					pix[y*w+x] = 255
+					continue
+				}
+				c := float32(center) / 255
+				v = min(r+c, 1) + min(reach-c, 1) - 1
+			} else {
+				for _, k := range solid {
+					a, b := int(k.a), int(k.b)
+					if cov[i+a] != center || cov[i-a] != center || cov[i+b] != center || cov[i-b] != center {
+						pix[y*w+x] = 255
+						continue pixels
+					}
+				}
+				var level byte
+				for _, p := range ring {
+					if level >= p.limit {
+						break
+					}
+					a, b := int(p.a), int(p.b)
+					if center == 0 {
+						c := max(cov[i+a], cov[i-a], cov[i+b], cov[i-b])
+						level = max(level, p.curve[0][c])
+					} else {
+						c := min(cov[i+a], cov[i-a], cov[i+b], cov[i-b])
+						level = max(level, p.curve[1][c])
+					}
+				}
+				pix[y*w+x] = level
+				continue
+			}
+			if v > 0 {
+				pix[y*w+x] = uint8(v*255 + 0.5)
+			}
+		}
+	}
+	return bitmap{left: b.left - pad, top: b.top - pad, w: w, h: h, pix: pix}
+}
+
+type strokeOffset struct {
+	a, b  int32
+	x, y  int16
+	d     float32
+	limit byte
+	curve *strokeCurve
+}
+
+// The radius determines the neighborhood and coverage. Only the
+// byte offsets depend on the current glyph's padded width.
+type strokeKernel struct {
+	radius                  float32
+	core, saturated, stride int
+	points                  []strokeOffset
+	curves                  []strokeCurve
+}
+
+func (k *strokeKernel) prepare(r float32, pad, stride int) {
+	if k.radius != r || k.stride == 0 {
+		// Inside this square even its corners are at most r-1 away.
+		// A running sum can test it as a whole, so omit its offsets from
+		// both passes that build the kernel. Check the rounded distance
+		// with the very same calculation as for an individual offset.
+		core := int(max(0, r-1) / math.Sqrt2)
+		if core > 0 && float32(math.Sqrt(float64(2*core*core))) > r-1 {
+			core--
+		}
+
+		k.radius, k.core, k.stride = r, core, 0
+		// One quadrant enumerates all four rotations of each nonzero
+		// offset. They have equal distance, so only their maximum (or
+		// minimum for a solid center) can affect the result. The offsets
+		// fit in int32 even at the 2048-pixel glyph and 64-pixel radius limits.
+
+		k.points = k.points[:0]
+		for dy := 0; dy < pad; dy++ {
+			for dx := 1; dx < pad; dx++ {
+				if dx <= core && dy <= core {
+					continue
+				}
+				d := float32(math.Sqrt(float64(dx*dx + dy*dy)))
+				if d < r+1 {
+					k.points = append(k.points, strokeOffset{x: int16(dx), y: int16(dy), d: d})
+				}
+			}
+		}
+		slices.SortFunc(k.points, func(a, b strokeOffset) int { return cmp.Compare(a.d, b.d) })
+		// A positive sample within r-1 always saturates the stroke. Only
+		// distances in the outer ring need coverage tables.
+		k.saturated = 0
+		for k.saturated < len(k.points) && k.points[k.saturated].d <= r-1 {
+			k.saturated++
+		}
+		ring := k.points[k.saturated:]
+		if cap(k.curves) < len(ring) {
+			k.curves = make([]strokeCurve, len(ring))
+		}
+		k.curves = k.curves[:len(ring)]
+		for i := range ring {
+			p := &ring[i]
+			p.curve = &k.curves[i]
+			p.curve.fill(r, p.d)
+			p.limit = p.curve[0][255]
+		}
+	}
+	if k.stride != stride {
+		k.stride = stride
+		for i := range k.points {
+			p := &k.points[i]
+			p.a = int32(int(p.y)*stride + int(p.x))
+			p.b = int32(int(p.x)*stride - int(p.y))
+		}
+	}
+}
+'@
+    $ov = @{}
+    foreach ($file in 'layout.go','raster.go','stroke_test.go') {
+        $path = (Resolve-Path "$root/$file").Path
+        $txt = Get-Content $path -Raw
+        $txt = $txt.Replace('labels       labelBitmaps', 'labels       labelBitmaps; strokes strokeKernel')
+        $txt = $txt.Replace('mask := strokeInto(', 'mask := s.strokes.outline(').Replace('b = strokeBitmap(b, min(stroke, 128)/2)','b = s.strokes.outline(b,min(stroke,128)/2,nil)')
+        $txt = $txt.Replace('radius := float32(strokeKey(', 'var ruler strokeKernel; radius := float32(strokeKey(').Replace('strokeBitmap(images[i%len(images)], radius)', 'ruler.outline(images[i%len(images)], radius, nil)')
+        $txt | Set-Content "$tmp/$file"
+        $ov[$path] = "$tmp/$file"
+    }
+    $path = (Resolve-Path "$root/stroke.go").Path
+    go test -mod=readonly -buildvcs=false -c -o "$tmp/curve-head.exe" github.com/egoist/mygo/internal/text
+    if ($LASTEXITCODE) { throw 'Cannot build baseline stroke test' }
+    foreach ($arm in 'table','inverse') {
+        if ($arm -eq 'inverse') {
+            $table = $table.Replace('v[1][255-c]', 'v[1][c]')
+            $from = $table.IndexOf('if center == 0 {')
+            $until = $table.IndexOf('pix[y*w+x] = level')
+            $table = $table.Substring(0,$from) + 'c:=max(cov[i+a]^center,cov[i-a]^center,cov[i+b]^center,cov[i-b]^center); level=max(level,p.curve[center&1][c])};' + $table.Substring($until)
+        }
+        $table | Set-Content "$tmp/$arm-stroke.go"
+        $ov[$path] = "$tmp/$arm-stroke.go"
+        @{Replace=$ov} | ConvertTo-Json | Set-Content "$tmp/$arm.json"
+        go test -mod=readonly -buildvcs=false "-overlay=$tmp/$arm.json" -c -o "$tmp/curve-$arm.exe" github.com/egoist/mygo/internal/text
+        if ($LASTEXITCODE) { throw "Cannot build $arm stroke test" }
+        & "$tmp/curve-$arm.exe" '-test.run' '^TestStroke'
+        if ($LASTEXITCODE) { throw "Wrong stroke in $arm" }
+        go test -mod=readonly -buildvcs=false "-overlay=$tmp/$arm.json" -tags mygo_danmaku_render -c -o "$tmp/$arm.exe" .
+        if ($LASTEXITCODE) { throw "Cannot build $arm player" }
+    }
+    $order = @('head','table','inverse')
+    foreach ($pair in 1..6) {
+        foreach ($arm in $order) {
+            Write-Output "Curves $pair, $arm"
+            & "$tmp/curve-$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkCommentStrokes$' '-test.benchtime=180ms' '-test.benchmem'
+            if ($LASTEXITCODE) { throw "Failed stroke comparison $arm" }
+            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentReplay(FullHD)?/Opening/CJK$' '-test.benchtime=1x' '-test.benchmem'
+            if ($LASTEXITCODE) { throw "Failed curve comparison $arm" }
+        }
+        $order = @($order[1], $order[2], $order[0])
     }
 
     foreach ($round in 1..$Rounds) {
         $order = if ($round % 2) { 'base','head' } else { 'head','base' }
         foreach ($arm in $order) {
             Write-Output "Round $round, $arm"
-            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^Benchmark(NativeCommentReplay|DanmakuPreparedStart)$' '-test.benchtime=1x' '-test.benchmem'
+            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' $playback '-test.benchtime=1x' '-test.benchmem'
             if ($LASTEXITCODE) { throw "Failed replay $arm" }
             & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^Benchmark(CommentRequest|AnonymousCommentRequest|NativeCommentRebuild)$' '-test.benchtime=300ms' '-test.benchmem'
             if ($LASTEXITCODE) { throw "Failed rebuild $arm" }
-            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^Benchmark(CommentLoad|CommentPreparation)$' '-test.benchtime=250ms' '-test.benchmem'
+            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^Benchmark(CommentLoad|CommentPreparation|CommentMetadata)$' '-test.benchtime=250ms' '-test.benchmem'
             if ($LASTEXITCODE) { throw "Failed comment preparation $arm" }
             & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^Benchmark(DanmakuLanes|DanmakuSeekLanes|DanmakuLyrics)$' '-test.benchtime=180ms' '-test.benchmem'
             if ($LASTEXITCODE) { throw "Failed lane comparison $arm" }
@@ -340,18 +424,24 @@ var moveTest = flag.String("moveStudy","previous","")
         }
     }
     if ($RenderD3D11) {
+        $draw = '^TestDanmakuD3D11$/^(Normal|Opening|Dense)$'
+        $scenes = 3
+        if ($FullHD) {
+            $draw = '^TestDanmakuD3D11$'
+            $scenes = 4
+        }
         $frames = @{}
         foreach ($arm in 'base','head','ordered-base','repeat','ordered-head') {
             Write-Output "Direct3D comparison, $arm"
             $exe = if ($arm -eq 'repeat') { 'ordered-base' } else { $arm }
-            $lines = & "$tmp/$exe.exe" '-test.run' '^TestDanmakuD3D11$' '-test.v'
+            $lines = & "$tmp/$exe.exe" '-test.run' $draw '-test.v'
             $lines
             if ($LASTEXITCODE) { throw "Failed D3D11 rendering $arm" }
             $frames[$arm] = @($lines | Where-Object { $_ -match 'digest=' } | ForEach-Object { $_ -replace '^.*D3D11 ', '' })
         }
         $sources = ($frames.base -replace ' digest=.*$', '') -join '|'
         foreach ($arm in $frames.Keys) {
-            if ($frames[$arm].Count -ne 18 -or $sources -cne (($frames[$arm] -replace ' digest=.*$', '') -join '|')) {
+            if ($frames[$arm].Count -ne (6 * $scenes) -or $sources -cne (($frames[$arm] -replace ' digest=.*$', '') -join '|')) {
                 throw "Different glyph positions, styles, texels or counts in $arm"
             }
         }
@@ -361,7 +451,7 @@ var moveTest = flag.String("moveStudy","previous","")
         if (($frames['ordered-base'] -join '|') -cne ($frames['ordered-head'] -join '|')) {
             throw 'Different D3D11 readbacks with the same atlas tie order'
         }
-        Write-Output 'All 903 D3D11 frames match in glyphs and texels in both modes and in every BGRA byte with stable atlas ties.'
+        Write-Output "All $(301 * $scenes) D3D11 frames match in glyphs and texels in both modes and in every BGRA byte with stable atlas ties."
     }
 } finally {
     Pop-Location
