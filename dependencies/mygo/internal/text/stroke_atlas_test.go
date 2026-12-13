@@ -58,6 +58,49 @@ func TestLabelRetryOwnsFailedGlyphUntilNewFrame(t *testing.T) {
 	}
 }
 
+func TestLabelWorkBuffers(t *testing.T) {
+	h := new(labelCache)
+	for i := range 4 {
+		k := glyphKey{id: uint32(i)}
+		data := bytes.Repeat([]byte{byte(i + 1)}, 60<<10)
+		h.keep(k, 1, bitmap{pix: data})
+		clear(data)
+	}
+	for i := range 4 {
+		b := h.retry[retryKey{glyphKey{id: uint32(i)}, 1}]
+		if !bytes.Equal(b.pix, bytes.Repeat([]byte{byte(i + 1)}, 60<<10)) {
+			t.Fatalf("growing retry storage overwrote image %d", i)
+		}
+	}
+	h.keep(glyphKey{id: 99}, 1, bitmap{pix: make([]byte, 4<<20)})
+	if len(h.retry) != 4 || h.retryBytes != 4*(60<<10) {
+		t.Fatal("retry byte bound changed")
+	}
+	h.expire(1)
+	if len(h.retry) != 0 || cap(h.retryPixels) == 0 || len(h.retryPixels) != 0 {
+		t.Fatal("only empty storage should survive a frame")
+	}
+	h.expire(10)
+	if h.retryPixels != nil || h.retry != nil {
+		t.Fatal("idle retry storage was retained")
+	}
+	// Reuse dirty work space at different sizes, with zero padding and
+	// no alias between the output and the padded coverage image.
+	for _, w := range []int{102, 84, 117} {
+		b := bitmap{w: w, h: 81, pix: bytes.Repeat([]byte{255}, w*81)}
+		want := strokeBitmap(b, 4)
+		pad := strokePad(4)
+		n := want.w*want.h + (want.w+2*pad)*(want.h+2*pad)
+		got := strokeInto(b, 4, h.strokeSpace(n))
+		if !bytes.Equal(got.pix, want.pix) || cap(got.pix) != len(got.pix) {
+			t.Fatal("stale coverage in recycled outline")
+		}
+	}
+	if h.strokeSpace((256<<10)+1) != nil {
+		t.Fatal("oversized strokes should use temporary memory")
+	}
+}
+
 func TestRestoreEvictedPositions(t *testing.T) {
 	for _, color := range []bool{false, true} {
 		s := newSystem()

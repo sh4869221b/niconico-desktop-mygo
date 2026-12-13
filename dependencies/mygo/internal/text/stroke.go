@@ -11,8 +11,9 @@ func strokePad(r float32) int { return int(math.Ceil(float64(r))) + 1 }
 // smooth as the glyph's. Color glyphs stroke the edge of their alpha.
 func strokeBitmap(b bitmap, r float32) bitmap { return strokeInto(b, r, nil) }
 
-// small is a zeroed scratch buffer for the result, copied into the atlas.
-func strokeInto(b bitmap, r float32, small []byte) bitmap {
+// scratch is zeroed space for the result and optionally its padded source.
+// The atlas copies the result before this storage can be reused.
+func strokeInto(b bitmap, r float32, scratch []byte) bitmap {
 	pad := strokePad(r)
 	w, h := b.w+2*pad, b.h+2*pad
 	// Pad the source once, including the neighborhood of edge pixels.
@@ -21,7 +22,11 @@ func strokeInto(b bitmap, r float32, small []byte) bitmap {
 	var smallCov [64 * 64]byte
 	cov := smallCov[:]
 	if size := stride * (h + 2*pad); size > len(cov) {
-		cov = make([]byte, size)
+		if size+w*h <= len(scratch) {
+			cov = scratch[w*h:][:size]
+		} else {
+			cov = make([]byte, size)
+		}
 	}
 	for y := range b.h {
 		row := cov[(y+2*pad)*stride+2*pad:][:b.w]
@@ -129,11 +134,11 @@ func strokeInto(b bitmap, r float32, small []byte) bitmap {
 	inset, diameter := pad-1-core, 2*core+1
 	innerFull := 255 * diameter * diameter
 	// The outer row and column are at least r+1 from the source.
-	pix := small
+	pix := scratch
 	if w*h > len(pix) {
 		pix = make([]byte, w*h)
 	}
-	pix = pix[:w*h]
+	pix = pix[: w*h : w*h]
 	for y := 1; y < h-1; y++ {
 		// Before the first step along each axis the square sees
 		// only the zero padding, so both running sums start at zero.

@@ -6,6 +6,7 @@ import "github.com/egoist/mygo/internal/scene"
 // Only EnableGlyphHints links their implementation.
 type labelBitmaps interface {
 	expire(frame uint64)
+	strokeSpace(n int) []byte
 	save(*System, *scene.Atlas, bool)
 	restore(*System, glyphKey, float32) (GlyphImage, bool)
 	bitmap(*System, glyphKey, float32, float32) bitmap
@@ -14,7 +15,10 @@ type labelBitmaps interface {
 
 type labelCache struct {
 	mask, color phaseCache
+	stroke      []byte
 	retry       map[retryKey]bitmap
+	retryPixels []byte
+	retryFrame  uint64
 	retryBytes  int
 }
 
@@ -45,6 +49,11 @@ func (h *labelCache) expire(frame uint64) {
 	if h.retryBytes != 0 {
 		clear(h.retry)
 		h.retryBytes = 0
+		h.retryPixels = h.retryPixels[:0]
+		h.retryFrame = frame
+	} else if frame-h.retryFrame > 8 {
+		h.retryPixels = nil
+		h.retry = nil
 	}
 	if h.mask.entries != nil && frame-h.mask.frame > 8 {
 		h.mask = phaseCache{}
@@ -52,6 +61,20 @@ func (h *labelCache) expire(frame uint64) {
 	if h.color.entries != nil && frame-h.color.frame > 8 {
 		h.color = phaseCache{}
 	}
+}
+
+// Larger outlines need two working images. The atlas copies the finished
+// stroke while the text system is locked, so only one pair is live.
+func (h *labelCache) strokeSpace(n int) []byte {
+	if n > 256<<10 {
+		return nil
+	}
+	if cap(h.stroke) < n {
+		h.stroke = make([]byte, n)
+	} else {
+		clear(h.stroke[:n])
+	}
+	return h.stroke[:n]
 }
 
 func (h *labelCache) save(s *System, a *scene.Atlas, color bool) {
@@ -138,7 +161,8 @@ func (h *labelCache) bitmap(s *System, key glyphKey, scale, dx float32) bitmap {
 // A full atlas will retry this frame. Keep only the failed images and
 // copy them because a font engine can reuse its scratch for the next one.
 func (h *labelCache) keep(key glyphKey, scale float32, b bitmap) {
-	if len(h.retry) >= 2048 || len(b.pix)+h.retryBytes > 4<<20 {
+	const limit = 4 << 20
+	if len(h.retry) >= 2048 || len(b.pix)+h.retryBytes > limit {
 		return
 	}
 	k := retryKey{key, scale}
@@ -148,7 +172,15 @@ func (h *labelCache) keep(key glyphKey, scale float32, b bitmap) {
 	if h.retry == nil {
 		h.retry = make(map[retryKey]bitmap)
 	}
-	b.pix = append([]byte(nil), b.pix...)
+	// Keep the previous slices valid until BeginFrame. When growing, the
+	// old images already have their own references and need no copying.
+	if cap(h.retryPixels)-len(h.retryPixels) < len(b.pix) {
+		n := min(limit, max(64<<10, len(b.pix), 2*cap(h.retryPixels)))
+		h.retryPixels = make([]byte, 0, n)
+	}
+	start := len(h.retryPixels)
+	h.retryPixels = append(h.retryPixels, b.pix...)
+	b.pix = h.retryPixels[start:len(h.retryPixels):len(h.retryPixels)]
 	h.retry[k] = b
 	h.retryBytes += len(b.pix)
 }
