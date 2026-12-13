@@ -204,6 +204,8 @@ func TestDanmakuMergePreservesStableTies(t *testing.T) {
 }
 
 func TestSharedDanmakuExtentMatchesShapedText(t *testing.T) {
+	var labels ui.TextLabels
+	ui.NewTester(func(c *ui.Context) { labels = c.TextLabels() }, 320, 180).Frame()
 	font := ui.Font{Family: "Arial", Size: 29, Weight: 700, Lang: "ja", LineHeight: 1.15}
 	for _, body := range []string{"  固定　コメント  ", "音符 🎵\n歌詞 e\u0301\n👩‍💻 مرحبا", "aaa\n　　\n短い行"} {
 		for _, width := range []float32{0, 180, 601.5} {
@@ -220,6 +222,11 @@ func TestSharedDanmakuExtentMatchesShapedText(t *testing.T) {
 				}
 				if gotW, gotH := sharedDanmakuExtent(body, font, width, centered); gotW != w || gotH != h {
 					t.Fatalf("%q at %v centered=%t: got %v x %v, want %v x %v", body, width, centered, gotW, gotH, w, h)
+				}
+				for range 2 {
+					if gotW, gotH := labels.Extent(body, font, width, centered); gotW != w || gotH != h {
+						t.Fatalf("cached %q at %v centered=%t: got %v x %v, want %v x %v", body, width, centered, gotW, gotH, w, h)
+					}
 				}
 			}
 		}

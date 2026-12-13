@@ -21,18 +21,15 @@ func (c *Context) TextLabels() TextLabels {
 	return TextLabels{system: c.rt.text, dir: c.Direction()}
 }
 
-// Extent is MeasureTextExtent for the current view. It keeps unwrapped
-// layouts in the same cache the painter uses, including during lookahead.
+// Extent is MeasureTextExtent for the current view. Its bounded cache
+// shares unwrapped layouts with the painter and reuses centered multiline
+// measurements after seeks and changes in font size.
 func (labels TextLabels) Extent(content string, font Font, width float32, centered bool) (float32, float32) {
 	s := labels.system
 	if s == nil {
-		s = text.Shared()
+		return MeasureTextExtent(content, font, width, centered)
 	}
-	if width != 0 || centered {
-		return measureTextExtent(s, content, font, width, centered)
-	}
-	l := s.Layout(text.Params{Text: content, Style: font.style(), KeepSpaces: true})
-	return l.Width, l.Height
+	return layoutExtent(s.Layout(extentParams(content, font, width, centered)), centered)
 }
 
 // Draw paints a non-wrapping label with the same alignment, stroke and
