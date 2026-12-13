@@ -70,350 +70,170 @@ try {
     Write-Output 'All 50 frame hashes and active counts match.'
 
     $playback = if ($FullHD) {
-        '^Benchmark(NativeCommentReplay(FullHD)?|NativeCommentLimit|DanmakuPreparedStart)$'
+        '^Benchmark(NativeCommentReplay(FullHD)?|NativeCommentLimit|DanmakuPreparedStart|DanmakuSubtitles)$'
     } else {
-        '^Benchmark(NativeCommentReplay|DanmakuPreparedStart)$'
+        '^Benchmark(NativeCommentReplay|DanmakuPreparedStart|DanmakuSubtitles)$'
     }
     $layouts = $null
-    # Verify memory-bounded alternatives when the evicted subpixel
-    # images exceed the existing cache. Empty bytes are never inferred.
-    $file = (Resolve-Path 'dependencies/mygo/internal/text/label_phases.go').Path
+    $expected = $null
+    $checks = if ($FullHD) { 16 } else { 9 }
+    # Isolate the fixed-label change with the rest of the pipeline held fixed.
+    $old = '7477268a17895338c243c987a17e46ff6ab07db2'
+    git fetch --no-tags --depth=1 origin $old
+    if ($LASTEXITCODE) { throw "Cannot fetch $old" }
+    $files = @('dependencies/mygo/ui/text_label.go', 'dependencies/mygo/internal/text/label.go', 'dependencies/mygo/internal/text/layout.go')
+    git archive -o "$tmp/earlier.tar" $old -- @files
+    if ($LASTEXITCODE) { throw 'Cannot export uncentered variant' }
+    tar -xf "$tmp/earlier.tar" -C "$tmp"
+    if ($LASTEXITCODE) { throw 'Cannot unpack uncentered variant' }
+    $ov = @{}
+    foreach ($file in $files) { $ov[(Resolve-Path $file).Path] = "$tmp/$file" }
+    @{Replace=$ov} | ConvertTo-Json | Set-Content "$tmp/uncentered.json"
+    go test -mod=readonly -buildvcs=false "-overlay=$tmp/uncentered.json" -tags mygo_danmaku_render -c -o "$tmp/previous.exe" .
+    if ($LASTEXITCODE) { throw 'Cannot build comparison without centered glyph reuse' }
+
+    # Compare against keeping only the layouts measured for live labels.
+    $file = (Resolve-Path 'dependencies/mygo/ui/text_label.go').Path
+    (Get-Content $file -Raw).Replace('(prior == nil || prior.Params.KeepSpaces)', '(prior != nil && prior.Params.KeepSpaces)') | Set-Content "$tmp/direct.go"
+    $ov = @{}
+    $ov[$file] = "$tmp/direct.go"
+    @{Replace=$ov} | ConvertTo-Json | Set-Content "$tmp/direct.json"
+    go test -mod=readonly -buildvcs=false "-overlay=$tmp/direct.json" -tags mygo_danmaku_render -c -o "$tmp/direct.exe" .
+    if ($LASTEXITCODE) { throw 'Cannot build comparison without warm measurement reuse' }
+    $order = @('previous','direct','head')
+    $expectedCenter = $null
+    foreach ($pair in 1..9) {
+        foreach ($arm in $order) {
+            Write-Output "Centered $pair, $arm"
+            $patterns = '^Benchmark(DanmakuSubtitles|NativeCommentLimit)$|^BenchmarkNativeCommentReplay$/(Opening|Dense)/Unique$'
+            $lines = & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' $patterns '-test.benchtime=1x' '-test.benchmem'
+            $lines
+            if ($LASTEXITCODE) { throw "Failed fixed label comparison $arm" }
+            $observed = @($lines | Where-Object { $_ -match 'frame-counts=|subtitle-layout=|burst-layout=' } |
+                ForEach-Object { $_ -replace '^.*(frame-counts=|subtitle-layout=|burst-layout=)', '$1' })
+            if ($null -eq $expectedCenter) { $expectedCenter = $observed -join '|' }
+            if ($observed.Count -ne 6 -or ($observed -join '|') -cne $expectedCenter) {
+                throw "Different label counts or layouts in $arm, pair $pair"
+            }
+        }
+        $order = @($order[1],$order[2],$order[0])
+    }
+    Write-Output "All subtitle layouts, frame counts and restored positions match in the centering comparison."
+    # Compare the same RGB coverage, varying only the loop over pixel pairs.
+    $file = 'dependencies/mygo/internal/text/dwrite_windows.go'
+    git archive -o "$tmp/rgb.tar" $old -- $file
+    if ($LASTEXITCODE) { throw 'Cannot export earlier RGB code' }
+    tar -xf "$tmp/rgb.tar" -C "$tmp"
+    if ($LASTEXITCODE) { throw 'Cannot unpack earlier RGB code' }
     $src = Get-Content $file -Raw
-$src=$src.Replace('import "github.com/egoist/mygo/internal/scene"','import("bytes";"encoding/binary";"flag";"github.com/egoist/mygo/internal/scene");var phasePolicy=flag.String("cachePolicy","live","")')
-$src=$src.Replace('type phaseCache struct {','type phaseCache struct { burst bool; shifts map[glyphKey]verifiedShift;')
-$src=$src.Replace('type savedPhase struct {','type savedPhase struct {source uint16;delta int8;')
-$src=$src.Replace('savedPhase{e.GlyphImage, e.scale, len(c.pixels)}','savedPhase{image:e.GlyphImage,scale:e.scale,offset:len(c.pixels)}')
-$src=$src.Replace('if h.color.entries != nil &&','if (h.color.entries != nil || h.color.shifts!=nil) &&')
-$src=$src.Replace('const maxBytes = 4 << 20',@'
-const maxBytes = 4 << 20
-    if color && outlined && n<=4096 && total>maxBytes {
-        if *phasePolicy=="live" {c.saveShifts(s,a);return}
-        if !c.burst || s.frame-c.frame>8 {
-            *c=phaseCache{frame:s.frame,burst:true}
-            return
-        }
-        c.frame=s.frame
-        if c.entries==nil {
-            size:=maxBytes
-            switch *phasePolicy{
-            case "small","one":size=1<<20
-            case "two":size=2<<20
-            }
-            c.entries=make(map[glyphKey]savedPhase,512)
-            c.pixels=make([]byte,0,size)
-        }
-        return
-    }
-    c.burst=false
-    c.shifts=nil
-'@)
-$src=$src.Substring(0,$src.IndexOf('old, ok := c.entries[k]'))+@'
-var g GlyphImage
-    var pixels []byte
-    if old, ok:=c.entries[k];ok&&old.scale==scale {
-        g=old.image
-        pixels = c.pixels[old.offset:][:int(g.W)*int(g.H)*a.BPP]
-    }
-    if !g.OK {return GlyphImage{},false}
-'@ + [Environment]::NewLine + $src.Substring($src.IndexOf('x, y, fit := s.alloc(color'))
-$src=$src.Replace('c.pixels[old.offset:], int(g.W)*a.BPP)','pixels, int(g.W)*a.BPP)')
-$src=$src.Replace('pixels = c.pixels[old.offset:][:int(g.W)*int(g.H)*a.BPP]',@'
-if old.source==0 {
-        pixels = c.pixels[old.offset:][:int(g.W)*int(g.H)*a.BPP]
-    }else{
-       n:=int(g.W)*4*int(g.H)
-       if cap(h.stroke)<n{h.stroke=make([]byte,n)}
-       pixels=h.stroke[:n]
-       pitch:=int(old.source)*4
-       for j:=range int(g.H){
-           shiftedRow(pixels[j*int(g.W)*4:][:int(g.W)*4],c.pixels[old.offset+j*pitch:][:pitch],int(old.delta))
-       }
-    }
-'@)
-$src=$src.Replace('if !g.OK {','if !g.OK && color && c.shifts!=nil{g,pixels=h.restoreShift(s,k,scale)}; if !g.OK {')
-$src=$src.Replace('return s.engine().glyph(key.font, key.id, scale, dx, key.shade, key.subpixel && key.stroke == 0)',@'
-b:=s.engine().glyph(key.font, key.id, scale, dx, key.shade, key.subpixel && key.stroke == 0)
-    if h.color.burst {h.color.record(key,scale,b)}
-    return b
-'@)
-    $src+=@'
+    $eight = @'
+const rgbOnes uint64 = 1<<32 | 1
+const rgbMask = rgbOnes * 255
 
-// A phase that was verified to be an exact channel shift of a glyph
-// kept in the atlas. Do not depend on a particular rasterizer, gamma,
-// font, grid fit or RGB ordering.
-type verifiedShift struct {
-    image GlyphImage
-    from *atlasEntry
-    phase uint8
-    delta int8
+func pairRGBA(pair uint64, bgr bool) uint64 {
+	rgb := pair&0xffffff | (pair>>24&0xffffff)<<32
+	if bgr {
+		rgb = rgb&(rgbMask<<8) | (rgb&rgbMask)<<16 | (rgb >> 16 & rgbMask)
+	}
+	sum := (rgb & rgbMask) + (rgb >> 8 & rgbMask) + (rgb >> 16 & rgbMask) + rgbOnes
+	// For 0..766 this divides by 3 exactly, rounding down:
+	// 3*683 = 2049, so the error is less than 1/3 in each lane.
+	mean := sum * 683 >> 11 & rgbMask
+
+	return rgb | mean<<24
 }
+func expandSubpixels(pix []byte, level float32, bgr bool) {
+	// Full strength keeps each channel. The mean of three bytes
+	// never lands exactly on a rounding tie.
+	if level == 1 {
+		// Expand two RGB triples in parallel in two 32-bit lanes.
+		// The two extra bytes of the load are within the RGBA output.
 
-func (c *phaseCache) saveShifts(s *System,a *scene.Atlas) {
-    clear(c.entries)
-    c.pixels=nil
-    c.frame=s.frame
-    if c.shifts==nil {c.shifts=make(map[glyphKey]verifiedShift)}
-    clear(c.shifts)
-    for k,e:=range s.glyphs {
-        if !e.OK||!e.Subpixel||e.used==s.frame||s.frame-e.used>4||k.subX>=6||e.W>256||e.H>256 {continue}
-        srcKey:=k
-        for _,d:=range []int{-2,2,-4,4}{
-            srcKey.subX=uint8(int(k.subX)+d)
-            if srcKey.subX>=6 {continue}
-            q:=s.glyphs[srcKey]
-            if q==nil || !q.OK || !q.Subpixel || q.scale!=e.scale || q.used!=s.frame || q.H!=e.H || q.Top!=e.Top {continue}
-            delta:=3*int(e.Left-q.Left)+d/2
-            if delta < -2 || delta > 2 || delta==0{continue}
-            if shiftedAtlas(a,nil,q.GlyphImage,e.GlyphImage,delta){
-                c.shifts[k]=verifiedShift{e.GlyphImage,q,srcKey.subX,int8(delta)}
-                break
-            }
-        }
-    }
-}
+		n := len(pix) / 4
 
-func (h *labelCache) restoreShift(s *System,k glyphKey,scale float32) (GlyphImage,[]byte){
-    old,ok:=h.color.shifts[k]
-    if ok&&old.from.scale==scale {
-        k.subX=old.phase
-        if s.glyphs[k]==old.from{
-            g:=old.image
-            n:=int(g.W)*int(g.H)*4
-            if cap(h.stroke)<n {h.stroke=make([]byte,n)}
-            pix:=h.stroke[:n]
-            shiftedAtlas(s.ColorAtlas,pix,old.from.GlyphImage,g,int(old.delta))
-            return g,pix
-        }
-    }
-    return GlyphImage{},nil
-}
+		if n >= 8 {
+			src := pix[:3*n+2]
+			dst := pix
+			for len(src) >= 26 && len(dst) >= 32 {
+				in := src[len(src)-26:]
+				out := dst[len(dst)-32:]
+				p0 := binary.LittleEndian.Uint64(in[0:])
+				p2 := binary.LittleEndian.Uint64(in[6:])
+				p4 := binary.LittleEndian.Uint64(in[12:])
+				p6 := binary.LittleEndian.Uint64(in[18:])
+				binary.LittleEndian.PutUint64(out[0:], pairRGBA(p0, bgr))
+				binary.LittleEndian.PutUint64(out[8:], pairRGBA(p2, bgr))
+				binary.LittleEndian.PutUint64(out[16:], pairRGBA(p4, bgr))
+				binary.LittleEndian.PutUint64(out[24:], pairRGBA(p6, bgr))
 
-// With no output, compare to every byte already in the atlas.
-func shiftedAtlas(a *scene.Atlas,dst []byte,src,g GlyphImage,delta int)bool{
-    var buf [256*4]byte
-    n:=int(g.W)*4
-    row:=buf[:n]
-    for y:=0;y<int(g.H);y++{
-        from:=((int(src.Y)+y)*a.W+int(src.X))*4
-        if dst!=nil {row=dst[y*n:][:n]}
-        shiftedRow(row,a.Pix[from:][:int(src.W)*4],delta)
-        if dst==nil {
-            off:=((int(g.Y)+y)*a.W+int(g.X))*4
-            if !bytes.Equal(row,a.Pix[off:][:n]) {return false}
-        }
-    }
-    return true
-}
-
-func shiftedRow(dst,src []byte,delta int) {
-    const ones uint64=1<<32|1
-    const mask=ones*255
-    if delta<0 {
-        rgb:=binary.LittleEndian.Uint32(src)<<uint(-delta*8)&0xffffff
-        sum:=(rgb&255)+(rgb>>8&255)+(rgb>>16)+1
-        binary.LittleEndian.PutUint32(dst,rgb|sum/3<<24)
-        dst=dst[4:]
-        delta+=3
-    }
-    shift:=uint(delta*8)
-    keep:=ones*(0xffffff>>shift)
-    moved:=ones*((1<<shift)-1)
-    for len(dst)>=8 && len(src)>=12 {
-        a,b:=binary.LittleEndian.Uint64(src),binary.LittleEndian.Uint64(src[4:])
-        rgb:=(a>>shift & keep) | (b&moved)<<(24-shift)
-        sum:=(rgb&mask)+(rgb>>8&mask)+(rgb>>16&mask)+ones
-        mean:=sum*683>>11&mask
-        binary.LittleEndian.PutUint64(dst,rgb|mean<<24)
-        src,dst=src[8:],dst[8:]
-    }
-    for len(dst)>0{
-        var pair uint64
-        if len(src)>0 {
-            pair=uint64(binary.LittleEndian.Uint32(src)&0xffffff)
-            src=src[4:]
-            if len(src)>0 {pair|=uint64(binary.LittleEndian.Uint32(src))<<24}
-        }
-        rgb:=uint32(pair>>shift)&0xffffff
-        sum:=(rgb&255)+(rgb>>8&255)+(rgb>>16)+1
-        binary.LittleEndian.PutUint32(dst,rgb|sum/3<<24)
-        dst=dst[4:]
-    }
-}
-
-// On a miss, retain the original exact bitmap in a bounded immutable block.
-func (c *phaseCache) record(k glyphKey, scale float32, b bitmap){
-    if !c.burst || c.entries==nil || !k.subpixel || k.stroke!=0 || !b.subpixel || b.color || b.w<=0 || b.h<=0 || b.w>256 || b.h>256 || len(b.pix)!=4*b.w*b.h || len(c.entries)>=4096 {return}
-    if *phasePolicy=="small" && len(b.pix)>8192{return}
-    if _,ok:=c.entries[k];ok{return}
-    n:=len(b.pix)
-    g:=GlyphImage{OK:true,Subpixel:true,Thin:k.font.thin,W:uint16(b.w),H:uint16(b.h),Left:float32(b.left),Top:float32(b.top)}
-    if *phasePolicy=="compact"&&k.subX<6 {
-        var tmp [1024]byte
-        for _,d:=range []int{-2,2,-4,4}{
-            prev:=k
-            prev.subX=uint8(int(k.subX)+d)
-            if prev.subX>=6 {continue}
-            ref,ok:=c.entries[prev]
-            if !ok||ref.source!=0||ref.scale!=scale||ref.image.H!=g.H||ref.image.Top!=g.Top {continue}
-            delta:=3*int(g.Left-ref.image.Left)+d/2
-            if delta < -2 || delta > 2 || delta==0 {continue}
-            row:=tmp[:b.w*4]
-            stride:=int(ref.image.W)*4
-            same:=true
-            for i:=range b.h {
-                shiftedRow(row,c.pixels[ref.offset+i*stride:][:stride],delta)
-                if !bytes.Equal(row,b.pix[i*b.w*4:][:b.w*4]) {same=false;break}
-            }
-            if same {
-                c.entries[k]=savedPhase{image:g,scale:scale,offset:ref.offset,source:ref.image.W,delta:int8(delta)}
-                return
-            }
-        }
-    }
-    if len(c.pixels)+n>cap(c.pixels) {return}
-    c.entries[k]=savedPhase{image:g,scale:scale,offset:len(c.pixels)}
-    c.pixels=append(c.pixels,b.pix...)
+				src = src[:len(src)-24]
+				dst = dst[:len(dst)-32]
+				n -= 8
+			}
+		}
+		for i := n - 2; i >= 0; i -= 2 {
+			pair := binary.LittleEndian.Uint64(pix[3*i:])
+			binary.LittleEndian.PutUint64(pix[4*i:], pairRGBA(pair, bgr))
+		}
+		if n%2 != 0 {
+			if bgr {
+				pix[0], pix[2] = pix[2], pix[0]
+			}
+			pix[3] = uint8((uint16(pix[0]) + uint16(pix[1]) + uint16(pix[2]) + 1) / 3)
+		}
+		return
+	}
+	for i := len(pix)/4 - 1; i >= 0; i-- {
+		data := pix[3*i:][:3]
+		r, g, b := data[0], data[1], data[2]
+		if bgr {
+			r, b = b, r
+		}
+		out := pix[4*i:][:4]
+		mean := (float32(r) + float32(g) + float32(b)) / 3
+		out[0] = uint8(mean + (float32(r)-mean)*level + 0.5)
+		out[1] = uint8(mean + (float32(g)-mean)*level + 0.5)
+		out[2] = uint8(mean + (float32(b)-mean)*level + 0.5)
+		out[3] = uint8(mean + 0.5)
+	}
 }
 
 '@
-    $src | Set-Content "$tmp/variants.go"
-    $ov = @{}
-    $ov[$file] = "$tmp/variants.go"
-    @'
-package text
-
-import (
-	"bytes"
-	"github.com/egoist/mygo/internal/scene"
-	"math/rand/v2"
-	"testing"
-)
-
-func TestShiftedCoverage(t *testing.T) {
-	if *phasePolicy == "previous" {
-		return
-	}
-	rr := rand.New(rand.NewPCG(42, 210))
-	s := newSystem()
-	s.EnableGlyphHints()
-	s.frame = 26
-	a := scene.NewAtlas(4, 2048, 2048)
-	s.ColorAtlas = a
-	h := s.labels.(*labelCache)
-	const w = 43
-	const height = 47
-	f := &Font{Size: 39}
-	key := glyphKey{font: f, subpixel: true, scale: 256, id: 9}
-	original := make([]byte, 4*w*height)
-	for i := 0; i < len(original); i += 4 {
-		var v uint32
-		for j := range 3 {
-			original[i+j] = byte(rr.Uint32())
-			v += uint32(original[i+j])
-		}
-		original[i+3] = byte((v + 1) / 3)
-	}
-	expected := make([]byte, len(original))
-	for y := range height {
-		shiftedRow(expected[y*4*w:][:w*4], original[y*4*w:][:w*4], -1)
-	}
-	put := func(k glyphKey, data []byte, age uint64) {
-		x, y, ok := a.Alloc(w, height)
-		if !ok {
-			t.Fatal("fixture too large")
-		}
-		a.Put(x, y, w, height, data, w*4)
-		s.glyphs[k] = &atlasEntry{GlyphImage: GlyphImage{OK: true, Subpixel: true, W: w, H: height, X: uint16(x), Y: uint16(y)}, scale: 1, used: s.frame - age}
-	}
-	sk := glyphKey{font: f, subpixel: true, scale: 256, id: 9, stroke: 32}
-	s.glyphs[sk] = &atlasEntry{GlyphImage: GlyphImage{OK: true}, scale: 1, used: s.frame}
-	put(key, original, 0)
-	target := key
-	target.subX = 2
-	put(target, expected, 1)
-	for i := range 540 {
-		extra := target
-		extra.id += uint32(i) + 1
-		put(extra, original, 1)
-	}
-	if *phasePolicy == "live" {
-		s.full[1] = true
-		s.MakeRoom()
-		if _, ok := h.color.shifts[target]; !ok {
-			t.Fatal("no verified bitmap")
-		}
-	} else {
-		h.save(s, a, true)
-		s.frame++
-		s.glyphs[sk].used = s.frame
-		s.glyphs[key].used = s.frame
-		h.save(s, a, true)
-		if h.color.entries == nil {
-			t.Fatal("cache not started")
-		}
-		h.color.record(key, 1, bitmap{pix: original, w: w, h: height, subpixel: true})
-		h.color.record(target, 1, bitmap{pix: bytes.Clone(expected), w: w, h: height, subpixel: true})
-		if *phasePolicy == "compact" && h.color.entries[target].source != w {
-			t.Fatal("not linked")
-		}
-		for i := range 700 {
-			extra := target
-			extra.id += uint32(i) + 1500
-			h.color.record(extra, 1, bitmap{pix: original, w: w, h: height, subpixel: true})
-		}
-		if len(h.color.pixels) > 4<<20 || cap(h.color.pixels) > 4<<20 {
-			t.Fatal("over budget")
-		}
-	}
-	if _, ok := h.restore(s, target, 1.001); ok {
-		t.Fatal("wrong scale")
-	}
-	g, ok := h.restore(s, target, 1)
-	if !ok || !g.OK || !g.Subpixel || g.W != w || g.H != height || g.Left != 0 {
-		t.Fatal("missing bitmap", g, *phasePolicy)
-	}
-	for i := range height {
-		pos := ((int(g.Y)+i)*a.W + int(g.X)) * 4
-		if !bytes.Equal(a.Pix[pos:][:w*4], expected[i*w*4:][:w*4]) {
-			t.Fatal("changed coverage")
-		}
-	}
-	if *phasePolicy == "live" {
-		delete(s.glyphs, key)
-		if _, ok := h.restore(s, target, 1); ok {
-			t.Fatal("missing source")
-		}
-	}
-	h.expire(s.frame + 9)
-	if _, ok := h.restore(s, target, 1); ok {
-		t.Fatal("retained early glyphs")
-	}
-}
-
-'@ | Set-Content "$tmp/check_test.go"
-    $ov[(Join-Path (Split-Path $file) 'verified_cache_test.go')]="$tmp/check_test.go"
-    @{Replace=$ov} | ConvertTo-Json | Set-Content "$tmp/variants.json"
-    go test -mod=readonly -buildvcs=false "-overlay=$tmp/variants.json" -tags mygo_danmaku_render -c -o "$tmp/variants.exe" .
-    if ($LASTEXITCODE) { throw 'Cannot build cache studies' }
-    go test -mod=readonly -buildvcs=false "-overlay=$tmp/variants.json" -c -o "$tmp/text-variants.exe" github.com/egoist/mygo/internal/text
-    if ($LASTEXITCODE) { throw 'Cannot build cache coverage' }
-    $order = @('previous','live','one','two','four','compact','small')
-    foreach ($arm in $order) {
-        & "$tmp/text-variants.exe" '-test.run' '^Test(Shifted|Stroke|Restore|Evicted|GlyphHints|Label)' "-cachePolicy=$arm"
-        if ($LASTEXITCODE) { throw "Failed cache coverage $arm" }
+    $src.Substring(0,$src.IndexOf('func expandSubpixels')) + $eight + [Environment]::NewLine + $src.Substring($src.IndexOf('// isThin reports whether')) | Set-Content "$tmp/eight.go"
+    foreach ($arm in 'previous','eight') {
+        $ov = @{}
+        $source = if ($arm -eq 'previous') { "$tmp/$file" } else { "$tmp/eight.go" }
+        $ov[(Resolve-Path $file).Path] = $source
+        @{Replace=$ov} | ConvertTo-Json | Set-Content "$tmp/rgb-$arm.json"
+        go test -mod=readonly -buildvcs=false "-overlay=$tmp/rgb-$arm.json" -tags mygo_danmaku_render -c -o "$tmp/rgb-$arm.exe" .
+        if ($LASTEXITCODE) { throw "Cannot build RGB replay $arm" }
+        go test -mod=readonly -buildvcs=false "-overlay=$tmp/rgb-$arm.json" -c -o "$tmp/rgb-text-$arm.exe" github.com/egoist/mygo/internal/text
+        if ($LASTEXITCODE) { throw "Cannot build RGB comparison $arm" }
     }
-    foreach ($pair in 1..7) {
+    go test -mod=readonly -buildvcs=false -c -o "$tmp/rgb-text-head.exe" github.com/egoist/mygo/internal/text
+    if ($LASTEXITCODE) { throw 'Cannot compile text checks' }
+    $order = @('previous','head','eight')
+    foreach ($arm in $order) {
+        & "$tmp/rgb-text-$arm.exe" '-test.run' '^TestDirectWrite'
+        if ($LASTEXITCODE) { throw "Failed RGB check $arm" }
+    }
+    $expectedRGB = $null
+    foreach ($pair in 1..9) {
         foreach ($arm in $order) {
-            Write-Output "Variant $pair, $arm"
-            $flags = @('-test.run','^$','-test.bench','^BenchmarkNativeCommentReplay(FullHD)?$/Opening/CJK$','-test.benchtime=1x','-test.benchmem')
-            if ($arm -eq 'previous') {
-                & "$tmp/head.exe" @flags
-            } else {
-                & "$tmp/variants.exe" @flags "-cachePolicy=$arm"
+            Write-Output "Expand $pair, $arm"
+            & "$tmp/rgb-text-$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkCommentGlyphBitmap$/Subpixel$' '-test.benchtime=250ms' '-test.benchmem'
+            if ($LASTEXITCODE) { throw "Failed RGB glyph $arm" }
+            $exe = if ($arm -eq 'head') { 'head' } else { "rgb-$arm" }
+            $lines = & "$tmp/$exe.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentReplay(FullHD)?$/Opening/CJK$' '-test.benchtime=1x' '-test.benchmem'
+            $lines
+            if ($LASTEXITCODE) { throw "Failed RGB replay $arm" }
+            $observed = @($lines | Where-Object { $_ -match 'frame-counts=' } | ForEach-Object { $_ -replace '^.*frame-counts=', '' })
+            if ($null -eq $expectedRGB) { $expectedRGB = $observed -join '|' }
+            if ($observed.Count -ne 2 -or ($observed -join '|') -cne $expectedRGB) {
+                throw "Different RGB replay counts in $arm, pair $pair"
             }
-            if ($LASTEXITCODE) { throw "Failed 1080p replay $arm" }
         }
-        $order = @($order[3..6]) + @($order[0..2])
+        $order = @($order[1],$order[2],$order[0])
     }
 
     foreach ($round in 1..$Rounds) {
@@ -423,6 +243,12 @@ func TestShiftedCoverage(t *testing.T) {
             $lines = & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' $playback '-test.benchtime=1x' '-test.benchmem'
             $lines
             if ($LASTEXITCODE) { throw "Failed replay $arm" }
+            $counts = @($lines | Where-Object { $_ -match 'frame-counts=|subtitle-layout=' } |
+                ForEach-Object { $_ -replace '^.*(frame-counts=|subtitle-layout=)', '$1' })
+            if ($null -eq $expected) { $expected = $counts -join '|' }
+            if ($counts.Count -ne $checks -or ($counts -join '|') -cne $expected) {
+                throw "Different per-frame counts or subtitle glyphs in $arm, round $round"
+            }
             if ($FullHD) {
                 $burst = @($lines | Where-Object { $_ -match 'burst-layout=' } | ForEach-Object { $_ -replace '^.*burst-layout=', '' })
                 if ($null -eq $layouts) { $layouts = $burst -join '|' }
@@ -442,6 +268,7 @@ func TestShiftedCoverage(t *testing.T) {
             if ($LASTEXITCODE) { throw "Failed glyph instance check $arm" }
         }
     }
+    Write-Output 'Per-frame active and glyph counts and fixed subtitle layouts match.'
     if ($FullHD) { Write-Output 'All 15,000 restored layouts match for repeated and distinct text.' }
     if ($RenderD3D11) {
         $draw = '^TestDanmakuD3D11$/^(Normal|Opening|Dense)$'
