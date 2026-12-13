@@ -7,15 +7,26 @@
 param(
     [ValidateRange(1, 99)][int]$Rounds = 5,
     [switch]$RenderD3D11,
-    [switch]$FullHD
+    [switch]$FullHD,
+    [ValidatePattern('\A[0-9a-fA-F]{40}\z')]
+    [string]$Baseline = '613a92ff28423c769edd134ce9aa4a414b216835'
 )
 
 $ErrorActionPreference = 'Stop'
-$base = '613a92ff28423c769edd134ce9aa4a414b216835'
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("niconico-comments-" + [guid]::NewGuid())
 $oldProcs, $oldCGO = $env:GOMAXPROCS, $env:CGO_ENABLED
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
+    $base = git rev-parse --verify --end-of-options "${Baseline}^{commit}"
+    if ($LASTEXITCODE) { throw "Cannot find baseline commit $Baseline. Fetch its history before comparing." }
+    $head = git rev-parse --verify HEAD
+    if ($LASTEXITCODE) { throw 'Cannot resolve the candidate commit' }
+    Write-Output "Baseline: $base"
+    Write-Output "Candidate: $head"
+    $flags = if ($RenderD3D11) { ' -RenderD3D11' } else { '' }
+    if ($FullHD) { $flags += ' -FullHD' }
+    Write-Output "To reproduce, check out $head and run ./tools/compare-comments.ps1 -Baseline $base -Rounds $Rounds$flags"
+
     New-Item -ItemType Directory "$tmp/base" -Force | Out-Null
     git archive -o "$tmp/base.tar" $base
     if ($LASTEXITCODE) { throw "Cannot export $base. Fetch its history before comparing." }
