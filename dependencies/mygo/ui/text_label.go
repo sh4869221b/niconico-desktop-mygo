@@ -102,7 +102,17 @@ func (labels *LabelPainter) Draw(held *LabelLayout, r Rect, content string, font
 		return p.rt.text.Layout(params)
 	}
 
-	if !centered && labels.dir != RightToLeft {
+	// A line with trailing spaces or RTL text required a width-aware
+	// layout last time. Check that exact layout before asking the shared
+	// cache for the unwrapped measurement, which might be long gone.
+	left := !centered && labels.dir != RightToLeft
+	if left && prior != nil && prior.Params.NoWrap {
+		want := text.Params{Text: content, Style: params.Style, NoWrap: true, Width: max(r.W, 1)}
+		if sameParams(&prior.Params, &want) {
+			l = prior
+		}
+	}
+	if l == nil && left {
 		// The extra width of a left-aligned box does not move its glyphs.
 		// A right-to-left paragraph or hanging spaces need the ordinary
 		// element layout: Text trims line ends, Extent measures them.

@@ -10,48 +10,69 @@ import (
 )
 
 func TestLabelLayoutSurvivesEvictionAndChecksParams(t *testing.T) {
-	var held LabelLayout
-	content := "moving"
-	font := Font{Family: "Arial", Size: 18}
-	rec := NewRecorder(func(c *Context) {
-		labels := c.TextLabels()
-		if held.system == nil {
-			held = labels.NewLayout()
-			held.Extent(content, font, 0, false)
-		}
-		Box(c).Fill().Draw(func(p *Painter, r Rect) {
-			group := labels.Painter(p)
-			group.Draw(&held, r, content, font, RGB(255, 0, 0), NewTextStroke(2, RGB(0, 0, 0)), false)
+	for _, input := range []string{"moving", "padded　 ", "שלום"} {
+		t.Run(input, func(t *testing.T) {
+			var held LabelLayout
+			content := input
+			width := float32(160)
+			dir := LeftToRight
+			font := Font{Family: "Arial", Size: 18}
+			rec := NewRecorder(func(c *Context) {
+				labels := c.TextLabels()
+				labels.dir = dir
+				if held.system == nil {
+					held = labels.NewLayout()
+					held.Extent(content, font, 0, false)
+				}
+				Box(c).Fill().Draw(func(p *Painter, r Rect) {
+					group := labels.Painter(p)
+					r.W = width
+					group.Draw(&held, r, content, font, RGB(255, 0, 0), NewTextStroke(2, RGB(0, 0, 0)), false)
+				})
+			}, RecorderOptions{Width: 160, Height: 48})
+			defer rec.Close()
+			rec.Frame(0)
+			s, first := held.system, held.layout
+			if first == nil {
+				t.Fatal("missing label layout")
+			}
+			// Evict the measured text from the shared cache, as happens during
+			// a burst of many different comments on a single frame.
+			for i := range 4200 {
+				s.Layout(extentParams(strconv.Itoa(i), font, 0, false))
+			}
+			made := s.LayoutsMade()
+			rec.Frame(time.Second / 60)
+			if held.layout != first || s.LayoutsMade() != made {
+				t.Fatal("reshaped an unchanged active label after eviction")
+			}
+			if first.Params.NoWrap {
+				width = 119.25
+				rec.Frame(2 * time.Second / 60)
+				if held.layout == first || held.layout.Params.Width != width {
+					t.Fatal("stale alignment after resizing")
+				}
+				dir = RightToLeft
+				rec.Frame(3 * time.Second / 60)
+				if !held.layout.Params.RTL {
+					t.Fatal("did not apply view direction")
+				}
+				dir = LeftToRight
+			}
+			content = "new"
+			rec.Frame(4 * time.Second / 60)
+			if held.layout == first || held.layout.Params.Text != content || held.layout.Params.RTL {
+				t.Fatal("reused a layout for different text")
+			}
+			before := held
+			s.Forget()
+			if s.Generation() != before.gen {
+				rec.Frame(5 * time.Second / 60)
+				if held.layout == before.layout || held.gen != s.Generation() {
+					t.Fatal("reused glyphs from a forgotten font")
+				}
+			}
 		})
-	}, RecorderOptions{Width: 160, Height: 48})
-	defer rec.Close()
-	rec.Frame(0)
-	s, first := held.system, held.layout
-	if first == nil {
-		t.Fatal("missing label layout")
-	}
-	// Evict the measured text from the shared cache, as happens during
-	// a burst of many different comments on a single frame.
-	for i := range 4200 {
-		s.Layout(extentParams(strconv.Itoa(i), font, 0, false))
-	}
-	made := s.LayoutsMade()
-	rec.Frame(time.Second / 60)
-	if held.layout != first || s.LayoutsMade() != made {
-		t.Fatal("reshaped an unchanged active label after eviction")
-	}
-	content = "new"
-	rec.Frame(2 * time.Second / 60)
-	if held.layout == first || held.layout.Params.Text != content {
-		t.Fatal("reused a layout for different text")
-	}
-	before := held
-	s.Forget()
-	if s.Generation() != before.gen {
-		rec.Frame(3 * time.Second / 60)
-		if held.layout == before.layout || held.gen != s.Generation() {
-			t.Fatal("reused glyphs from a forgotten font")
-		}
 	}
 }
 
