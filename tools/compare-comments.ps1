@@ -29,6 +29,7 @@ try {
     Copy-Item dependencies/mygo/internal/gpu/glyph_test.go "$tmp/base/dependencies/mygo/internal/gpu/"
     Copy-Item native_danmaku_d3d11_windows_test.go "$tmp/base/"
     Copy-Item native_danmaku_mixed_test.go "$tmp/base/"
+    Copy-Item dependencies/mygo/ui/mixed_testscene.go "$tmp/base/dependencies/mygo/ui/"
     Copy-Item dependencies/mygo/ui/d3d11_testframes_windows.go "$tmp/base/dependencies/mygo/ui/"
     $env:GOMAXPROCS = '2'
     $env:CGO_ENABLED = '0'
@@ -73,15 +74,32 @@ try {
 
     if ($FullHD) {
         $mixed = @{}
-        foreach ($arm in 'base','head') {
-            $lines = & "$tmp/$arm.exe" '-test.run' '^TestDanmakuMixedTimeline$' '-test.v'
+        $arms = @('base','head','repeat')
+        if ($RenderD3D11) { $arms += 'ordered-base','ordered-head','repeat-ordered' }
+        foreach ($arm in $arms) {
+            $exe = switch ($arm) { 'repeat' { 'base' } 'repeat-ordered' { 'ordered-base' } default { $arm } }
+            Write-Output "Multilingual software frames, $arm"
+            $lines = & "$tmp/$exe.exe" '-test.run' '^TestDanmakuMixedTimeline$' '-test.v'
             if ($LASTEXITCODE) { $lines; throw "Failed mixed timeline $arm" }
             $mixed[$arm] = @($lines | Where-Object { $_ -match 'mixed=' } | ForEach-Object { $_ -replace '^.*mixed=', 'mixed=' })
+            if ($mixed[$arm].Count -ne 420) { throw "Expected 420 frames for $arm" }
         }
-        if ($mixed.base.Count -ne 420 -or ($mixed.base -join '|') -cne ($mixed.head -join '|')) {
-            Compare-Object $mixed.base $mixed.head | Select-Object -First 12
-            throw 'Different layouts, styles or software pixels across mixed timelines'
+        $mismatch = $false
+        foreach ($arm in $arms[1..($arms.Count-1)]) {
+            $left = if ($arm -in @('ordered-head','repeat-ordered')) { 'ordered-base' } else { 'base' }
+            $bad = 0
+            for ($frame=0; $frame -lt 420; $frame++) {
+                $a = $mixed[$left][$frame]
+                $b = $mixed[$arm][$frame]
+                if ($a -cne $b) {
+                    $bad++
+                    if ($bad -le 10) { Write-Output "$left $a"; Write-Output "$arm $b" }
+                }
+            }
+            Write-Output "Mixed difference between $left and $arm in $bad of 420 frames"
+            if ($bad -gt 0) { $mismatch = $true }
         }
+        if ($mismatch) { throw 'Different layouts, styles or software pixels across mixed timelines' }
         Write-Output 'All 420 mixed layout and software pixel hashes match.'
     }
 

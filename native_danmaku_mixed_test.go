@@ -4,10 +4,12 @@ package main
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 
@@ -110,8 +112,25 @@ func TestDanmakuMixedTimeline(t *testing.T) {
 						math.Float32bits(q.width), math.Float32bits(q.height), math.Float32bits(x),
 						math.Float32bits(q.y), math.Float32bits(q.fontSize), q.style)
 				}
-				t.Logf("mixed=%d frame=%d at=%d active=%d layout=%x pixels=%x", seed, f, ms,
-					len(n.danmaku.active), layout.Sum(nil), sha256.Sum256(view.Image().Pix))
+				frame := view.LastTestScene()
+				geom, texels := sha256.New(), sha256.New()
+				glyphs := slices.Clone(frame.Glyphs)
+				for i := range glyphs {
+					g := &glyphs[i]
+					a := frame.MaskAtlas
+					if g.Colored || g.Subpixel {
+						a = frame.ColorAtlas
+					}
+					for y := 0; y < int(g.VH); y++ {
+						pos := ((int(g.V)+y)*a.W + int(g.U)) * a.BPP
+						texels.Write(a.Pix[pos:][:int(g.UW)*a.BPP])
+					}
+					g.U, g.V = 0, 0
+				}
+				if err := binary.Write(geom, binary.LittleEndian, glyphs); err != nil {
+					t.Fatal(err)
+				}
+				t.Logf("mixed=%d frame=%d at=%d active=%d layout=%x glyphs=%d geom=%x mask=%dx%d color=%dx%d texels=%x pixels=%x", seed, f, ms, len(n.danmaku.active), layout.Sum(nil), len(glyphs), geom.Sum(nil), frame.MaskAtlas.W, frame.MaskAtlas.H, frame.ColorAtlas.W, frame.ColorAtlas.H, texels.Sum(nil), sha256.Sum256(view.Image().Pix))
 			}
 		})
 	}
