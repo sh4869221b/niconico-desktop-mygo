@@ -77,6 +77,20 @@ func replayCommentRequest(b testing.TB, data string) watchData {
 func BenchmarkCommentRequest(b *testing.B)          { benchmarkRequest(b, "Unique") }
 func BenchmarkAnonymousCommentRequest(b *testing.B) { benchmarkRequest(b, "Anonymous") }
 
+// Extra post fields are common even though only four affect the overlay.
+func BenchmarkCommentMetadata(b *testing.B) {
+	data := commentReplayJSON(nativeCommentLimit, 10, 112, "Unique")
+	raw := []byte(strings.ReplaceAll(data, `"isPremium":false`,
+		`"isPremium":false,"nicoruId":null,"source":"nicoru","score":0,"postedAt":"2020-03-10","sharedNgLevel":"NONE","isMyPost":false,"nicoruCount":0`))
+	b.ReportAllocs()
+	for b.Loop() {
+		rows, err := decodeNativeCommentRows(raw, "sm9")
+		if err != nil || len(rows) != nativeCommentLimit {
+			b.Fatal("incomplete metadata response", err)
+		}
+	}
+}
+
 func benchmarkRequest(b *testing.B, variety string) {
 	const step, burst = 10, 112
 	w := replayCommentRequest(b, commentReplayJSON(nativeCommentLimit, step, burst, variety))
@@ -99,6 +113,14 @@ func benchmarkRequest(b *testing.B, variety string) {
 // rectangles and full replacements. There is no network, media startup,
 // CPU raster of the scene, GPU submission or Present.
 func BenchmarkNativeCommentReplay(b *testing.B) {
+	benchmarkNativeCommentReplay(b, 1280, 720)
+}
+
+func BenchmarkNativeCommentReplayFullHD(b *testing.B) {
+	benchmarkNativeCommentReplay(b, 1920, 1080)
+}
+
+func benchmarkNativeCommentReplay(b *testing.B, width, height int) {
 	for _, cfg := range []struct {
 		name                 string
 		step, burst          int
@@ -138,7 +160,7 @@ func BenchmarkNativeCommentReplay(b *testing.B) {
 					n := &nativePlayer{stream: stream, recorded: true, showComments: true}
 					p := &playerWindow{native: n}
 					app := &browser{player: p}
-					rec := ui.NewRecorder(func(c *ui.Context) { app.drawPlayer(p, c) }, ui.RecorderOptions{Width: 1280, Height: 720})
+					rec := ui.NewRecorder(func(c *ui.Context) { app.drawPlayer(p, c) }, ui.RecorderOptions{Width: width, Height: height})
 					b.StartTimer()
 					t0 := now()
 					rows, err := nativeComments(b.Context(), w)

@@ -177,14 +177,26 @@ func skipCommentCommands(d *jsontext.Decoder) error {
 
 // Match the ordinary decoder's case-insensitive field names; unknown fields are skipped.
 func commentField(key string) string {
-	switch key {
-	case "body", "vposMs", "commands", "userId":
-		return key
+	if key == "" {
+		return ""
 	}
-	for _, name := range [...]string{"body", "vposMs", "commands", "userId"} {
-		if strings.EqualFold(key, name) {
-			return name
-		}
+	// The four initials have only ASCII case equivalents. Select one
+	// candidate before comparing the whole key, including Unicode folds.
+	var name string
+	switch key[0] {
+	case 'b', 'B':
+		name = "body"
+	case 'c', 'C':
+		name = "commands"
+	case 'u', 'U':
+		name = "userId"
+	case 'v', 'V':
+		name = "vposMs"
+	default:
+		return ""
+	}
+	if key == name || strings.EqualFold(key, name) {
+		return name
 	}
 	return ""
 }

@@ -16,6 +16,7 @@ func FuzzNativeCommentRowTokens(f *testing.F) {
 		`{"body":"a","vposMs":2,"commands":["ue"],"userId":"42"}`,
 		`{"body":null,"vposMs":null,"commands":[null,"x"],"userId":{"arbitrary":true}}`,
 		`{"B\u006fDY":"escaped","vpoſMs":3,"ignored":{"body":1}}`,
+		`{"":1,"BodyText":false,"BoDy":"text","uſerId":"42","Commandſ":["184"],"VpoſMſ":29,"uid":"0"}`,
 		`{"body":"A","Body":null,"vposMs":1,"vposMs":null,"commands":["red","ue"],"COMMANDS":[null],"commands":[null,null],"userId":"3","USERID":42}`,
 		`{"body":"B","commands":["184"],"userId":"nvc:abc","userId":null}`,
 		`{"vposMs":-9223372036854775808}`, `{"vposMs":9223372036854775808}`,
