@@ -238,6 +238,8 @@ type danmakuOverlay struct {
 	lanes      commentLanes
 	active     []drawnComment
 	measures   map[commentMeasureKey]commentMeasure
+	labels     ui.TextLabels
+	drawLabels func(*ui.Painter, ui.Rect)
 	// A DPI transition can precede the resize notification. Preserve the
 	// current lanes until geometry changes, then discard the old dimensions.
 	metricsScaleChanged bool
@@ -275,6 +277,7 @@ func (d *danmakuOverlay) drawWithStartMetrics(ctx *ui.Context, r ui.Rect, commen
 	if r.W < 10 || r.H < 30 {
 		return
 	}
+	d.labels = ctx.TextLabels()
 	if d.prewarm.setScale(ctx.RenderScale()) {
 		d.metricsScaleChanged = true
 	}
@@ -334,35 +337,42 @@ func (d *danmakuOverlay) drawWithStartMetrics(ctx *ui.Context, r ui.Rect, commen
 	if len(d.active) == 0 {
 		return
 	}
-	// The toolkit draws a single cached stroke glyph and a fill. Its width
-	// includes both sides of the outline, so double the old outward offset.
+	// The overlay is hidden from hit testing and accessibility. Paint the
+	// positioned labels as a group without building one UI node per cue.
+	if d.drawLabels == nil {
+		d.drawLabels = d.paint
+	}
+	ui.Box(ctx).Absolute().Left(r.X).Top(r.Y).Size(r.W, r.H).IgnoreInput(true).AccessHidden(true).Draw(d.drawLabels)
+}
+
+func (d *danmakuOverlay) paint(p *ui.Painter, bounds ui.Rect) {
+	p.Clip(bounds, 0, func() { d.paintLabels(p, bounds) })
+}
+
+func (d *danmakuOverlay) paintLabels(p *ui.Painter, r ui.Rect) {
 	stroke := 2 * max(1, r.H/280)
-	ui.Box(ctx).Absolute().Left(r.X).Top(r.Y).Size(r.W, r.H).Clip().IgnoreInput(true).AccessHidden(true).Children(func() {
-		for i := range d.active {
-			item := &d.active[i]
-			x := (r.W - item.width) / 2
-			if item.style.position == scrollComment {
-				x = item.x(ms, r.W)
-			}
-			if x >= r.W || x+item.width <= 0 {
-				continue
-			}
-			rgb := item.style.rgb
-			color := ui.RGB(uint8(rgb>>16), uint8(rgb>>8), uint8(rgb))
-			border := ui.RGB(0, 0, 0)
-			if rgb == 0 {
-				border = ui.RGB(255, 255, 255)
-			}
-			// Reuse the box measured for lane placement so moving the label
-			// does not ask layout for its natural height again.
-			label := ui.Text(ctx, item.body).Absolute().Left(x).Top(item.y).Size(item.width+0.5, item.height).
-				Font("Arial").FontSize(item.fontSize).FontWeight(700).Lang("ja").LineHeight(1.15).
-				NoWrap().TextColor(color).TextStroke(stroke, border).IgnoreInput(true)
-			if item.style.position != scrollComment {
-				label.TextAlign(ui.Center)
-			}
+	dark, light := ui.NewTextStroke(stroke, ui.RGB(0, 0, 0)), ui.NewTextStroke(stroke, ui.RGB(255, 255, 255))
+	font := ui.Font{Family: "Arial", Weight: 700, Lang: "ja", LineHeight: 1.15}
+	for i := range d.active {
+		item := &d.active[i]
+		fixed := item.style.position != scrollComment
+		x := (r.W - item.width) / 2
+		if !fixed {
+			x = item.x(d.last, r.W)
 		}
-	})
+		if x >= r.W || x+item.width <= 0 {
+			continue
+		}
+		rgb := item.style.rgb
+		color := ui.RGB(uint8(rgb>>16), uint8(rgb>>8), uint8(rgb))
+		border := dark
+		if rgb == 0 {
+			border = light
+		}
+		font.Size = item.fontSize
+		box := ui.Rect{X: r.X + x, Y: r.Y + item.y, W: item.width + 0.5, H: item.height}
+		d.labels.Draw(p, box, item.body, font, color, border, fixed)
+	}
 }
 
 // The same text, size and alignment share metrics within a video viewport.
@@ -408,7 +418,7 @@ func (d *danmakuOverlay) measureWithStart(c danmakuCue, start *danmakuStartBatch
 }
 
 func (d *danmakuOverlay) measureUncached(key commentMeasureKey) commentMeasure {
-	return measureDanmaku(key, d.width, d.height, d.fontSize, sharedDanmakuExtent)
+	return measureDanmaku(key, d.width, d.height, d.fontSize, d.labels.Extent)
 }
 
 type danmakuExtent func(string, ui.Font, float32, bool) (float32, float32)
