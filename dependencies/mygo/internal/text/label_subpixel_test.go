@@ -117,12 +117,15 @@ func TestVerifiedSubpixelCache(t *testing.T) {
 	if len(c.pixels) != 60+len(changed) || c.entries[other].sourceW != 0 {
 		t.Fatal("accepted inexact alpha")
 	}
+	e := new(retryEngine)
+	s.eng, s.subpixel = e, true
+	s.places[placeKey{f, 256, true}] = placement{n: 6, round: true}
 	for _, item := range []struct {
 		k    glyphKey
 		want []byte
 	}{{k, want}, {other, changed}} {
-		g, ok := h.restore(s, item.k, 1)
-		if !ok || !g.OK || !g.Subpixel || !g.Thin || g.W != 6 || g.H != 3 || g.Left != -1 || g.Top != -7 {
+		g := s.Glyph(f, item.k.id, 1, float32(item.k.subX)/6, 0, true)
+		if e.calls != 0 || !g.OK || !g.Subpixel || !g.Thin || g.W != 6 || g.H != 3 || g.Left != -1 || g.Top != -7 {
 			t.Fatalf("bad restored glyph %+v", g)
 		}
 		for y := range b.h {
@@ -140,6 +143,30 @@ func TestVerifiedSubpixelCache(t *testing.T) {
 	}
 	if len(c.entries) != 18 || len(c.pixels) > 4<<20 || cap(c.pixels) > 4<<20 {
 		t.Fatalf("cache size %d, entries %d", len(c.pixels), len(c.entries))
+	}
+	// A position never seen before must go through the font engine. A
+	// following eviction may reuse that result at the same scale only.
+	missing := k
+	missing.subX = 5
+	for i, scale := range []float32{1, 1, 1.001} {
+		delete(s.glyphs, missing)
+		g := s.Glyph(f, missing.id, scale, 5.0/6, 0, true)
+		wantCalls, first := 1, byte(10)
+		if i == 2 {
+			wantCalls, first = 2, 42
+		}
+		if !g.OK || e.calls != wantCalls || a.Pix[(int(g.Y)*a.W+int(g.X))*4] != first {
+			t.Fatalf("phase 5 at scale %g: calls %d, glyph %+v", scale, e.calls, g)
+		}
+		clear(e.scratch[:])
+	}
+	small := bitmap{w: 1, h: 1, pix: []byte{0, 0, 0, 0}, subpixel: true}
+	for range 4100 {
+		key.id++
+		c.record(key, 1, small)
+	}
+	if len(c.entries) != 4096 {
+		t.Fatalf("recorded %d entries for tiny glyphs", len(c.entries))
 	}
 	h.expire(s.frame + 9)
 	if c.burst || c.entries != nil || c.pixels != nil {
