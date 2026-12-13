@@ -166,21 +166,22 @@ func (k *strokeKernel) outline(b bitmap, r float32, scratch []byte) bitmap {
 // Only the ring between r-1 and r+1 needs a coverage lookup.
 // At this point the center is either fully covered or empty.
 func strokeLevel(ring []strokeOffset, cov []byte, i int, center byte) byte {
-	var level byte
+	// A full-width accumulator avoids a byte-sized max at each distance.
+	var level uint32
 	for _, p := range ring {
-		if level >= p.limit {
+		if level >= uint32(p.limit) {
 			break
 		}
 		a, b := int(p.a), int(p.b)
 		if center == 0 {
 			c := max(cov[i+a], cov[i-a], cov[i+b], cov[i-b])
-			level = max(level, p.curve[0][c])
+			level = max(level, uint32(p.curve[0][c]))
 		} else {
 			c := min(cov[i+a], cov[i-a], cov[i+b], cov[i-b])
-			level = max(level, p.curve[1][c])
+			level = max(level, uint32(p.curve[1][c]))
 		}
 	}
-	return level
+	return byte(level)
 }
 
 const strokeWordRows = 256
