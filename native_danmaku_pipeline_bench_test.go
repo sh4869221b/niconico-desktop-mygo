@@ -121,6 +121,24 @@ func BenchmarkNativeCommentReplayFullHD(b *testing.B) {
 	benchmarkNativeCommentReplay(b, 1920, 1080)
 }
 
+// At the exact start of a moving comment it can already have a lane
+// while its box is still outside the right edge. Count boxes that pass
+// the player clip separately from active cues and individual glyphs.
+func replayFrameCounts(d *danmakuOverlay, glyphs int) [3]uint32 {
+	labels := 0
+	for i := range d.active {
+		item := &d.active[i]
+		x := (d.width - item.width) / 2
+		if item.style.position == scrollComment {
+			x = item.x(d.last, d.width)
+		}
+		if x < d.width && x+item.width > 0 {
+			labels++
+		}
+	}
+	return [3]uint32{uint32(len(d.active)), uint32(labels), uint32(glyphs)}
+}
+
 func benchmarkNativeCommentReplay(b *testing.B, width, height int) {
 	for _, cfg := range []struct {
 		name                 string
@@ -141,13 +159,14 @@ func benchmarkNativeCommentReplay(b *testing.B, width, height int) {
 				now := replayClock(b)
 				var first, load time.Duration
 				var initial, peak, active, glyphs, rebuilds, atlasBytes int
+				var firstLabels, peakLabels, labels int
 				var reloadBytes, uploadBytes int64
 				var calls int
 				var updates, maskRebuilds, colorRebuilds uint64
 				durations := make([]time.Duration, 0, b.N*300)
 				var live int64
 				const frames = 300
-				var counts [frames + 1][2]uint32
+				var counts [frames + 1][3]uint32
 				b.ReportAllocs()
 				b.ResetTimer()
 				for range b.N {
@@ -177,7 +196,8 @@ func benchmarkNativeCommentReplay(b *testing.B, width, height int) {
 					load += t1 - t0
 					frame := rec.Frame(0)
 					first += now() - t1
-					counts[0] = [2]uint32{uint32(len(n.danmaku.active)), uint32(len(frame.Glyphs))}
+					counts[0] = replayFrameCounts(&n.danmaku, len(frame.Glyphs))
+					firstLabels += int(counts[0][1])
 					mask, color := frame.MaskAtlas, frame.ColorAtlas
 					mg, cg := mask.Generation(), color.Generation()
 					mv, cv := mask.Version(), color.Version()
@@ -186,7 +206,9 @@ func benchmarkNativeCommentReplay(b *testing.B, width, height int) {
 						start := now()
 						scene := rec.Frame(time.Duration(i) * time.Second / 60)
 						durations = append(durations, now()-start)
-						counts[i] = [2]uint32{uint32(len(n.danmaku.active)), uint32(len(scene.Glyphs))}
+						counts[i] = replayFrameCounts(&n.danmaku, len(scene.Glyphs))
+						peakLabels = max(peakLabels, int(counts[i][1]))
+						labels += int(counts[i][1])
 						peak = max(peak, len(n.danmaku.active))
 						active += len(n.danmaku.active)
 						glyphs += len(scene.Glyphs)
@@ -253,6 +275,9 @@ func benchmarkNativeCommentReplay(b *testing.B, width, height int) {
 				b.ReportMetric(float64(initial)/float64(b.N), "first-active")
 				b.ReportMetric(float64(peak), "peak-active")
 				b.ReportMetric(float64(active)/float64(b.N), "active-sum")
+				b.ReportMetric(float64(firstLabels)/float64(b.N), "first-labels")
+				b.ReportMetric(float64(peakLabels), "peak-labels")
+				b.ReportMetric(float64(labels)/float64(b.N), "labels-sum")
 				b.ReportMetric(float64(glyphs)/float64(b.N*frames), "glyphs/frame")
 			})
 		}
