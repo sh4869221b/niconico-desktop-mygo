@@ -406,9 +406,15 @@ type dwMode struct {
 	mode, gridFit uintptr
 }
 
+type dwFamily struct {
+	list, name string
+	custom     bool
+}
+
 type dwrite struct {
-	drawing dwDrawing
-	methods *sync.Map
+	lastFamily dwFamily
+	drawing    dwDrawing
+	methods    *sync.Map
 	shapeScratch
 	nativeFonts
 	factory  uintptr // IDWriteFactory
@@ -664,6 +670,17 @@ func (e *dwrite) hasSystem(family string) bool {
 // family returns the first family of a list the app or the system has,
 // and whether it is the app's.
 func (e *dwrite) family(list string) (string, bool) {
+	// Format selection and weight matching repeatedly resolve the
+	// same list. Registering a font invalidates this single entry.
+	if f := e.lastFamily; f.name != "" && list == f.list {
+		return f.name, f.custom
+	}
+	name, custom := e.resolveFamily(list)
+	e.lastFamily = dwFamily{list, name, custom}
+	return name, custom
+}
+
+func (e *dwrite) resolveFamily(list string) (string, bool) {
 	for _, f := range familyList(list) {
 		if g := generic(f); g != "" {
 			for _, name := range dwGeneric[g] {
@@ -2276,6 +2293,7 @@ func (e *dwrite) register(data []byte, family string) error {
 	e.app = append(e.app, font)
 	release(e.custom)
 	e.custom = coll
+	e.lastFamily = dwFamily{}
 	for _, name := range names {
 		e.aliases[strings.ToLower(name)] = name
 	}
