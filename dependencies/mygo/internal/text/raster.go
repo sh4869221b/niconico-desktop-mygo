@@ -499,9 +499,10 @@ func (s *System) rasterizeStroke(key glyphKey, scale, dx, width float32) GlyphIm
 		}
 		return GlyphImage{}
 	}
-	b = strokeBitmap(b, width/2)
-	s.MaskAtlas.Put(x, y, b.w, b.h, b.pix, b.w)
-	return GlyphImage{OK: true, X: uint16(x), Y: uint16(y), W: uint16(b.w), H: uint16(b.h), Left: float32(b.left), Top: float32(b.top)}
+	var small [64 * 64]byte
+	mask := strokeInto(b, width/2, small[:])
+	s.MaskAtlas.Put(x, y, mask.w, mask.h, mask.pix, mask.w)
+	return GlyphImage{OK: true, X: uint16(x), Y: uint16(y), W: uint16(mask.w), H: uint16(mask.h), Left: float32(mask.left), Top: float32(mask.top)}
 }
 
 // rasterizeShadow puts the mask of a glyph blurred by sigma pixels into

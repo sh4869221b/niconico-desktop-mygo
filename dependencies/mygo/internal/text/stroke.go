@@ -9,7 +9,10 @@ func strokePad(r float32) int { return int(math.Ceil(float64(r))) + 1 }
 // what b dilated by r covers and b eroded by r does not. An edge pixel's
 // coverage places the edge within it, so that the stroke's edges are as
 // smooth as the glyph's. Color glyphs stroke the edge of their alpha.
-func strokeBitmap(b bitmap, r float32) bitmap {
+func strokeBitmap(b bitmap, r float32) bitmap { return strokeInto(b, r, nil) }
+
+// small is a zeroed scratch buffer for the result, copied into the atlas.
+func strokeInto(b bitmap, r float32, small []byte) bitmap {
 	pad := strokePad(r)
 	w, h := b.w+2*pad, b.h+2*pad
 	// Pad the source once, including the neighborhood of edge pixels.
@@ -89,7 +92,11 @@ func strokeBitmap(b bitmap, r float32) bitmap {
 	}
 	solid, ring := kernel[:sat], kernel[sat:]
 	// The outer row and column are at least r+1 from the source.
-	pix := make([]byte, w*h)
+	pix := small
+	if w*h > len(pix) {
+		pix = make([]byte, w*h)
+	}
+	pix = pix[:w*h]
 	for y := 1; y < h-1; y++ {
 	pixels:
 		for x := 1; x < w-1; x++ {
