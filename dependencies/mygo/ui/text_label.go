@@ -2,6 +2,7 @@ package ui
 
 import (
 	"math"
+	"slices"
 	"unicode"
 
 	"github.com/egoist/mygo/internal/scene"
@@ -41,10 +42,12 @@ type LabelLayout struct {
 	layout *text.Layout
 }
 
+// NewLayout returns a label slot for measurement in this view.
 func (labels TextLabels) NewLayout() LabelLayout {
 	return LabelLayout{system: labels.system, gen: labels.gen}
 }
 
+// Extent measures as TextLabels.Extent does and keeps the shaped text for Draw.
 func (h *LabelLayout) Extent(content string, font Font, width float32, centered bool) (float32, float32) {
 	s := h.system
 	if s == nil {
@@ -68,8 +71,18 @@ func (labels TextLabels) Painter(p *Painter) LabelPainter {
 	return LabelPainter{p: p, dir: labels.dir}
 }
 
+// ReserveGlyphs leaves room for a batch of labels. The estimate counts
+// the outline and fill separately. Additional glyphs grow as usual.
+func (labels LabelPainter) ReserveGlyphs(n int) {
+	if n > 0 {
+		labels.p.s.Glyphs = slices.Grow(labels.p.s.Glyphs, n)
+	}
+}
+
 // Draw paints a non-wrapping label with the same alignment, stroke and
 // glyph placement as a Text element. The caller clips the group of labels.
+// When held is non-nil we can reuse this label's last layout from this
+// view and font generation if all its layout parameters still match.
 func (labels *LabelPainter) Draw(held *LabelLayout, r Rect, content string, font Font, fill Color, stroke TextStroke, centered bool) {
 	p := labels.p
 	params := text.Params{Text: content, Style: font.style(), KeepSpaces: true}

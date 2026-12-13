@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/commenttext"
@@ -270,15 +271,16 @@ type danmakuOverlay struct {
 	fontSize      danmakuFontSize
 	// The last video time and next comment allow incremental playback. On a seek,
 	// prime the lanes from earlier comments instead of depending on wall-clock time.
-	last       int64
-	nextExpiry int64
-	next       int
-	lanes      commentLanes
-	active     []drawnComment
-	layouts    []ui.LabelLayout // same order and lifetime as active
-	measures   map[commentMeasureKey]commentMeasure
-	labels     ui.TextLabels
-	drawLabels func(*ui.Painter, ui.Rect)
+	last          int64
+	nextExpiry    int64
+	next          int
+	lanes         commentLanes
+	glyphEstimate int
+	active        []drawnComment
+	layouts       []ui.LabelLayout // same order and lifetime as active
+	measures      map[commentMeasureKey]commentMeasure
+	labels        ui.TextLabels
+	drawLabels    func(*ui.Painter, ui.Rect)
 	// A DPI transition can precede the resize notification. Preserve the
 	// current lanes until geometry changes, then discard the old dimensions.
 	metricsScaleChanged bool
@@ -361,6 +363,7 @@ func (d *danmakuOverlay) drawWithStartMetrics(ctx *ui.Context, r ui.Rect, commen
 		d.layouts = d.layouts[:len(active)]
 		d.active = active
 	}
+	d.glyphEstimate = d.reserveBurst(comments[d.next:], ms)
 	for d.next < len(comments) && comments[d.next].start <= ms {
 		c := comments[d.next]
 		d.next++
@@ -391,12 +394,38 @@ func (d *danmakuOverlay) drawWithStartMetrics(ctx *ui.Context, r ui.Rect, commen
 	ui.Box(ctx).Absolute().Left(r.X).Top(r.Y).Size(r.W, r.H).IgnoreInput(true).AccessHidden(true).Draw(d.drawLabels)
 }
 
+// reserveBurst avoids repeated growth and copying when a frame admits
+// many labels at once. Each rune can contribute both stroke and fill.
+// Limit the hint for long, mostly clipped lines. Painting grows normally
+// if more glyphs are needed.
+func (d *danmakuOverlay) reserveBurst(pending []danmakuCue, ms int64) int {
+	const batch = 64
+	if len(pending) < batch || pending[batch-1].start > ms {
+		return 0
+	}
+	count, glyphs := 0, 0
+	for i := range pending {
+		c := &pending[i]
+		if c.start > ms {
+			break
+		}
+		if c.end > ms {
+			count++
+			glyphs += 2 * min(24, utf8.RuneCountInString(c.body))
+		}
+	}
+	d.active = slices.Grow(d.active, count)
+	d.layouts = slices.Grow(d.layouts, count)
+	return glyphs
+}
+
 func (d *danmakuOverlay) paint(p *ui.Painter, bounds ui.Rect) {
 	p.Clip(bounds, 0, func() { d.paintLabels(p, bounds) })
 }
 
 func (d *danmakuOverlay) paintLabels(p *ui.Painter, r ui.Rect) {
 	labels := d.labels.Painter(p)
+	labels.ReserveGlyphs(d.glyphEstimate)
 	stroke := 2 * max(1, r.H/280)
 	dark, light := ui.NewTextStroke(stroke, ui.RGB(0, 0, 0)), ui.NewTextStroke(stroke, ui.RGB(255, 255, 255))
 	font := ui.Font{Family: "Arial", Weight: 700, Lang: "ja", LineHeight: 1.15}
@@ -423,7 +452,8 @@ func (d *danmakuOverlay) paintLabels(p *ui.Painter, r ui.Rect) {
 }
 
 // The same text, size and alignment share metrics within a video viewport.
-// Keep only numeric geometry. Shaped layouts and glyphs belong to MyGo.
+// Cache only numeric geometry for the whole video. Shaped layouts
+// live with the active labels above.
 func (c danmakuCue) measureKey() commentMeasureKey {
 	return commentMeasureKey{c.body, c.style.size, c.style.position != scrollComment}
 }
