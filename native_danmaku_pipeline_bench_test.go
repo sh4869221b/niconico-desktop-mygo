@@ -69,11 +69,12 @@ func replayCommentRequest(b *testing.B, data string) watchData {
 }
 
 func BenchmarkCommentRequest(b *testing.B) {
-	w := replayCommentRequest(b, commentReplayJSON(nativeCommentLimit, 10, 112, "Unique"))
+	const step, burst = 10, 112
+	w := replayCommentRequest(b, commentReplayJSON(nativeCommentLimit, step, burst, "Unique"))
 	b.ReportAllocs()
 	for b.Loop() {
 		rows, err := nativeComments(b.Context(), w)
-		if err != nil || len(rows) != nativeCommentLimit || rows[1].VposMs != 0 || rows[len(rows)-1].VposMs != 148870 {
+		if err != nil || len(rows) != nativeCommentLimit || rows[1].VposMs != 0 || rows[len(rows)-1].VposMs != (nativeCommentLimit-burst)*step {
 			b.Fatal("invalid response", err)
 		}
 	}
