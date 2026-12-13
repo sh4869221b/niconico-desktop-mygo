@@ -1935,11 +1935,7 @@ func expandSubpixels(pix []byte, level float32, bgr bool) {
 				if bgr {
 					rgb = rgb&(mask<<8) | (rgb&mask)<<16 | (rgb >> 16 & mask)
 				}
-				sum := (rgb & mask) + (rgb >> 8 & mask) + (rgb >> 16 & mask) + ones
-				// For 0..766 this divides by 3 exactly, rounding down:
-				// 3*683 = 2049, so the error is less than 1/3 in each lane.
-				mean := sum * 683 >> 11 & mask
-				binary.LittleEndian.PutUint64(dst[len(dst)-8:], rgb|mean<<24)
+				binary.LittleEndian.PutUint64(dst[len(dst)-8:], coverageAlpha(rgb))
 				src, dst = src[:len(src)-6], dst[:len(dst)-8]
 			}
 		}

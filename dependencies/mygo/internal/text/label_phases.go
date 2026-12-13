@@ -37,13 +37,18 @@ type phaseCache struct {
 	frame   uint64
 	entries map[glyphKey]savedPhase
 	pixels  []byte
+	burst   bool
 }
 
 type savedPhase struct {
-	image  GlyphImage
-	scale  float32
-	offset int
+	image   GlyphImage
+	scale   float32
+	offset  uint32
+	sourceW uint16 // nonzero for a verified shift of another image
+	shift   int8
 }
+
+const phaseBytes = 4 << 20
 
 func (h *labelCache) expire(frame uint64) {
 	if h.retryBytes != 0 {
@@ -58,7 +63,7 @@ func (h *labelCache) expire(frame uint64) {
 	if h.mask.entries != nil && frame-h.mask.frame > 8 {
 		h.mask = phaseCache{}
 	}
-	if h.color.entries != nil && frame-h.color.frame > 8 {
+	if (h.color.burst || h.color.entries != nil) && frame-h.color.frame > 8 {
 		h.color = phaseCache{}
 	}
 }
@@ -98,14 +103,28 @@ func (h *labelCache) save(s *System, a *scene.Atlas, color bool) {
 	}
 	// Avoid keeping cold glyphs, duplicating large textures or adding
 	// work to windows that are no longer drawing outlined text.
-	const maxBytes = 4 << 20
-	if !outlined || n == 0 || n > 4096 || total*8 < len(a.Pix) || total > maxBytes {
+	if !outlined || n == 0 || n > 4096 || total*8 < len(a.Pix) {
 		*c = phaseCache{}
 		return
 	}
+	if total > phaseBytes {
+		// On repeated overflow retain a bounded sample of new subpixel
+		// images instead of copying the whole set on every repack.
+		if !color || !c.burst || s.frame-c.frame > 8 {
+			*c = phaseCache{frame: s.frame, burst: color}
+			return
+		}
+		c.frame = s.frame
+		if c.entries == nil {
+			c.entries = make(map[glyphKey]savedPhase, 512)
+			c.pixels = make([]byte, 0, phaseBytes)
+		}
+		return
+	}
+	c.burst = false
 	c.frame = s.frame
 	if cap(c.pixels) < total {
-		c.pixels = make([]byte, 0, min(maxBytes, total+total/4))
+		c.pixels = make([]byte, 0, min(phaseBytes, total+total/4))
 	}
 	c.pixels = c.pixels[:0]
 	if c.entries == nil {
@@ -117,7 +136,7 @@ func (h *labelCache) save(s *System, a *scene.Atlas, color bool) {
 		if !recent(k, e) {
 			continue
 		}
-		c.entries[k] = savedPhase{e.GlyphImage, e.scale, len(c.pixels)}
+		c.entries[k] = savedPhase{image: e.GlyphImage, scale: e.scale, offset: uint32(len(c.pixels))}
 		row := int(e.W) * a.BPP
 		for y := 0; y < int(e.H); y++ {
 			pos := ((int(e.Y)+y)*a.W + int(e.X)) * a.BPP
@@ -144,7 +163,22 @@ func (h *labelCache) restore(s *System, k glyphKey, scale float32) (GlyphImage, 
 	if !fit {
 		return GlyphImage{}, true
 	}
-	a.Put(x, y, int(g.W), int(g.H), c.pixels[old.offset:], int(g.W)*a.BPP)
+	pixels := c.pixels[old.offset:]
+	if old.sourceW != 0 {
+		// Share the existing scratch. The atlas copies every row while
+		// the text system holds its lock. No shifted image exceeds 256 KiB.
+		size := int(g.W) * int(g.H) * 4
+		if cap(h.stroke) < size {
+			h.stroke = make([]byte, size)
+		}
+		dst := h.stroke[:size]
+		row, stride := int(g.W)*4, int(old.sourceW)*4
+		for i := range int(g.H) {
+			shiftCoverage(dst[i*row:][:row], pixels[i*stride:][:stride], int(old.shift))
+		}
+		pixels = dst
+	}
+	a.Put(x, y, int(g.W), int(g.H), pixels, int(g.W)*a.BPP)
 	g.X, g.Y = uint16(x), uint16(y)
 	return g, true
 }
@@ -155,7 +189,11 @@ func (h *labelCache) bitmap(s *System, key glyphKey, scale, dx float32) bitmap {
 			return b
 		}
 	}
-	return s.engine().glyph(key.font, key.id, scale, dx, key.shade, key.subpixel && key.stroke == 0)
+	b := s.engine().glyph(key.font, key.id, scale, dx, key.shade, key.subpixel && key.stroke == 0)
+	if h.color.burst && h.color.entries != nil && b.subpixel {
+		h.color.record(key, scale, b)
+	}
+	return b
 }
 
 // A full atlas will retry this frame. Keep only the failed images and
