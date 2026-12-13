@@ -1108,9 +1108,17 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 	// The layout's inline objects, unpinned after it is released.
 	var objects layoutObjects
 	defer objects.unpin()
-	var layout uintptr
-	hr := method[func(this uintptr, text *uint16, n uint32, format uintptr, width, height float32, out *uintptr) uintptr](e.methods, e.factory, factoryCreateTextLayout)(
-		e.factory, &u16[0], uint32(len(u16)), format, wrapAt, maxLayoutHeight, &layout)
+	var layout, hr uintptr
+	if runtime.GOARCH == "amd64" {
+		// Both floats follow the first four arguments and are passed on
+		// the stack on Windows x64. Keep the typed call on ARM64.
+		hr, _, _ = syscall.SyscallN(vtable(e.factory, factoryCreateTextLayout), e.factory, uintptr(unsafe.Pointer(&u16[0])), uintptr(len(u16)), format, uintptr(math.Float32bits(wrapAt)), uintptr(math.Float32bits(maxLayoutHeight)), uintptr(unsafe.Pointer(&layout)))
+	} else {
+		var target uintptr
+		hr = method[func(this uintptr, text *uint16, n uint32, format uintptr, width, height float32, out *uintptr) uintptr](e.methods, e.factory, factoryCreateTextLayout)(
+			e.factory, &u16[0], uint32(len(u16)), format, wrapAt, maxLayoutHeight, &target)
+		layout = target
+	}
 	if failed(hr) {
 		return nil
 	}
