@@ -32,6 +32,13 @@ func TestAtlasChangesFollowShelves(t *testing.T) {
 		put(i%20*4, (i/20)*3)
 	}
 	check(v, image.Rect(0, 0, 80, 6))
+	// Even when two rows are in the same 1/32 of the atlas, their
+	// changes can be far apart horizontally.
+	v = a.Version()
+	for i := range 40 {
+		put(i%20*4+(i/20)*168, 64+(i/20)*4)
+	}
+	check(v, image.Rect(0, 64, 80, 67), image.Rect(168, 68, 248, 71))
 }
 
 func TestAtlasUploadsReconstructEveryPixel(t *testing.T) {

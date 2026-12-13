@@ -92,10 +92,17 @@ next:
 // shelves into at most 32 bands saves more than half of its pixels.
 func (a *Atlas) uploadBands(recent []image.Rectangle) []image.Rectangle {
 	var union image.Rectangle
-	var bands [32]image.Rectangle
 	for _, r := range recent {
 		union = union.Union(r)
-		i := r.Min.Y * len(bands) / a.H
+	}
+	// A few shelves may occupy only a small part of the texture.
+	// Partition the dirty height, leaving each bitmap intact.
+	var bands [32]image.Rectangle
+	for _, r := range recent {
+		if r.Empty() {
+			continue
+		}
+		i := (r.Min.Y - union.Min.Y) * len(bands) / union.Dy()
 		bands[i] = bands[i].Union(r)
 	}
 	area, n := 0, 0
