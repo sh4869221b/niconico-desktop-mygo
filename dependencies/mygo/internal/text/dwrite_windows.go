@@ -407,7 +407,7 @@ type dwMode struct {
 }
 
 type dwrite struct {
-	drawing []dwRun
+	drawing dwDrawing
 	methods *sync.Map
 	shapeScratch
 	nativeFonts
@@ -1016,7 +1016,7 @@ func rendererDrawGlyphRun(this, context, a2, a3, a4, a5, a6, a7 uintptr) uintptr
 	if runtime.GOARCH == "arm64" {
 		run, desc = a3, a4
 	}
-	collect((*[]dwRun)(ptr(context)), (*dwGlyphRun)(ptr(run)), (*dwGlyphRunDescription)(ptr(desc)))
+	collect((*dwDrawing)(ptr(context)), (*dwGlyphRun)(ptr(run)), (*dwGlyphRunDescription)(ptr(desc)))
 	return 0
 }
 
@@ -1036,20 +1036,47 @@ type dwRun struct {
 	clusters []uint16 // the first glyph of the cluster of each code unit
 }
 
-func collect(drawing *[]dwRun, run *dwGlyphRun, desc *dwGlyphRunDescription) {
+// A draw is synchronous. Copy the borrowed DirectWrite buffers until
+// run has converted them to positioned glyphs. Reuse that space for the
+// next label, letting go of unusually long text after its layout.
+type dwDrawing struct {
+	runs             []dwRun
+	glyphs, clusters []uint16
+	advances         []float32
+	offsets          []dwGlyphOffset
+}
+
+func (d *dwDrawing) reset() {
+	if cap(d.glyphs) > maxScratch || cap(d.clusters) > maxScratch || cap(d.runs) > 256 {
+		*d = dwDrawing{}
+		return
+	}
+	clear(d.runs)
+	d.runs = d.runs[:0]
+	d.glyphs, d.clusters = d.glyphs[:0], d.clusters[:0]
+	d.advances, d.offsets = d.advances[:0], d.offsets[:0]
+}
+
+func copyRunData[T any](dst *[]T, src *T, n int) []T {
+	start := len(*dst)
+	*dst = append(*dst, unsafe.Slice(src, n)...)
+	return (*dst)[start : start+n : start+n]
+}
+
+func collect(d *dwDrawing, run *dwGlyphRun, desc *dwGlyphRunDescription) {
 	n := int(run.glyphCount)
 	r := dwRun{face: run.fontFace, size: run.fontEmSize, rtl: run.bidiLevel&1 != 0, pos: desc.textPosition, n: desc.textLength}
 	if n > 0 {
-		r.glyphs = slices.Clone(unsafe.Slice(run.glyphIndices, n))
-		r.advances = slices.Clone(unsafe.Slice(run.glyphAdvances, n))
+		r.glyphs = copyRunData(&d.glyphs, run.glyphIndices, n)
+		r.advances = copyRunData(&d.advances, run.glyphAdvances, n)
 		if run.glyphOffsets != nil {
-			r.offsets = slices.Clone(unsafe.Slice(run.glyphOffsets, n))
+			r.offsets = copyRunData(&d.offsets, run.glyphOffsets, n)
 		}
 	}
 	if desc.clusterMap != nil && desc.textLength > 0 {
-		r.clusters = slices.Clone(unsafe.Slice(desc.clusterMap, desc.textLength))
+		r.clusters = copyRunData(&d.clusters, desc.clusterMap, int(desc.textLength))
 	}
-	*drawing = append(*drawing, r)
+	d.runs = append(d.runs, r)
 }
 
 func (e *dwrite) shape(text []rune, style Style, spans []Span, width float32, rtl, wholeWords bool) []shapedLine {
@@ -1124,11 +1151,11 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 
 	// DirectWrite synchronously returns each run to the drawing context
 	// supplied by its owner. Separate engines never serialize here.
-	e.drawing = e.drawing[:0]
+	defer e.drawing.reset()
 	method[func(this, context, renderer uintptr, x, y float32) uintptr](e.methods, layout, layoutDraw)(
 		layout, uintptr(unsafe.Pointer(&e.drawing)), textRenderer(), 0, 0)
-	runs := slices.Clone(e.drawing)
-	runs = tabRuns(layout, u16, runs)
+	// A tab can append a run. Do not write it into the drawing buffer.
+	runs := tabRuns(layout, u16, slices.Clip(e.drawing.runs))
 
 	lines := make([]shapedLine, len(metrics))
 	ends := make([]uint32, len(metrics)) // the code unit ending each line
@@ -2535,6 +2562,7 @@ func (e *dwrite) fontCount() int { return len(e.fonts) }
 // refers to them (releaseFonts).
 func (e *dwrite) forgetFonts() {
 	clear(e.modes[:])
+	e.drawing = dwDrawing{}
 	clear(e.fonts)
 	clear(e.numbers)
 	clear(e.wholes)
