@@ -1914,30 +1914,45 @@ func (e *dwrite) subpixels(a uintptr, r dwRect) []byte {
 	return pix
 }
 
-// Expand RGB to RGBA backwards. Read the current triple before
-// overwriting it, leaving all triples still to be read untouched.
+// Extract two RGB triples into separate 32-bit lanes, ignoring the
+// two extra bytes of the load. The output buffer has room for both.
+func unpackRGBPair(pair uint64, bgr bool) uint64 {
+	const mask uint64 = 255<<32 | 255
+	rgb := pair&0xffffff | (pair>>24&0xffffff)<<32
+	if bgr {
+		rgb = rgb&(mask<<8) | (rgb&mask)<<16 | (rgb >> 16 & mask)
+	}
+	return rgb
+}
+
+// Expand RGB to RGBA backwards. Read each group before overwriting
+// it, leaving all triples still to be read untouched.
 func expandSubpixels(pix []byte, level float32, bgr bool) {
 	// Full strength keeps each channel. The mean of three bytes
 	// never lands exactly on a rounding tie.
 	if level == 1 {
-		// Expand two RGB triples in parallel in two 32-bit lanes.
-		// The two extra bytes of the load are within the RGBA output.
-		const ones uint64 = 1<<32 | 1
-		const mask = ones * 255
 		n := len(pix) / 4
-		if n >= 2 {
-			// Shrink both windows from the end. Each read consumes
-			// six input bytes, each write produces eight output bytes.
+		if n >= 8 {
+			// Four pairs consume 24 bytes. The last 8-byte load
+			// reaches two bytes into the space for the expanded image.
 			src, dst := pix[:3*n+2], pix
-			for len(src) >= 8 {
-				pair := binary.LittleEndian.Uint64(src[len(src)-8:])
-				rgb := pair&0xffffff | (pair>>24&0xffffff)<<32
-				if bgr {
-					rgb = rgb&(mask<<8) | (rgb&mask)<<16 | (rgb >> 16 & mask)
-				}
-				binary.LittleEndian.PutUint64(dst[len(dst)-8:], coverageAlpha(rgb))
-				src, dst = src[:len(src)-6], dst[:len(dst)-8]
+			for len(src) >= 26 && len(dst) >= 32 {
+				in, out := src[len(src)-26:], dst[len(dst)-32:]
+				p0 := binary.LittleEndian.Uint64(in)
+				p2 := binary.LittleEndian.Uint64(in[6:])
+				p4 := binary.LittleEndian.Uint64(in[12:])
+				p6 := binary.LittleEndian.Uint64(in[18:])
+				binary.LittleEndian.PutUint64(out, coverageAlpha(unpackRGBPair(p0, bgr)))
+				binary.LittleEndian.PutUint64(out[8:], coverageAlpha(unpackRGBPair(p2, bgr)))
+				binary.LittleEndian.PutUint64(out[16:], coverageAlpha(unpackRGBPair(p4, bgr)))
+				binary.LittleEndian.PutUint64(out[24:], coverageAlpha(unpackRGBPair(p6, bgr)))
+				src, dst = src[:len(src)-24], dst[:len(dst)-32]
+				n -= 8
 			}
+		}
+		for i := n - 2; i >= 0; i -= 2 {
+			pair := binary.LittleEndian.Uint64(pix[3*i:])
+			binary.LittleEndian.PutUint64(pix[4*i:], coverageAlpha(unpackRGBPair(pair, bgr)))
 		}
 		if n%2 != 0 {
 			if bgr {
