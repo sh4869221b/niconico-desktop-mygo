@@ -110,13 +110,13 @@ func TestDirectWriteAnalysisArguments(t *testing.T) {
 	run := dwGlyphRun{fontFace: glyph.Font.native, fontEmSize: glyph.Font.Size, glyphCount: 1, glyphIndices: &id, glyphAdvances: &advance}
 	factory3 := e.factory3
 	defer func() { e.factory3 = factory3 }()
-	for _, f := range []uintptr{e.factory2, factory3} {
+	for i, f := range []uintptr{e.factory2, factory3} {
 		if f == 0 {
 			continue
 		}
 		index := factory2CreateGlyphRunAnalysis
 		e.factory3 = 0
-		if f == factory3 {
+		if i == 1 { // QueryInterface can return the same address for both.
 			index = factory3CreateGlyphRunAnalysis
 			e.factory3 = f
 		}
