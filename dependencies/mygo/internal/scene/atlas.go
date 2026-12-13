@@ -206,17 +206,28 @@ func (a *Atlas) Put(x, y, w, h int, src []byte, stride int) {
 // where they are; it frees the transient ones. It reports false when the
 // atlas is already at its largest.
 func (a *Atlas) Grow() bool {
-	if a.W >= MaxAtlasSize && a.H >= MaxAtlasSize {
+	return a.GrowFor(0, image.Point{}, true)
+}
+
+// GrowFor has the same result as successive calls to Grow until the
+// dimensions and area fit. With force, grow at least once if possible.
+// Count every step for renderers, but allocate only the final pixels.
+func (a *Atlas) GrowFor(area int, size image.Point, force bool) bool {
+	w, h := a.W, a.H
+	for w > 0 && h > 0 && (force || area > w*h || size.X > w || size.Y > h) && (w < MaxAtlasSize || h < MaxAtlasSize) {
+		w, h = min(w*2, MaxAtlasSize), min(h*2, MaxAtlasSize)
+		a.changedAll()
+		force = false
+	}
+	if w == a.W && h == a.H {
 		return false
 	}
-	w, h := min(a.W*2, MaxAtlasSize), min(a.H*2, MaxAtlasSize)
 	pix := make([]byte, w*h*a.BPP)
 	for j := 0; j < a.bottom; j++ {
 		copy(pix[j*w*a.BPP:], a.Pix[j*a.W*a.BPP:(j+1)*a.W*a.BPP])
 	}
 	a.W, a.H, a.Pix = w, h, pix
 	a.ResetTransient()
-	a.changedAll()
 	return true
 }
 

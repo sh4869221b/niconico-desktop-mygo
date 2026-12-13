@@ -288,11 +288,7 @@ func (s *System) makeRoom(color bool, want int, size image.Point, grow bool) {
 		need += (int(e.W) + 1) * (int(e.H) + 1)
 	}
 	// Shelves waste room: keep the atlas at most half full.
-	if grow {
-		a.Grow()
-	}
-	for (need*2 > a.W*a.H || size.X > a.W || size.Y > a.H) && a.Grow() {
-	}
+	a.GrowFor(need*2, size, grow)
 	pos, ok := a.Repack(rects)
 	if !ok {
 		a.Reset()
@@ -548,8 +544,7 @@ func (s *System) alloc(color bool, w, h int) (int, int, bool) {
 	// glyphs already painted. In particular, the color atlas starts with
 	// one transparent texel and needs no repaint to show its first emoji.
 	if a.Version() == 0 {
-		for (w+1 > a.W || h+1 > a.H) && a.Grow() {
-		}
+		a.GrowFor(0, image.Pt(w+1, h+1), false)
 	}
 	if x, y, ok := a.Alloc(w, h); ok {
 		return x, y, true

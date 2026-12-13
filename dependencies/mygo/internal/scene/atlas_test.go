@@ -109,3 +109,41 @@ func TestAtlasRepackCopiesEachRectangle(t *testing.T) {
 		}
 	}
 }
+
+func TestAtlasGrowForMatchesSequentialDoubling(t *testing.T) {
+	for _, bpp := range []int{1, 4} {
+		for _, tc := range []struct {
+			size  image.Point
+			area  int
+			force bool
+			steps int
+		}{
+			{image.Pt(16, 32), 512, false, 0},
+			{image.Point{}, 0, true, 1},
+			{image.Pt(130, 20), 0, false, 4},
+			{image.Pt(1, 1), 16000, true, 3},
+		} {
+			makeAtlas := func() *Atlas {
+				a := NewAtlas(bpp, 16, 32)
+				pix := bytes.Repeat([]byte{42}, 9*bpp)
+				x, y, _ := a.Alloc(3, 3)
+				a.Put(x, y, 3, 3, pix, 3*bpp)
+				x, y, _ = a.AllocTransient(3, 3)
+				a.Put(x, y, 3, 3, pix, 3*bpp)
+				return a
+			}
+			got, want := makeAtlas(), makeAtlas()
+			changed := got.GrowFor(tc.area, tc.size, tc.force)
+			for range tc.steps {
+				want.Grow()
+			}
+			if changed != (tc.steps > 0) || got.W != want.W || got.H != want.H ||
+				got.Generation() != 1+uint64(tc.steps) || got.Version() != 2+uint64(tc.steps) ||
+				!bytes.Equal(got.Pix, want.Pix) || !slices.Equal(got.log, want.log) ||
+				!slices.Equal(got.shelves, want.shelves) || !slices.Equal(got.transient, want.transient) ||
+				got.bottom != want.bottom || got.top != want.top {
+				t.Fatalf("%d B/px, %+v: changed texture, shelf or renderer state", bpp, tc)
+			}
+		}
+	}
+}
