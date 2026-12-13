@@ -74,142 +74,152 @@ try {
     } else {
         '^Benchmark(NativeCommentReplay|DanmakuPreparedStart)$'
     }
-    # Compare only the DirectWrite implementation. Run every arm on
-    # the current player and the same input, including paused seeks.
-    $steps = [ordered]@{
-        previous = '27283836243e571e8428b0afc98c51ccb92ddc01'
-        draw = '201a07fd1b1800bd8c4a19d6f5b3e74de4d7ea09'
-        indices = '301ef0045c313277f056fa5cc264686d9b968842'
+    $layouts = $null
+    # Time the boundary search at different distances with the same inputs.
+    $file = (Resolve-Path 'dependencies/mygo/internal/text/stroke.go').Path
+    $src = Get-Content $file -Raw
+    $prefix = $src.Substring(0, $src.IndexOf('covered := r.ink'))
+    $suffix = $src.Substring($src.IndexOf('type strokeOffset struct'))
+    $changes = [ordered]@{
+        half = @'
+covered := r.ink & r.gap & mask
+			r.include(&rows, at, ring[:first])
+			near := r.ink & r.gap & mask &^ covered
+			r.include(&rows, at, ring[first:])
+			edge := r.ink & r.gap & mask &^ covered &^ near
+			off := y*w + x - radius
+			for covered != 0 {
+				pix[off+bits.TrailingZeros64(covered)] = 255
+				covered &= covered - 1
+			}
+			for near != 0 {
+				j := bits.TrailingZeros64(near)
+				near &= near - 1
+				i := at*stride + x + 1 + j
+				pix[off+j] = strokeLevel(ring, cov, i, cov[i])
+			}
+			for edge != 0 {
+				j := bits.TrailingZeros64(edge)
+				edge &= edge - 1
+				i := at*stride + x + 1 + j
+				pix[off+j] = strokeLevel(ring[first:], cov, i, cov[i])
+			}
+		}
+	}
+}
+'@
+        pairs = @'
+covered := r.ink & r.gap & mask
+			off := y*w + x - radius
+			remaining := mask &^ covered
+			for covered != 0 {
+				pix[off+bits.TrailingZeros64(covered)] = 255
+				covered &= covered - 1
+			}
+
+			for step := 0; remaining != 0 && step < len(ring); step += 2 {
+				stop := min(len(ring), step+2)
+				r.include(&rows, at, ring[step:stop])
+				edge := r.ink & r.gap & remaining
+				remaining &^= edge
+				for edge != 0 {
+					j := bits.TrailingZeros64(edge)
+					edge &= edge - 1
+					i := at*stride + x + 1 + j
+					pix[off+j] = strokeLevel(ring[step:], cov, i, cov[i])
+				}
+			}
+		}
+	}
+}
+'@
+        groups = @'
+covered := r.ink & r.gap & mask
+			off := y*w + x - radius
+			remaining := mask &^ covered
+			for covered != 0 {
+				pix[off+bits.TrailingZeros64(covered)] = 255
+				covered &= covered - 1
+			}
+
+			for step := 0; remaining != 0 && step < len(ring); step += 5 {
+				stop := min(len(ring), step+5)
+				r.include(&rows, at, ring[step:stop])
+				edge := r.ink & r.gap & remaining
+				remaining &^= edge
+				for edge != 0 {
+					j := bits.TrailingZeros64(edge)
+					edge &= edge - 1
+					i := at*stride + x + 1 + j
+					pix[off+j] = strokeLevel(ring[step:], cov, i, cov[i])
+				}
+			}
+		}
+	}
+}
+'@
     }
-    $file = 'dependencies/mygo/internal/text/dwrite_windows.go'
-    foreach ($arm in $steps.Keys) {
-        $revision = $steps[$arm]
-        git fetch --no-tags --depth=1 origin $revision
-        if ($LASTEXITCODE) { throw "Cannot fetch $revision" }
-        New-Item -ItemType Directory "$tmp/$arm" -Force | Out-Null
-        git archive -o "$tmp/$arm.tar" $revision -- $file
-        if ($LASTEXITCODE) { throw "Cannot export $revision" }
-        tar -xf "$tmp/$arm.tar" -C "$tmp/$arm"
-        if ($LASTEXITCODE) { throw "Cannot unpack $revision" }
+    foreach ($arm in $changes.Keys) {
+        $before = $prefix
+        if ($arm -eq 'half') { $before = $prefix.Replace('var rows [strokeWordRows]strokeRow','first:=(len(k.points)-k.saturated)/2; var rows [strokeWordRows]strokeRow') }
+        $before + $changes[$arm] + [Environment]::NewLine + $suffix | Set-Content "$tmp/outline-$arm.go"
         $ov = @{}
-        $ov[(Resolve-Path $file).Path] = "$tmp/$arm/$file"
-        @{Replace=$ov} | ConvertTo-Json | Set-Content "$tmp/$arm.json"
-        go test -mod=readonly -buildvcs=false "-overlay=$tmp/$arm.json" -tags mygo_danmaku_render -c -o "$tmp/$arm.exe" .
-        if ($LASTEXITCODE) { throw "Cannot build player $arm" }
-        go test -mod=readonly -buildvcs=false "-overlay=$tmp/$arm.json" -c -o "$tmp/text-$arm.exe" github.com/egoist/mygo/internal/text
-        if ($LASTEXITCODE) { throw "Cannot build text $arm" }
+        $ov[$file] = "$tmp/outline-$arm.go"
+        @{Replace=$ov} | ConvertTo-Json | Set-Content "$tmp/outline-$arm.json"
+        go test -mod=readonly -buildvcs=false "-overlay=$tmp/outline-$arm.json" -tags mygo_danmaku_render -c -o "$tmp/outline-$arm.exe" .
+        if ($LASTEXITCODE) { throw "Cannot build player for $arm" }
+        go test -mod=readonly -buildvcs=false "-overlay=$tmp/outline-$arm.json" -c -o "$tmp/text-$arm.exe" github.com/egoist/mygo/internal/text
+        if ($LASTEXITCODE) { throw "Cannot build text for $arm" }
     }
-    go test -mod=readonly -buildvcs=false -c -o "$tmp/text-head.exe" github.com/egoist/mygo/internal/text
-    if ($LASTEXITCODE) { throw 'Cannot build text head' }
-    $order = @('previous','draw','indices','head')
-    $geometry = $null
+    go test -mod=readonly -buildvcs=false -c -o "$tmp/text-previous.exe" github.com/egoist/mygo/internal/text
+    if ($LASTEXITCODE) { throw 'Cannot build previous outline' }
+    $old = 'e647c240e5eab731fc516d0027524048f0b3a1e9'
+    git fetch --no-tags --depth=1 origin $old
+    if ($LASTEXITCODE) { throw "Cannot fetch $old" }
+    $cache = 'dependencies/mygo/internal/text/label_phases.go'
+    git archive -o "$tmp/previous.tar" $old -- $cache
+    if ($LASTEXITCODE) { throw 'Cannot export cache' }
+    tar -xf "$tmp/previous.tar" -C "$tmp"
+    if ($LASTEXITCODE) { throw 'Cannot unpack cache' }
+    $ov = @{}
+    $ov[(Resolve-Path $cache).Path] = "$tmp/$cache"
+    @{Replace=$ov} | ConvertTo-Json | Set-Content "$tmp/outline-before.json"
+    go test -mod=readonly -buildvcs=false "-overlay=$tmp/outline-before.json" -tags mygo_danmaku_render -c -o "$tmp/outline-before.exe" .
+    if ($LASTEXITCODE) { throw 'Cannot build comparison with the earlier cache' }
+    $order = @('previous','half','pairs','groups')
     foreach ($arm in $order) {
-        $lines = & "$tmp/text-$arm.exe" '-test.run' '^TestDirectWriteCommentGeometry$' '-test.v'
-        $lines
-        if ($LASTEXITCODE) { throw "Failed DirectWrite geometry test $arm" }
-        $result = $lines | Where-Object { $_ -match 'layout-sha=' } | ForEach-Object { $_ -replace '^.*layout-sha=', '' }
-        if ($arm -eq 'previous') { $geometry = $result }
-        if (!$result -or $geometry -cne $result) { throw "Geometry changed in $arm" }
+        & "$tmp/text-$arm.exe" '-test.run' '^TestStroke'
+        if ($LASTEXITCODE) { throw "Failed stroke coverage $arm" }
     }
-    foreach ($pair in 1..6) {
+    $order += 'before'
+    foreach ($pair in 1..8) {
         foreach ($arm in $order) {
-            Write-Output "Cache $pair, $arm"
-            & "$tmp/text-$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkCommentShape$' '-test.benchtime=300ms' '-test.benchmem'
-            if ($LASTEXITCODE) { throw "Failed shaping comparison $arm" }
-            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentLimit$/Unique$' '-test.benchtime=1x' '-test.benchmem'
-            if ($LASTEXITCODE) { throw "Failed limit comparison $arm" }
-            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentReplay$/(Normal|Opening|Dense)/Unique$' '-test.benchtime=1x' '-test.benchmem'
+            $exe = if ($arm -eq 'previous') { 'head' } else { "outline-$arm" }
+            Write-Output "Edge $pair, $arm"
+            if ($arm -ne 'before') {
+                & "$tmp/text-$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkCommentStrokes$' '-test.benchtime=180ms' '-test.benchmem'
+                if ($LASTEXITCODE) { throw "Failed stroke comparison $arm" }
+            }
+            & "$tmp/$exe.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentReplay(FullHD)?$/Opening/CJK$' '-test.benchtime=1x' '-test.benchmem'
             if ($LASTEXITCODE) { throw "Failed replay comparison $arm" }
         }
-        $order = @($order[1], $order[2], $order[3], $order[0])
+        $order = @($order[1], $order[2], $order[3], $order[4], $order[0])
     }
-
-    # Count rasterizations and unavailable atlas slots in a separate,
-    # untimed player. The instrumented build still calls the normal painter.
-    $file='dependencies/mygo/internal/text/label_phases.go'
-    $txt=Get-Content $file -Raw
-    $txt=$txt.Replace('type labelCache struct {', 'type labelCache struct {aliasStudy;requests,hits,failed,failedBytes [2]int;')
-    $txt=$txt.Replace('clear(s.glyphHints[:])','var i int; if color {i=1};println("failures",i,s.frame,h.requests[i],h.hits[i],h.failed[i],h.failedBytes[i]);h.requests[i],h.hits[i],h.failed[i],h.failedBytes[i]=0,0,0,0;clear(s.glyphHints[:])')
-    $txt=$txt.Replace('old, ok := c.entries[k]','var i int; if color { i=1 };h.requests[i]++;old, ok := c.entries[k]')
-    $txt=$txt.Replace('g := old.image','h.hits[i]++; g := old.image')
-    $txt=$txt.Replace('if !fit {','if !fit { h.failed[i]++;h.failedBytes[i]+=int(g.W)*int(g.H)*a.BPP;')
-    $txt=$txt.Replace('return s.engine().glyph(key.font, key.id, scale, dx, key.shade, key.subpixel && key.stroke == 0)','b:=s.engine().glyph(key.font,key.id,scale,dx,key.shade,key.subpixel && key.stroke==0); h.record(key,scale,b); return b')
-    $txt=$txt.Replace('func (h *labelCache) expire(frame uint64) {','func (h *labelCache) expire(frame uint64) {if frame==299 || frame==1 {r:=&h.aliasStudy; println("aliases",frame,r.size,r.all,r.fresh,r.repeat,r.copied,r.shifted,r.strokes,r.oldStrokes,r.canonStrokes)};')
-    $txt+=@'
-// Measure only observed fractional positions. No changes to the rendered image.
-type aliasStudy struct {
-    images map[retryKey]bitmap
-    size int
-    all,fresh,repeat,copied,shifted,strokes,oldStrokes,canonStrokes int
-}
-
-func (r *aliasStudy) record(key glyphKey,scale float32,b bitmap) {
-    if len(b.pix)==0 || !key.subpixel || b.color || b.w>200 || b.h>200 {return}
-    if r.images==nil {r.images=make(map[retryKey]bitmap)}
-    k:=retryKey{key,scale}
-    r.all++
-    if key.stroke!=0 {r.strokes++}
-    if _,ok:=r.images[k];ok {
-        r.repeat++
-        if key.stroke!=0 {r.oldStrokes++}
-        return
-    }
-    r.fresh++
-    if r.size>128<<20{return}
-    r.size+=len(b.pix)
-    first:=b
-    first.pix=append([]byte{},b.pix...)
-    r.images[k]=first
-    prev:=k
-    for x:=uint8(0);x<6;x++{
-        if x==key.subX {continue}
-        prev.glyph.subX=x
-        old,ok:=r.images[prev]
-        if !ok || old.top!=b.top || old.h!=b.h {continue}
-        if key.stroke!=0 {
-            if old.w==b.w && string(old.pix)==string(b.pix){r.canonStrokes++;return}
-            continue
-        }
-        if !b.subpixel || !old.subpixel || x%2!=key.subX%2 {continue}
-        if old.w==b.w && string(old.pix)==string(b.pix) {r.copied++;return}
-        offset:=3*(b.left-old.left)+(int(x)-int(key.subX))/2
-        if canShift(old,b,offset){r.shifted++;return}
-    }
-}
-
-func canShift(a,b bitmap,off int) bool {
-    for y:=0;y<b.h;y++{
-        row:=a.pix[4*y*a.w:][:4*a.w]
-        dst:=b.pix[4*y*b.w:][:4*b.w]
-        for x:=0;x<3*b.w;x++{
-            var v byte
-            j:=x+off
-            if j>=0 && j<a.w*3 {v=row[4*(j/3)+j%3]}
-            if v!=dst[4*(x/3)+x%3] {return false}
-        }
-        for x:=0;x<len(dst);x+=4 {
-            if dst[x+3]!=byte((uint16(dst[x])+uint16(dst[x+1])+uint16(dst[x+2])+1)/3){return false}
-        }
-    }
-    return true
-}
-
-'@
-    $txt|Set-Content "$tmp/phase.go"
-    $ov=@{}
-    $ov[(Resolve-Path $file).Path]="$tmp/phase.go"
-    @{Replace=$ov}|ConvertTo-Json|Set-Content "$tmp/phase.json"
-    go test -mod=readonly -buildvcs=false "-overlay=$tmp/phase.json" -tags mygo_danmaku_render -c -o "$tmp/phase.exe" .
-    if ($LASTEXITCODE) { throw 'Cannot build diagnostic' }
-    & "$tmp/phase.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentReplay(FullHD)?/Opening/CJK$' '-test.benchtime=1x'
-    if ($LASTEXITCODE) { throw 'Cannot measure glyph availability' }
 
     foreach ($round in 1..$Rounds) {
         $order = if ($round % 2) { 'base','head' } else { 'head','base' }
         foreach ($arm in $order) {
             Write-Output "Round $round, $arm"
-            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' $playback '-test.benchtime=1x' '-test.benchmem'
+            $lines = & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' $playback '-test.benchtime=1x' '-test.benchmem'
+            $lines
             if ($LASTEXITCODE) { throw "Failed replay $arm" }
+            if ($FullHD) {
+                $burst = @($lines | Where-Object { $_ -match 'burst-layout=' } | ForEach-Object { $_ -replace '^.*burst-layout=', '' })
+                if ($null -eq $layouts) { $layouts = $burst -join '|' }
+                if ($burst.Count -ne 2 -or ($burst -join '|') -cne $layouts) {
+                    throw "Different layouts for 15,000 comments after restoring NG in $arm"
+                }
+            }
             & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^Benchmark(CommentRequest|AnonymousCommentRequest|NativeCommentRebuild)$' '-test.benchtime=300ms' '-test.benchmem'
             if ($LASTEXITCODE) { throw "Failed rebuild $arm" }
             & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^Benchmark(CommentLoad|CommentPreparation|CommentMetadata)$' '-test.benchtime=250ms' '-test.benchmem'
@@ -222,6 +232,7 @@ func canShift(a,b bitmap,off int) bool {
             if ($LASTEXITCODE) { throw "Failed glyph instance check $arm" }
         }
     }
+    if ($FullHD) { Write-Output 'All 15,000 restored layouts match for repeated and distinct text.' }
     if ($RenderD3D11) {
         $draw = '^TestDanmakuD3D11$/^(Normal|Opening|Dense)$'
         $scenes = 3
@@ -229,10 +240,17 @@ func canShift(a,b bitmap,off int) bool {
             $draw = '^TestDanmakuD3D11$'
             $scenes = 4
         }
+        # Alternate up to three unmodified runs on the same device.
+        # Each draw also synchronizes a full offscreen readback. Exclude
+        # the three fixed-order runs from the timing comparison.
+        $sequence = @('base','head')
+        if ($Rounds -ge 2) { $sequence += 'head-2','base-2' }
+        if ($Rounds -ge 3) { $sequence += 'base-3','head-3' }
+        $sequence += 'ordered-base','repeat','ordered-head'
         $frames = @{}
-        foreach ($arm in 'base','head','ordered-base','repeat','ordered-head') {
+        foreach ($arm in $sequence) {
             Write-Output "Direct3D comparison, $arm"
-            $exe = if ($arm -eq 'repeat') { 'ordered-base' } else { $arm }
+            $exe = if ($arm -eq 'repeat') { 'ordered-base' } else { $arm -replace '-[23]$', '' }
             $lines = & "$tmp/$exe.exe" '-test.run' $draw '-test.v'
             $lines
             if ($LASTEXITCODE) { throw "Failed D3D11 rendering $arm" }

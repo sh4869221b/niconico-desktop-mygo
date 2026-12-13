@@ -48,7 +48,7 @@ jobs:
         run: |
           git fetch --no-tags --depth=1 origin 613a92ff28423c769edd134ce9aa4a414b216835
           if ($LASTEXITCODE) { throw 'Cannot fetch reference commit' }
-          ./tools/compare-comments.ps1 -Rounds 1 -RenderD3D11
+          ./tools/compare-comments.ps1 -Rounds 1 -RenderD3D11 -FullHD
       - name: Build and package
         env:
           VERIFY_PACKAGE: ${{ github.event_name == 'pull_request' && (github.head_ref == 'codex/issue-150-release-zip-size' || github.head_ref == 'codex/official-login-window') }}
