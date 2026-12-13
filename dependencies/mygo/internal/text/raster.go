@@ -500,12 +500,14 @@ func (s *System) rasterizeStroke(key glyphKey, scale, dx, width float32) GlyphIm
 		}
 		return GlyphImage{}
 	}
-	var small [64 * 64]byte
-	buf := small[:]
-	if size := (w + 2*pad) * (h + 2*pad); size > len(buf) && s.labels != nil {
-		buf = s.labels.strokeSpace(size + w*h)
+	if labels := s.labels; labels != nil {
+		return labels.drawStroke(s, key, scale, b, width/2, x, y)
 	}
-	mask := s.strokes.outline(b, width/2, buf)
+	var small [64 * 64]byte
+	return s.putStroke(x, y, s.strokes.outline(b, width/2, small[:]))
+}
+
+func (s *System) putStroke(x, y int, mask bitmap) GlyphImage {
 	s.MaskAtlas.Put(x, y, mask.w, mask.h, mask.pix, mask.w)
 	return GlyphImage{OK: true, X: uint16(x), Y: uint16(y), W: uint16(mask.w), H: uint16(mask.h), Left: float32(mask.left), Top: float32(mask.top)}
 }

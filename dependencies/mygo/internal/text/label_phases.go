@@ -6,7 +6,7 @@ import "github.com/egoist/mygo/internal/scene"
 // Only EnableGlyphHints links their implementation.
 type labelBitmaps interface {
 	expire(frame uint64)
-	strokeSpace(n int) []byte
+	drawStroke(*System, glyphKey, float32, bitmap, float32, int, int) GlyphImage
 	save(*System, *scene.Atlas, bool)
 	restore(*System, glyphKey, float32) (GlyphImage, bool)
 	bitmap(*System, glyphKey, float32, float32) bitmap
@@ -41,11 +41,12 @@ type phaseCache struct {
 }
 
 type savedPhase struct {
-	image   GlyphImage
-	scale   float32
-	offset  uint32
-	sourceW uint16 // nonzero for a packed RGB image, possibly shifted
-	shift   int8
+	image        GlyphImage
+	scale        float32
+	offset       uint32
+	sourceW      uint16 // nonzero for a packed RGB image, possibly shifted
+	shift        int8
+	packedStroke bool
 }
 
 const phaseBytes = 4 << 20
@@ -60,12 +61,21 @@ func (h *labelCache) expire(frame uint64) {
 		h.retryPixels = nil
 		h.retry = nil
 	}
-	if h.mask.entries != nil && frame-h.mask.frame > 8 {
+	if (h.mask.burst || h.mask.entries != nil) && frame-h.mask.frame > h.mask.idleFrames(false) {
 		h.mask = phaseCache{}
 	}
-	if (h.color.burst || h.color.entries != nil) && frame-h.color.frame > 8 {
+	if (h.color.burst || h.color.entries != nil) && frame-h.color.frame > h.color.idleFrames(true) {
 		h.color = phaseCache{}
 	}
+}
+
+// A full mask atlas can go about nine frames between repacks at 1080p.
+// Only its overflow sample needs to outlive that gap.
+func (c *phaseCache) idleFrames(color bool) uint64 {
+	if !color && c.burst {
+		return 16
+	}
+	return 8
 }
 
 // Larger outlines need two working images. The atlas copies the finished
@@ -107,11 +117,16 @@ func (h *labelCache) save(s *System, a *scene.Atlas, color bool) {
 		*c = phaseCache{}
 		return
 	}
-	if total > phaseBytes {
-		// On repeated overflow retain a bounded sample of new subpixel
-		// images instead of copying the whole set on every repack.
-		if !color || !c.burst || s.frame-c.frame > 8 {
-			*c = phaseCache{frame: s.frame, burst: color}
+	// A large mask atlas can displace many glyphs even on a single
+	// repack. In that case the recent set is still useful. Switch to
+	// sampling only if it fills again before that set has expired.
+	frequentOutlines := !color && len(a.Pix) >= phaseBytes && total > phaseBytes/4 && (c.burst || c.entries != nil)
+	// When more images are displaced than are likely to be used
+	// before the next repack, sample freshly drawn bitmaps instead.
+	// Allocate only on repeated pressure.
+	if total > phaseBytes || frequentOutlines {
+		if !c.burst || s.frame-c.frame > c.idleFrames(color) {
+			*c = phaseCache{frame: s.frame, burst: true}
 			return
 		}
 		c.frame = s.frame
@@ -164,17 +179,21 @@ func (h *labelCache) restore(s *System, k glyphKey, scale float32) (GlyphImage, 
 		return GlyphImage{}, true
 	}
 	pixels := c.pixels[old.offset:]
-	if old.sourceW != 0 {
+	if old.packedStroke || old.sourceW != 0 {
 		// Share the existing scratch. The atlas copies every row while
-		// the text system holds its lock. No shifted image exceeds 256 KiB.
-		size := int(g.W) * int(g.H) * 4
+		// the text system holds its lock. Both recorders cap images at 256 KiB.
+		size := int(g.W) * int(g.H) * a.BPP
 		if cap(h.stroke) < size {
 			h.stroke = make([]byte, size)
 		}
 		dst := h.stroke[:size]
-		row, stride := int(g.W)*4, packedStride(int(old.sourceW))
-		for i := range int(g.H) {
-			unpackCoverage(dst[i*row:][:row], pixels[i*stride:][:stride], int(old.shift))
+		if old.packedStroke {
+			unpackOutline(dst, pixels)
+		} else {
+			row, stride := int(g.W)*4, packedStride(int(old.sourceW))
+			for i := range int(g.H) {
+				unpackCoverage(dst[i*row:][:row], pixels[i*stride:][:stride], int(old.shift))
+			}
 		}
 		pixels = dst
 	}
