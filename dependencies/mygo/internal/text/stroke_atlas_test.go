@@ -92,7 +92,7 @@ func TestGrowingLabelAtlasKeepsPixelsAndMaximum(t *testing.T) {
 		t.Fatal("fixture does not fit")
 	}
 	a.Put(x, y, 1, 1, []byte{17}, 1)
-	for _, h := range []int{1792, 3136, scene.MaxAtlasSize} {
+	for _, h := range []int{2048, scene.MaxAtlasSize} {
 		gen := a.Generation()
 		if !a.GrowRows() || a.W != 64 || a.H != h || a.Generation() == gen || a.Pix[y*a.W+x] != 17 {
 			t.Fatalf("unexpected atlas after growth to %d rows", h)

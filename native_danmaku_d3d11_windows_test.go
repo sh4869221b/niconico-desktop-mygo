@@ -4,13 +4,9 @@ package main
 
 import (
 	"bytes"
-	"compress/flate"
 	"crypto/sha256"
 	"encoding/binary"
 	"image"
-	"io"
-	"os"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"testing"
@@ -20,8 +16,10 @@ import (
 )
 
 // Exercise the actual D3D11 builder, atlas uploads and shaders behind
-// drawPlayer. Hash only the pixels the renderer returned. WARP performs
-// the same calls in software. Readback here is for parity, not timing.
+// drawPlayer. Native atlas repacks can assign equal-sized glyphs different
+// texture coordinates even in two runs of the reference executable. Compare
+// glyphs, source texels and readbacks at identical texture coordinates and
+// also measure the native draw against that second draw on each frame.
 func TestDanmakuD3D11(t *testing.T) {
 	for _, cfg := range []struct {
 		name, kind          string
@@ -41,6 +39,12 @@ func TestDanmakuD3D11(t *testing.T) {
 			}
 			defer renderer.Release()
 			t.Logf("D3D11 WARP=%t adapter=%q", renderer.Software(), renderer.Name())
+			paired, err := ui.NewTestFrames(width, height)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer paired.Release()
+			mask, color := ui.NewTestAtlas(1), ui.NewTestAtlas(4)
 			w := replayCommentRequest(t, commentReplayJSON(1200, cfg.step, cfg.burst, cfg.kind))
 			rows, err := nativeComments(t.Context(), w)
 			if err != nil {
@@ -58,38 +62,10 @@ func TestDanmakuD3D11(t *testing.T) {
 			rec := ui.NewRecorder(func(c *ui.Context) { app.drawPlayer(p, c) }, ui.RecorderOptions{Width: width, Height: height})
 			defer rec.Close()
 			pix := make([]byte, width*height*4)
+			check := make([]byte, len(pix))
 			hash := sha256.New()
 			active := 0
-			path := filepath.Join(os.Getenv("MYGO_REPLAY_TMP"), cfg.name+".ref")
-			var fw *flate.Writer
-			var fr io.ReadCloser
-			if os.Getenv("MYGO_REPLAY_ARM") == "base" {
-				f, err := os.Create(path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer f.Close()
-				fw, err = flate.NewWriter(f, flate.BestSpeed)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer fw.Close()
-			} else {
-				f, err := os.Open(path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer f.Close()
-				fr = flate.NewReader(f)
-				defer fr.Close()
-			}
-			ref := make([]byte, len(pix))
-			mismatches, geometry, coverage := 0, 0, 0
-			var meta [84]byte
-			var refmeta [84]byte
-			defer func() {
-				t.Logf("Diagnostic %s frames=%d geometry=%d coverage=%d", cfg.name, mismatches, geometry, coverage)
-			}()
+			var changed, worst int
 			for i := 0; i <= 300; i++ {
 				frame := rec.Frame(time.Duration(i) * time.Second / 60)
 				if err := renderer.Draw(frame); err != nil {
@@ -101,82 +77,67 @@ func TestDanmakuD3D11(t *testing.T) {
 				if i != 0 {
 					active += len(n.danmaku.active)
 				}
-				a, b := frame.MaskAtlas, frame.ColorAtlas
-				glyphs := slices.Clone(frame.Glyphs)
-				bitmap := sha256.New()
-				for j := range glyphs {
-					g := &glyphs[j]
-					atlas := a
+				// Pack in first-use order. Copy the actual texels, leaving
+				// all geometry, styles, operations and draw order intact.
+				fixed := *frame
+				fixed.Glyphs = slices.Clone(frame.Glyphs)
+				mask.Reset()
+				color.Reset()
+				fixed.MaskAtlas, fixed.ColorAtlas = mask, color
+				seen := make(map[[5]uint16][2]uint16)
+				for j := range fixed.Glyphs {
+					g := &fixed.Glyphs[j]
+					src, dst := frame.MaskAtlas, mask
 					if g.Subpixel || g.Colored {
-						atlas = b
+						src, dst = frame.ColorAtlas, color
 					}
-					for y := 0; y < int(g.VH); y++ {
-						offset := ((int(g.V)+y)*atlas.W + int(g.U)) * atlas.BPP
-						bitmap.Write(atlas.Pix[offset : offset+int(g.UW)*atlas.BPP])
+					key := [5]uint16{g.U, g.V, g.UW, g.VH, uint16(src.BPP)}
+					at, found := seen[key]
+					if !found {
+						w, h := int(g.UW), int(g.VH)
+						x, y, ok := dst.Alloc(w, h)
+						for !ok && dst.Grow() {
+							x, y, ok = dst.Alloc(w, h)
+						}
+						if !ok {
+							t.Fatalf("test atlas full at frame %d", i)
+						}
+						stride := src.W * src.BPP
+						data := src.Pix[int(g.V)*stride+int(g.U)*src.BPP:]
+						dst.Put(x, y, w, h, data, stride)
+						for row := range h {
+							hash.Write(data[row*stride:][:w*src.BPP])
+						}
+						at = [2]uint16{uint16(x), uint16(y)}
+						seen[key] = at
 					}
-					g.U, g.V = 0, 0
+					g.U, g.V = at[0], at[1]
 				}
-				geom := sha256.New()
-				if err := binary.Write(geom, binary.LittleEndian, glyphs); err != nil {
+				if err := binary.Write(hash, binary.LittleEndian, fixed.Glyphs); err != nil {
 					t.Fatal(err)
 				}
-				copy(meta[:32], geom.Sum(nil))
-				copy(meta[32:64], bitmap.Sum(nil))
-				for j, v := range []int{len(glyphs), a.W, a.H, b.W, b.H} {
-					binary.LittleEndian.PutUint32(meta[64+j*4:], uint32(v))
+				if err := paired.Draw(&fixed); err != nil {
+					t.Fatal(err)
 				}
-				if fw != nil {
-					if _, err := fw.Write(meta[:]); err != nil {
-						t.Fatal(err)
-					}
-					if _, err := fw.Write(pix); err != nil {
-						t.Fatal(err)
-					}
-				} else {
-					if _, err := io.ReadFull(fr, refmeta[:]); err != nil {
-						t.Fatal(err)
-					}
-					if _, err := io.ReadFull(fr, ref); err != nil {
-						t.Fatal(err)
-					}
-					diffGeometry := !bytes.Equal(refmeta[:32], meta[:32])
-					diffCoverage := !bytes.Equal(refmeta[32:64], meta[32:64])
-					if diffGeometry {
-						geometry++
-					}
-					if diffCoverage {
-						coverage++
-					}
-					if !bytes.Equal(ref, pix) {
-						mismatches++
-						if mismatches <= 5 || i%60 == 0 {
-							box := image.Rectangle{}
-							maxdiff, count := 0, 0
-							for idx, value := range ref {
-								if value != pix[idx] {
-									x, y := idx/4%width, idx/4/width
-									box = box.Union(image.Rect(x, y, x+1, y+1))
-									count++
-									maxdiff = max(maxdiff, int(value)-int(pix[idx]), int(pix[idx])-int(value))
-								}
-							}
-							vals := func(m [84]byte) []uint32 {
-								var out []uint32
-								for j := range 5 {
-									out = append(out, binary.LittleEndian.Uint32(m[64+j*4:]))
-								}
-								return out
-							}
-							t.Logf("Diagnostic %s frame=%d box=%v channels=%d maxdiff=%d geometry=%t coverage=%t dimensions=%v -> %v", cfg.name, i, box, count, maxdiff, diffGeometry, diffCoverage, vals(refmeta), vals(meta))
+				if err := paired.Read(check, width, height); err != nil {
+					t.Fatal(err)
+				}
+				hash.Write(check)
+				if !bytes.Equal(check, pix) {
+					for j, c := range check {
+						if c != pix[j] {
+							changed++
+							worst = max(worst, int(c)-int(pix[j]), int(pix[j])-int(c))
 						}
 					}
 				}
-				hash.Write(pix)
 				if i%60 == 0 {
 					t.Logf("D3D11 %s through=%d active=%d digest=%x", cfg.name, i, active, hash.Sum(nil))
 					hash.Reset()
 				}
 			}
+			t.Logf("D3D11 %s native vs fixed packing: %d of %d channels differed, maximum delta %d/255",
+				cfg.name, changed, len(pix)*301, worst)
 			if active != cfg.active {
 				t.Fatalf("active total %d, want %d", active, cfg.active)
 			}

@@ -171,18 +171,13 @@ func (a *Atlas) Grow() bool {
 	return a.grow(min(a.W*2, MaxAtlasSize), min(a.H*2, MaxAtlasSize))
 }
 
-// GrowRows adds shelves without changing the width or moving bitmaps.
-// Grow large coverage masks by three quarters. The four-channel atlas
-// needs the full step to avoid another upload of all its subpixel phases.
+// GrowRows doubles only the height. It preserves the same bitmap
+// positions as Grow while adding one atlas of space instead of three.
 func (a *Atlas) GrowRows() bool {
 	if a.H >= MaxAtlasSize {
 		return false
 	}
-	extra := a.H
-	if a.BPP == 1 && a.H >= 1024 {
-		extra = 3 * a.H / 4
-	}
-	return a.grow(a.W, min(a.H+extra, MaxAtlasSize))
+	return a.grow(a.W, min(a.H*2, MaxAtlasSize))
 }
 
 func (a *Atlas) grow(w, h int) bool {
