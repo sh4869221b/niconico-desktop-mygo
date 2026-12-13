@@ -10,12 +10,19 @@ func MeasureTextExtent(content string, font Font, width float32, centered bool) 
 }
 
 func measureTextExtent(s *text.System, content string, font Font, width float32, centered bool) (float32, float32) {
+	return layoutExtent(s.Shape(extentParams(content, font, width, centered)), centered)
+}
+
+func extentParams(content string, font Font, width float32, centered bool) text.Params {
 	params := text.Params{Text: content, Style: font.style(), Width: width, KeepSpaces: true}
 	if centered {
 		params.Align = text.Center
 		params.Spans = encodeSpans([]Span{{Text: content}})
 	}
-	layout := s.Shape(params)
+	return params
+}
+
+func layoutExtent(layout *text.Layout, centered bool) (float32, float32) {
 	if !centered {
 		return layout.Width, layout.Height
 	}

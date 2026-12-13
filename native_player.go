@@ -39,6 +39,7 @@ type nativePlayer struct {
 	filteredCues          []danmakuCue
 	commentRows           []int
 	commentList           ui.ListState
+	commentTimes          [16]commentTime
 	manageNG              bool
 	ngNotice              string
 	pendingNG             commentNGEdit
@@ -265,6 +266,7 @@ func (n *nativePlayer) installComments(blocked map[commentAuthor]bool) {
 		n.stagedComments = nil
 		n.allComments, n.allCues, n.commentNotice = data.rows, data.cues, data.notice
 		n.filteredCues = nil
+		clear(n.danmaku.layouts) // row indices belong to one response
 		if w := n.startMetrics; w != nil && w.source != data {
 			n.cancelStartMetrics()
 		}
@@ -339,6 +341,8 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 					if n.showComments {
 						b.nativeDisplay.Danmaku = "show"
 						b.fetchVisibleNativeComments(p, n)
+					} else {
+						clear(n.danmaku.layouts)
 					}
 					b.saveNativeDisplay()
 				}

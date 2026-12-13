@@ -27,15 +27,10 @@ type Atlas struct {
 
 	gen     uint64
 	version uint64
-	log     []atlasChange
+	log     []image.Rectangle
 	// Lasting shelves span rows [0, bottom), transient ones [top, H).
 	shelves, transient []shelf
 	bottom, top        int
-}
-
-type atlasChange struct {
-	version uint64
-	r       image.Rectangle
 }
 
 type shelf struct{ y, h, x int }
@@ -63,24 +58,71 @@ func (a *Atlas) Changes(gen, version uint64) (rects []image.Rectangle, full bool
 	if gen != a.gen {
 		return nil, true
 	}
-	if version == a.version {
+	if version >= a.version {
 		return nil, false
 	}
-	if len(a.log) == 0 || a.log[0].version > version+1 {
+	// Puts increment the version once. A generation change clears the log,
+	// so only this suffix can still describe the texture the renderer has.
+	n := a.version - version
+	if n > uint64(len(a.log)) {
 		return nil, true
 	}
-	var union image.Rectangle
-	for _, c := range a.log {
-		if c.version > version {
-			rects = append(rects, c.r)
-			union = union.Union(c.r)
-		}
+	recent := a.log[len(a.log)-int(n):]
+	if len(recent) > 32 {
+		return a.uploadBands(recent), false
 	}
-	// Many small uploads cost more than one larger one.
-	if len(rects) > 32 {
-		return []image.Rectangle{union}, false
+	// Consecutive allocations on one shelf touch at the padding pixel.
+	// Join only exact horizontal neighbors. No extra pixels are uploaded.
+	rects = make([]image.Rectangle, 0, len(recent))
+next:
+	for _, r := range recent {
+		for i := range rects {
+			prev := &rects[i]
+			if prev.Max.X == r.Min.X && prev.Min.Y == r.Min.Y && prev.Max.Y == r.Max.Y {
+				prev.Max.X = r.Max.X
+				continue next
+			}
+		}
+		rects = append(rects, r)
 	}
 	return rects, false
+}
+
+// For a burst of changes, split the dirty rectangle only when the
+// bytes saved justify the additional upload calls.
+func (a *Atlas) uploadBands(recent []image.Rectangle) []image.Rectangle {
+	var union image.Rectangle
+	for _, r := range recent {
+		union = union.Union(r)
+	}
+	// A few shelves may occupy only a small part of the texture.
+	// Partition the dirty height, leaving each bitmap intact.
+	var bands [48]image.Rectangle
+	for _, r := range recent {
+		if r.Empty() {
+			continue
+		}
+		i := (r.Min.Y - union.Min.Y) * len(bands) / union.Dy()
+		bands[i] = bands[i].Union(r)
+	}
+	area, n := 0, 0
+	for _, r := range bands {
+		if !r.Empty() {
+			area += r.Dx() * r.Dy()
+			n++
+		}
+	}
+	const bytesPerCall = 32 << 10
+	if n <= 1 || (union.Dx()*union.Dy()-area)*a.BPP <= (n-1)*bytesPerCall {
+		return []image.Rectangle{union}
+	}
+	result := make([]image.Rectangle, 0, n)
+	for _, r := range bands {
+		if !r.Empty() {
+			result = append(result, r)
+		}
+	}
+	return result
 }
 
 // Alloc reserves a lasting w×h rectangle, keeping a pixel of padding to its
@@ -155,9 +197,11 @@ func (a *Atlas) Put(x, y, w, h int, src []byte, stride int) {
 		clear(a.Pix[i:][:r.Dx()*bpp])
 	}
 	a.version++
-	a.log = append(a.log, atlasChange{a.version, r})
+	a.log = append(a.log, r)
 	if len(a.log) > atlasLog {
-		a.log = append(a.log[:0], a.log[len(a.log)-atlasLog/2:]...)
+		// A dense single frame can contain over 300 puts. Keep enough
+		// recent changes through a trim to avoid a full texture reload.
+		a.log = append(a.log[:0], a.log[len(a.log)-atlasLog*3/4:]...)
 	}
 }
 
@@ -165,17 +209,28 @@ func (a *Atlas) Put(x, y, w, h int, src []byte, stride int) {
 // where they are; it frees the transient ones. It reports false when the
 // atlas is already at its largest.
 func (a *Atlas) Grow() bool {
-	if a.W >= MaxAtlasSize && a.H >= MaxAtlasSize {
+	return a.GrowFor(0, image.Point{}, true)
+}
+
+// GrowFor has the same result as successive calls to Grow until the
+// dimensions and area fit. With force, grow at least once if possible.
+// Count every step for renderers, but allocate only the final pixels.
+func (a *Atlas) GrowFor(area int, size image.Point, force bool) bool {
+	w, h := a.W, a.H
+	for w > 0 && h > 0 && (force || area > w*h || size.X > w || size.Y > h) && (w < MaxAtlasSize || h < MaxAtlasSize) {
+		w, h = min(w*2, MaxAtlasSize), min(h*2, MaxAtlasSize)
+		a.changedAll()
+		force = false
+	}
+	if w == a.W && h == a.H {
 		return false
 	}
-	w, h := min(a.W*2, MaxAtlasSize), min(a.H*2, MaxAtlasSize)
 	pix := make([]byte, w*h*a.BPP)
 	for j := 0; j < a.bottom; j++ {
 		copy(pix[j*w*a.BPP:], a.Pix[j*a.W*a.BPP:(j+1)*a.W*a.BPP])
 	}
 	a.W, a.H, a.Pix = w, h, pix
 	a.ResetTransient()
-	a.changedAll()
 	return true
 }
 
@@ -199,26 +254,97 @@ func (a *Atlas) Repack(rects []image.Rectangle) ([]image.Point, bool) {
 		}
 		pos[i] = image.Pt(x, y)
 	}
-	saved := make([][]byte, len(rects))
-	for i, r := range rects {
-		row := r.Dx() * a.BPP
-		b := make([]byte, row*r.Dy())
-		for j := 0; j < r.Dy(); j++ {
-			copy(b[j*row:][:row], a.Pix[((r.Min.Y+j)*a.W+r.Min.X)*a.BPP:][:row])
-		}
-		saved[i] = b
+	// A dense frame can retain thousands of glyphs. Use free rows as
+	// scratch when possible. Otherwise, keep one contiguous copy.
+	size := 0
+	for _, r := range rects {
+		size += r.Dx() * r.Dy() * a.BPP
 	}
-	clear(a.Pix)
-	for i, r := range rects {
-		row := r.Dx() * a.BPP
-		for j := 0; j < r.Dy(); j++ {
-			copy(a.Pix[((pos[i].Y+j)*a.W+pos[i].X)*a.BPP:][:row], saved[i][j*row:][:row])
+	if !a.compactRows(rects, order, pos, plan.bottom, size) {
+		saved := make([]byte, 0, size)
+		for _, r := range rects {
+			row := r.Dx() * a.BPP
+			for j := 0; j < r.Dy(); j++ {
+				src := ((r.Min.Y+j)*a.W + r.Min.X) * a.BPP
+				saved = append(saved, a.Pix[src:][:row]...)
+			}
+		}
+		clear(a.Pix)
+		for i, r := range rects {
+			row := r.Dx() * a.BPP
+			for j := 0; j < r.Dy(); j++ {
+				dst := ((pos[i].Y+j)*a.W + pos[i].X) * a.BPP
+				copy(a.Pix[dst:][:row], saved[:row])
+				saved = saved[row:]
+			}
 		}
 	}
 	a.shelves, a.bottom = plan.shelves, plan.bottom
 	a.ResetTransient()
 	a.changedAll()
 	return pos, true
+}
+
+// Try to use the bottom of this atlas as scratch. Each source shelf
+// is traversed from bottom right, so compaction into the tail cannot
+// overwrite pixels that have yet to be read. A second traversal uses
+// the same order to restore the rows at their new positions.
+func (a *Atlas) compactRows(rects []image.Rectangle, order []int, pos []image.Point, bottom, size int) bool {
+	cut := len(a.Pix) - size
+	if cut < bottom*a.W*a.BPP {
+		return false
+	}
+	slices.SortFunc(order, func(i, j int) int {
+		x, y := rects[i], rects[j]
+		return cmp.Or(cmp.Compare(y.Min.Y, x.Min.Y), cmp.Compare(y.Min.X, x.Min.X))
+	})
+	// Require nonoverlapping shelves. Fall back to a separate copy
+	// when the caller is repacking arbitrary subrectangles.
+	right, bottomEdge, shelfY := a.W, a.H, a.H
+	for _, i := range order {
+		r := rects[i]
+		if r.Min.Y != shelfY {
+			right, bottomEdge, shelfY = a.W, shelfY, r.Min.Y
+		}
+		if r.Max.X > right || r.Max.Y > bottomEdge {
+			return false
+		}
+		right = r.Min.X
+	}
+	for pass := range 2 {
+		if pass == 1 {
+			clear(a.Pix[:cut])
+		}
+		// Each shelf consists of rectangles with equal top edges, but
+		// their heights can differ. Walk physical rows, not whole glyphs.
+		tail := len(a.Pix)
+		for i := 0; i < len(order); {
+			first, h, y := i, 0, rects[order[i]].Min.Y
+			for i < len(order) && rects[order[i]].Min.Y == y {
+				h = max(h, rects[order[i]].Dy())
+				i++
+			}
+			for row := h - 1; row >= 0; row-- {
+				for _, k := range order[first:i] {
+					r := rects[k]
+					if row >= r.Dy() {
+						continue
+					}
+					width := r.Dx() * a.BPP
+					tail -= width
+					if pass == 0 {
+						src := ((r.Min.Y+row)*a.W + r.Min.X) * a.BPP
+						copy(a.Pix[tail:][:width], a.Pix[src:])
+					} else {
+						dst := ((pos[k].Y+row)*a.W + pos[k].X) * a.BPP
+						copy(a.Pix[dst:][:width], a.Pix[tail:])
+					}
+				}
+			}
+		}
+	}
+	clear(a.Pix[cut:])
+	return true
 }
 
 // Reset empties the atlas: every allocation becomes invalid.

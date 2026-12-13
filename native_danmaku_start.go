@@ -84,7 +84,7 @@ func (b *danmakuStartBatch) lookup(cue danmakuCue, key commentMeasureKey) (comme
 	return m, ok
 }
 
-func startMeasureKeys(cues []danmakuCue, target time.Duration, blocked map[commentAuthor]bool) []commentMeasureKey {
+func startMeasureKeys(cues []danmakuCue, target time.Duration, blocked func(uint16) bool) []commentMeasureKey {
 	at := target.Milliseconds()
 	first, _ := slices.BinarySearchFunc(cues, at-scrollLifetime, func(c danmakuCue, start int64) int {
 		switch {
@@ -101,7 +101,7 @@ func startMeasureKeys(cues []danmakuCue, target time.Duration, blocked map[comme
 		if cue.start > at+startMetricsWindow.Milliseconds() || len(keys) == startMetricsLimit {
 			break
 		}
-		if cue.end <= at || len(cue.body) > 1024 || blocked[cue.author] {
+		if cue.end <= at || len(cue.body) > 1024 || blocked != nil && blocked(cue.row) {
 			continue
 		}
 		key := cue.measureKey()
@@ -152,7 +152,9 @@ func (n *nativePlayer) prepareStartMetrics(view danmakuStartView, blocked map[co
 		return
 	}
 	n.startMetricsTried = true
-	keys := startMeasureKeys(data.cues, n.startTarget, blocked)
+	keys := startMeasureKeys(data.cues, n.startTarget, func(i uint16) bool {
+		return len(blocked) != 0 && blocked[data.rows[i].author]
+	})
 	if len(keys) < startMetricsMin {
 		return
 	}

@@ -61,6 +61,9 @@ func TestListAndOverlayShortText(t *testing.T) {
 			if overlay := Overlay(list); overlay != tc.overlay {
 				t.Errorf("overlay = %q, want %q", overlay, tc.overlay)
 			}
+			if overlay := OverlayForList(list); overlay != tc.overlay {
+				t.Errorf("overlay for list = %q, want %q", overlay, tc.overlay)
+			}
 		})
 	}
 }
@@ -82,7 +85,9 @@ func FuzzFormatMatchesRewrite(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
-		if List(s) != rewrite(s, 4096, 64, true) || Overlay(s) != rewrite(s, 240, 12, false) {
+		list := List(s)
+		if list != rewrite(s, 4096, 64, true) || Overlay(s) != rewrite(s, 240, 12, false) ||
+			OverlayForList(list) != Overlay(list) {
 			t.Fatal("fast path changed formatted text")
 		}
 	})

@@ -4,6 +4,7 @@ package text
 
 import (
 	"cmp"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"hash/maphash"
@@ -399,9 +400,21 @@ var dwGeneric = map[string][]string{
 	"monospace":  {"Cascadia Mono", "Consolas", "Courier New"},
 }
 
+type dwMode struct {
+	font          *Font
+	scale         float32
+	mode, gridFit uintptr
+}
+
+type dwFamily struct {
+	list, name string
+	custom     bool
+}
+
 type dwrite struct {
-	drawing []dwRun
-	methods *sync.Map
+	lastFamily dwFamily
+	drawing    dwDrawing
+	methods    *sync.Map
 	shapeScratch
 	nativeFonts
 	factory  uintptr // IDWriteFactory
@@ -447,6 +460,7 @@ type dwrite struct {
 	clearType    bool
 	bgr          bool
 	clearLevel   float32
+	modes        [8]dwMode
 	aliased      bool
 
 	// The fonts the app registers, a collection of them, the family name
@@ -459,6 +473,14 @@ type dwrite struct {
 	names   []string
 
 	scratch []byte
+	// The glyph run and its indices are also passed to typed callbacks
+	// for color fonts and older systems. Their argument addresses escape,
+	// so reuse a single set under the text system's lock.
+	glyphArgs struct {
+		run     dwGlyphRun
+		index   uint16
+		advance float32
+	}
 	// firsts is room for the code unit starting the cluster of each glyph of
 	// a run (run).
 	firsts []uint32
@@ -648,6 +670,17 @@ func (e *dwrite) hasSystem(family string) bool {
 // family returns the first family of a list the app or the system has,
 // and whether it is the app's.
 func (e *dwrite) family(list string) (string, bool) {
+	// Format selection and weight matching repeatedly resolve the
+	// same list. Registering a font invalidates this single entry.
+	if f := e.lastFamily; f.name != "" && list == f.list {
+		return f.name, f.custom
+	}
+	name, custom := e.resolveFamily(list)
+	e.lastFamily = dwFamily{list, name, custom}
+	return name, custom
+}
+
+func (e *dwrite) resolveFamily(list string) (string, bool) {
 	for _, f := range familyList(list) {
 		if g := generic(f); g != "" {
 			for _, name := range dwGeneric[g] {
@@ -1000,7 +1033,7 @@ func rendererDrawGlyphRun(this, context, a2, a3, a4, a5, a6, a7 uintptr) uintptr
 	if runtime.GOARCH == "arm64" {
 		run, desc = a3, a4
 	}
-	collect((*[]dwRun)(ptr(context)), (*dwGlyphRun)(ptr(run)), (*dwGlyphRunDescription)(ptr(desc)))
+	collect((*dwDrawing)(ptr(context)), (*dwGlyphRun)(ptr(run)), (*dwGlyphRunDescription)(ptr(desc)))
 	return 0
 }
 
@@ -1020,20 +1053,48 @@ type dwRun struct {
 	clusters []uint16 // the first glyph of the cluster of each code unit
 }
 
-func collect(drawing *[]dwRun, run *dwGlyphRun, desc *dwGlyphRunDescription) {
+// A draw is synchronous. Copy the borrowed DirectWrite buffers until
+// run has converted them to positioned glyphs. Reuse that space for the
+// next label, letting go of unusually long text after its layout.
+type dwDrawing struct {
+	runs             []dwRun
+	glyphs, clusters []uint16
+	advances         []float32
+	offsets          []dwGlyphOffset
+	left             [16]float32 // start positions of the first runs on one line
+}
+
+func (d *dwDrawing) reset() {
+	if cap(d.glyphs) > maxScratch || cap(d.clusters) > maxScratch || cap(d.runs) > 256 {
+		*d = dwDrawing{}
+		return
+	}
+	clear(d.runs)
+	d.runs = d.runs[:0]
+	d.glyphs, d.clusters = d.glyphs[:0], d.clusters[:0]
+	d.advances, d.offsets = d.advances[:0], d.offsets[:0]
+}
+
+func copyRunData[T any](dst *[]T, src *T, n int) []T {
+	start := len(*dst)
+	*dst = append(*dst, unsafe.Slice(src, n)...)
+	return (*dst)[start : start+n : start+n]
+}
+
+func collect(d *dwDrawing, run *dwGlyphRun, desc *dwGlyphRunDescription) {
 	n := int(run.glyphCount)
 	r := dwRun{face: run.fontFace, size: run.fontEmSize, rtl: run.bidiLevel&1 != 0, pos: desc.textPosition, n: desc.textLength}
 	if n > 0 {
-		r.glyphs = slices.Clone(unsafe.Slice(run.glyphIndices, n))
-		r.advances = slices.Clone(unsafe.Slice(run.glyphAdvances, n))
+		r.glyphs = copyRunData(&d.glyphs, run.glyphIndices, n)
+		r.advances = copyRunData(&d.advances, run.glyphAdvances, n)
 		if run.glyphOffsets != nil {
-			r.offsets = slices.Clone(unsafe.Slice(run.glyphOffsets, n))
+			r.offsets = copyRunData(&d.offsets, run.glyphOffsets, n)
 		}
 	}
 	if desc.clusterMap != nil && desc.textLength > 0 {
-		r.clusters = slices.Clone(unsafe.Slice(desc.clusterMap, desc.textLength))
+		r.clusters = copyRunData(&d.clusters, desc.clusterMap, int(desc.textLength))
 	}
-	*drawing = append(*drawing, r)
+	d.runs = append(d.runs, r)
 }
 
 func (e *dwrite) shape(text []rune, style Style, spans []Span, width float32, rtl, wholeWords bool) []shapedLine {
@@ -1054,7 +1115,17 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 	if format == 0 || len(text) == 0 {
 		return nil
 	}
-	u16, index := utf16Text(text)
+	// Short labels fit on the stack. keepWords may recursively shape
+	// lines, so each layout needs its own UTF-16 text and indices.
+	var short [64]uint16
+	var indices [65]int
+	var u16 []uint16
+	var index []int
+	if len(text) <= len(short) {
+		u16, index = appendUTF16(short[:0], indices[:0], text)
+	} else {
+		u16, index = utf16Text(text)
+	}
 	// A line as wide as the width fits it: the layout that gave the width
 	// summed the same advances, and may come out a rounding under them, which
 	// would wrap the line's last cluster (as canvas_js.go allows too).
@@ -1065,9 +1136,19 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 	// The layout's inline objects, unpinned after it is released.
 	var objects layoutObjects
 	defer objects.unpin()
-	var layout uintptr
-	hr := method[func(this uintptr, text *uint16, n uint32, format uintptr, width, height float32, out *uintptr) uintptr](e.methods, e.factory, factoryCreateTextLayout)(
-		e.factory, &u16[0], uint32(len(u16)), format, wrapAt, maxLayoutHeight, &layout)
+	var layout, hr uintptr
+	if runtime.GOARCH == "amd64" {
+		// Both floats follow the first four arguments and are passed on
+		// the stack on Windows x64. Keep the typed call on ARM64.
+		hr, _, _ = syscall.SyscallN(vtable(e.factory, factoryCreateTextLayout), e.factory,
+			uintptr(unsafe.Pointer(&u16[0])), uintptr(len(u16)), format,
+			uintptr(math.Float32bits(wrapAt)), uintptr(math.Float32bits(maxLayoutHeight)), uintptr(unsafe.Pointer(&layout)))
+	} else {
+		var target uintptr
+		hr = method[func(this uintptr, text *uint16, n uint32, format uintptr, width, height float32, out *uintptr) uintptr](e.methods, e.factory, factoryCreateTextLayout)(
+			e.factory, &u16[0], uint32(len(u16)), format, wrapAt, maxLayoutHeight, &target)
+		layout = target
+	}
 	if failed(hr) {
 		return nil
 	}
@@ -1079,7 +1160,7 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 	case wholeWords:
 		wrapping = wordWrappingWholeWord
 	}
-	call(layout, formatSetWordWrapping, wrapping)
+	syscall.SyscallN(vtable(layout, formatSetWordWrapping), layout, wrapping)
 	if style.tabStop > 0 {
 		// Every stop at multiples of it, from the start of each line.
 		method[func(this uintptr, stop float32) uintptr](e.methods, layout, formatSetIncrementalTab)(layout, style.tabStop)
@@ -1092,14 +1173,22 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 		call(layout, formatSetTextAlignment, textAlignmentTrailing)
 	}
 
+	// Most labels fit on one line. Ask for its metrics on the
+	// first call. DirectWrite reports the required size on overflow.
 	var count uint32
-	if hr := call(layout, layoutGetLineMetrics, 0, 0, uintptr(unsafe.Pointer(&count))); failed(hr) && uint32(hr) != errNotSufficientBuffer || count == 0 {
+	var first [1]dwLineMetrics
+	metrics := first[:]
+	hr, _, _ = syscall.SyscallN(vtable(layout, layoutGetLineMetrics), layout,
+		uintptr(unsafe.Pointer(&metrics[0])), 1, uintptr(unsafe.Pointer(&count)))
+	if uint32(hr) == errNotSufficientBuffer && count > 1 {
+		metrics = make([]dwLineMetrics, count)
+		hr, _, _ = syscall.SyscallN(vtable(layout, layoutGetLineMetrics), layout,
+			uintptr(unsafe.Pointer(&metrics[0])), uintptr(count), uintptr(unsafe.Pointer(&count)))
+	}
+	if failed(hr) || count == 0 || int(count) > len(metrics) {
 		return nil
 	}
-	metrics := make([]dwLineMetrics, count)
-	if failed(call(layout, layoutGetLineMetrics, uintptr(unsafe.Pointer(&metrics[0])), uintptr(count), uintptr(unsafe.Pointer(&count)))) {
-		return nil
-	}
+	metrics = metrics[:count]
 	if count > 1 && keepsAnyWords(style.Lang, spans) {
 		if lines := e.keepWords(layout, text, style, spans, wrapAt, rtl, wholeWords, metrics, index); lines != nil {
 			return lines
@@ -1108,14 +1197,32 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 
 	// DirectWrite synchronously returns each run to the drawing context
 	// supplied by its owner. Separate engines never serialize here.
-	e.drawing = e.drawing[:0]
-	method[func(this, context, renderer uintptr, x, y float32) uintptr](e.methods, layout, layoutDraw)(
-		layout, uintptr(unsafe.Pointer(&e.drawing)), textRenderer(), 0, 0)
-	runs := slices.Clone(e.drawing)
-	runs = tabRuns(layout, u16, runs)
+	defer e.drawing.reset()
+	if runtime.GOARCH == "amd64" {
+		// SyscallN passes the zero bits of the float32 origins in
+		// the Windows x64 floating-point register and stack slot.
+		syscall.SyscallN(vtable(layout, layoutDraw), layout, uintptr(unsafe.Pointer(&e.drawing)), textRenderer(), 0, 0)
+	} else {
+		method[func(this, context, renderer uintptr, x, y float32) uintptr](e.methods, layout, layoutDraw)(
+			layout, uintptr(unsafe.Pointer(&e.drawing)), textRenderer(), 0, 0)
+	}
+	// A tab can append a run. Do not write it into the drawing buffer.
+	runs := tabRuns(layout, u16, slices.Clip(e.drawing.runs))
 
-	lines := make([]shapedLine, len(metrics))
-	ends := make([]uint32, len(metrics)) // the code unit ending each line
+	// A single line can take a contiguous span of the ordinary
+	// shaping scratch. Wrapped lines can have interleaved runs.
+	var lines []shapedLine
+	var end [1]uint32
+	starts := [1][]float32{e.drawing.left[:0]}
+	ends, lefts := end[:], starts[:]
+	runMark := len(e.shapeScratch.runs)
+	if len(metrics) == 1 {
+		lines = e.addLine(len(e.shapeScratch.lines), shapedLine{})
+	} else {
+		lines = make([]shapedLine, len(metrics))
+		ends = make([]uint32, len(metrics))
+		lefts = make([][]float32, len(metrics))
+	}
 	pos := uint32(0)
 	for i, m := range metrics {
 		lines[i].start = index[min(int(pos), len(u16))]
@@ -1123,7 +1230,7 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 		ends[i] = pos
 		lines[i].end = index[min(int(pos), len(u16))]
 	}
-	lefts := make([][]float32, len(lines)) // the left of each run of a line
+
 	for _, r := range runs {
 		li, _ := slices.BinarySearch(ends, r.pos+1)
 		if li >= len(lines) || int(r.pos+r.n) > len(u16) {
@@ -1137,13 +1244,19 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 		}
 		var x, y float32
 		var hit dwHitTestMetrics
-		call(layout, layoutHitTestTextPosition, uintptr(at), 0, uintptr(unsafe.Pointer(&x)), uintptr(unsafe.Pointer(&y)), uintptr(unsafe.Pointer(&hit)))
+		syscall.SyscallN(vtable(layout, layoutHitTestTextPosition), layout, uintptr(at), 0,
+			uintptr(unsafe.Pointer(&x)), uintptr(unsafe.Pointer(&y)), uintptr(unsafe.Pointer(&hit)))
 		run, left := e.run(layout, u16, r, x, index)
 		// The runs of a line go from left to right, whatever order
 		// DirectWrite draws them in: a line is few runs, nearly in order,
 		// insertion sorted.
 		ls := append(lefts[li], left)
-		rs := append(lines[li].runs, run)
+		var rs []shapedRun
+		if len(lines) == 1 {
+			rs = e.addRun(runMark, run)
+		} else {
+			rs = append(lines[li].runs, run)
+		}
 		for k := len(ls) - 1; k > 0 && ls[k-1] > ls[k]; k-- {
 			ls[k-1], ls[k] = ls[k], ls[k-1]
 			rs[k-1], rs[k] = rs[k], rs[k-1]
@@ -1340,7 +1453,12 @@ func distance(r dwRun, i uint32) uint32 {
 func (e *dwrite) typeset(objects *layoutObjects, layout uintptr, style Style, spans []Span, text []rune) {
 	// The code unit of each rune, and a DWRITE_TEXT_RANGE of runes, passed
 	// in a register.
-	units := make([]uint32, len(text)+1)
+	var short [65]uint32
+	units := short[:]
+	if len(text) >= len(short) {
+		units = make([]uint32, len(text)+1)
+	}
+	units = units[:len(text)+1]
 	for i, r := range text {
 		units[i+1] = units[i] + 1
 		if r >= 0x10000 {
@@ -1634,6 +1752,15 @@ func (e *dwrite) mode(f *Font, scale float32) (mode, gridFit uintptr) {
 	if e.aliased {
 		return renderingModeAliased, gridFitModeDefault
 	}
+	// Positions, outlines and fills ask for the same recommendation.
+	// The rendering parameters are fixed for this engine. Match the
+	// exact scale supplied to DirectWrite, before any atlas rounding.
+	for i := range e.modes {
+		m := &e.modes[i]
+		if m.font == f && m.scale == scale {
+			return m.mode, m.gridFit
+		}
+	}
 	mode, gridFit = renderingModeNaturalSymmetric, gridFitModeDefault
 	face, index := uintptr(0), 0
 	if e.factory3 != 0 {
@@ -1656,6 +1783,9 @@ func (e *dwrite) mode(f *Font, scale float32) (mode, gridFit uintptr) {
 	if m == renderingModeOutline {
 		m = renderingModeNaturalSymmetric
 	}
+	// Cache only successful DirectWrite calls. A failed query can retry.
+	copy(e.modes[1:], e.modes[:])
+	e.modes[0] = dwMode{f, scale, uintptr(m), uintptr(g)}
 	return uintptr(m), uintptr(g)
 }
 
@@ -1713,20 +1843,20 @@ func (e *dwrite) baseline(y float32) float32 { return float32(math.Round(float64
 
 func (e *dwrite) glyph(f *Font, id uint32, scale, dx float32, _ Shade, subpixel bool) bitmap {
 	e.settings()
-	index := uint16(id)
-	var advance float32
-	run := dwGlyphRun{fontFace: f.native, fontEmSize: f.Size * scale, glyphCount: 1, glyphIndices: &index, glyphAdvances: &advance}
+	g := &e.glyphArgs
+	g.index, g.advance = uint16(id), 0
+	g.run = dwGlyphRun{fontFace: f.native, fontEmSize: f.Size * scale, glyphCount: 1, glyphIndices: &g.index, glyphAdvances: &g.advance}
 	if shifts, ok := f.data.(cellShifts); ok {
 		dx += shifts[id] * scale
 	}
 	if f.color {
-		if b, ok := e.colorGlyph(&run, dx); ok {
+		if b, ok := e.colorGlyph(&g.run, dx); ok {
 			return b
 		}
 	}
 	mode, gridFit := e.mode(f, scale)
 	subpixel = subpixel && e.clearType
-	a, r, ok := e.analyzeAs(&run, dx, 0, mode, gridFit, subpixel)
+	a, r, ok := e.analyzeAs(&g.run, dx, 0, mode, gridFit, subpixel)
 	if !ok {
 		return bitmap{}
 	}
@@ -1739,7 +1869,7 @@ func (e *dwrite) glyph(f *Font, id uint32, scale, dx float32, _ Shade, subpixel 
 		}
 		return bitmap{left: int(r.left), top: int(r.top), w: w, h: h, pix: pix, subpixel: true}
 	}
-	alpha := e.alpha(a, r)
+	alpha := e.alpha(a, r, e.glyphPixels(w*h))
 	if alpha == nil {
 		return bitmap{}
 	}
@@ -1750,33 +1880,101 @@ func (e *dwrite) glyph(f *Font, id uint32, scale, dx float32, _ Shade, subpixel 
 // turn.
 func (e *dwrite) join() bool { return false }
 
+// The atlas copies an engine bitmap before requesting another. Reuse
+// that storage for ordinary glyphs, keeping large one-offs out of it.
+func (e *dwrite) glyphPixels(n int) []byte {
+	if n > 256<<10 {
+		return make([]byte, n)
+	}
+	if cap(e.scratch) < n {
+		e.scratch = make([]byte, n)
+	}
+	return e.scratch[:n]
+}
+
+// createAlpha copies the coverage of an analyzed glyph. Pass both
+// addresses directly to SyscallN, which keeps them live for the call
+// without allocating a separate copy of the rectangle or arguments.
+func createAlpha(a, kind uintptr, r dwRect, pixels []byte) bool {
+	hr, _, _ := syscall.SyscallN(vtable(a, glyphsCreateAlphaTexture), a, kind,
+		uintptr(unsafe.Pointer(&r)), uintptr(unsafe.Pointer(&pixels[0])), uintptr(len(pixels)))
+	return !failed(hr)
+}
+
 // subpixels returns the ClearType coverage of an analyzed run's pixels in
 // r, red, green, blue and their mean for each, at the system's ClearType
 // level: none (0) is the mean of the three.
 func (e *dwrite) subpixels(a uintptr, r dwRect) []byte {
 	w, h := int(r.right-r.left), int(r.bottom-r.top)
-	n := 3 * w * h
-	if cap(e.scratch) < n {
-		e.scratch = make([]byte, n)
-	}
-	buf := e.scratch[:n]
-	if failed(call(a, glyphsCreateAlphaTexture, textureClearType3x1, uintptr(unsafe.Pointer(&r)), uintptr(unsafe.Pointer(&buf[0])), uintptr(n))) {
+	pix := e.glyphPixels(4 * w * h)
+	if !createAlpha(a, textureClearType3x1, r, pix[:3*w*h]) {
 		return nil
 	}
-	out := make([]byte, 4*w*h)
-	level := min(max(e.clearLevel, 0), 1)
-	for i := range w * h {
-		c := buf[3*i : 3*i+3]
-		if e.bgr {
-			c = []byte{c[2], c[1], c[0]}
-		}
-		mean := (float32(c[0]) + float32(c[1]) + float32(c[2])) / 3
-		for k := range 3 {
-			out[4*i+k] = uint8(mean + (float32(c[k])-mean)*level + 0.5)
-		}
-		out[4*i+3] = uint8(mean + 0.5)
+	expandSubpixels(pix, min(max(e.clearLevel, 0), 1), e.bgr)
+	return pix
+}
+
+// Extract two RGB triples into separate 32-bit lanes, ignoring the
+// two extra bytes of the load. The output buffer has room for both.
+func unpackRGBPair(pair uint64, bgr bool) uint64 {
+	const mask uint64 = 255<<32 | 255
+	rgb := pair&0xffffff | (pair>>24&0xffffff)<<32
+	if bgr {
+		rgb = rgb&(mask<<8) | (rgb&mask)<<16 | (rgb >> 16 & mask)
 	}
-	return out
+	return rgb
+}
+
+// Expand RGB to RGBA backwards. Read each group before overwriting
+// it, leaving all triples still to be read untouched.
+func expandSubpixels(pix []byte, level float32, bgr bool) {
+	// Full strength keeps each channel. The mean of three bytes
+	// never lands exactly on a rounding tie.
+	if level == 1 {
+		n := len(pix) / 4
+		if n >= 8 {
+			// Four pairs consume 24 bytes. The last 8-byte load
+			// reaches two bytes into the space for the expanded image.
+			src, dst := pix[:3*n+2], pix
+			for len(src) >= 26 && len(dst) >= 32 {
+				in, out := src[len(src)-26:], dst[len(dst)-32:]
+				p0 := binary.LittleEndian.Uint64(in)
+				p2 := binary.LittleEndian.Uint64(in[6:])
+				p4 := binary.LittleEndian.Uint64(in[12:])
+				p6 := binary.LittleEndian.Uint64(in[18:])
+				binary.LittleEndian.PutUint64(out, coverageAlpha(unpackRGBPair(p0, bgr)))
+				binary.LittleEndian.PutUint64(out[8:], coverageAlpha(unpackRGBPair(p2, bgr)))
+				binary.LittleEndian.PutUint64(out[16:], coverageAlpha(unpackRGBPair(p4, bgr)))
+				binary.LittleEndian.PutUint64(out[24:], coverageAlpha(unpackRGBPair(p6, bgr)))
+				src, dst = src[:len(src)-24], dst[:len(dst)-32]
+				n -= 8
+			}
+		}
+		for i := n - 2; i >= 0; i -= 2 {
+			pair := binary.LittleEndian.Uint64(pix[3*i:])
+			binary.LittleEndian.PutUint64(pix[4*i:], coverageAlpha(unpackRGBPair(pair, bgr)))
+		}
+		if n%2 != 0 {
+			if bgr {
+				pix[0], pix[2] = pix[2], pix[0]
+			}
+			pix[3] = uint8((uint16(pix[0]) + uint16(pix[1]) + uint16(pix[2]) + 1) / 3)
+		}
+		return
+	}
+	for i := len(pix)/4 - 1; i >= 0; i-- {
+		data := pix[3*i:][:3]
+		r, g, b := data[0], data[1], data[2]
+		if bgr {
+			r, b = b, r
+		}
+		out := pix[4*i:][:4]
+		mean := (float32(r) + float32(g) + float32(b)) / 3
+		out[0] = uint8(mean + (float32(r)-mean)*level + 0.5)
+		out[1] = uint8(mean + (float32(g)-mean)*level + 0.5)
+		out[2] = uint8(mean + (float32(b)-mean)*level + 0.5)
+		out[3] = uint8(mean + 0.5)
+	}
 }
 
 // isThin reports whether a face is of a family whose strokes are too thin
@@ -1902,17 +2100,28 @@ func (e *dwrite) analyzeAs(run *dwGlyphRun, x, y float32, mode, gridFit uintptr,
 		if e.factory3 != 0 {
 			f, index = e.factory3, factory3CreateGlyphRunAnalysis
 		}
-		hr = method[func(this uintptr, run *dwGlyphRun, transform, rendering, measuring, gridFit, antialias uintptr, x, y float32, out *uintptr) uintptr](e.methods, f, index)(
-			f, run, 0, mode, measuringModeNatural, gridFit, antialias, x, y, &a)
+		// On Windows x64, both floats here follow the first four
+		// arguments. They occupy ordinary stack slots. Keep the typed
+		// call for ARM64, where floats have their own argument registers.
+		if runtime.GOARCH == "amd64" {
+			hr, _, _ = syscall.SyscallN(vtable(f, index), f, uintptr(unsafe.Pointer(run)), 0, mode, measuringModeNatural,
+				gridFit, antialias, uintptr(math.Float32bits(x)), uintptr(math.Float32bits(y)), uintptr(unsafe.Pointer(&a)))
+		} else {
+			hr = method[func(this uintptr, run *dwGlyphRun, transform, rendering, measuring, gridFit, antialias uintptr, x, y float32, out *uintptr) uintptr](e.methods, f, index)(
+				f, run, 0, mode, measuringModeNatural, gridFit, antialias, x, y, &a)
+		}
 	} else {
+		var legacy uintptr
 		hr = method[func(this uintptr, run *dwGlyphRun, pixelsPerDip float32, transform, rendering, measuring uintptr, x, y float32, out *uintptr) uintptr](e.methods, e.factory, factoryCreateGlyphRunAnalysis)(
-			e.factory, run, 1, 0, mode, measuringModeNatural, x, y, &a)
+			e.factory, run, 1, 0, mode, measuringModeNatural, x, y, &legacy)
+		a = legacy
 	}
 	if failed(hr) || a == 0 {
 		return 0, dwRect{}, false
 	}
 	var r dwRect
-	if failed(call(a, glyphsGetAlphaTextureBound, e.texture(mode, clearType), uintptr(unsafe.Pointer(&r)))) || r.right <= r.left || r.bottom <= r.top {
+	hr, _, _ = syscall.SyscallN(vtable(a, glyphsGetAlphaTextureBound), a, e.texture(mode, clearType), uintptr(unsafe.Pointer(&r)))
+	if failed(hr) || r.right <= r.left || r.bottom <= r.top {
 		release(a)
 		return 0, dwRect{}, false
 	}
@@ -1931,21 +2140,22 @@ func (e *dwrite) texture(mode uintptr, clearType bool) uintptr {
 }
 
 // alpha returns the coverage of an analyzed run's pixels in r.
-func (e *dwrite) alpha(a uintptr, r dwRect) []byte {
+func (e *dwrite) alpha(a uintptr, r dwRect, out []byte) []byte {
 	w, h := int(r.right-r.left), int(r.bottom-r.top)
-	out := make([]byte, w*h)
+	if out == nil {
+		out = make([]byte, w*h)
+	}
 	if e.factory2 != 0 || e.aliased {
-		if failed(call(a, glyphsCreateAlphaTexture, textureAliased1x1, uintptr(unsafe.Pointer(&r)), uintptr(unsafe.Pointer(&out[0])), uintptr(len(out)))) {
+		if !createAlpha(a, textureAliased1x1, r, out) {
 			return nil
 		}
 		return out
 	}
 	n := 3 * w * h
-	if cap(e.scratch) < n {
-		e.scratch = make([]byte, n)
-	}
-	buf := e.scratch[:n]
-	if failed(call(a, glyphsCreateAlphaTexture, textureClearType3x1, uintptr(unsafe.Pointer(&r)), uintptr(unsafe.Pointer(&buf[0])), uintptr(n))) {
+	// out may share the scratch. Read three bytes before writing
+	// their mean to the first of them or earlier in the buffer.
+	buf := e.glyphPixels(n)
+	if !createAlpha(a, textureClearType3x1, r, buf) {
 		return nil
 	}
 	for i := range out {
@@ -1987,7 +2197,8 @@ func (e *dwrite) colorGlyph(run *dwGlyphRun, dx float32) (bitmap, bool) {
 		if !ok {
 			continue
 		}
-		alpha := e.alpha(a, r)
+		// Keep this layer until all layers have been composited.
+		alpha := e.alpha(a, r, nil)
 		release(a)
 		if alpha == nil {
 			continue
@@ -2099,6 +2310,7 @@ func (e *dwrite) register(data []byte, family string) error {
 	e.app = append(e.app, font)
 	release(e.custom)
 	e.custom = coll
+	e.lastFamily = dwFamily{}
 	for _, name := range names {
 		e.aliases[strings.ToLower(name)] = name
 	}
@@ -2443,6 +2655,8 @@ func (e *dwrite) fontCount() int { return len(e.fonts) }
 // stay. The Fonts' references to their faces go with them, once nothing
 // refers to them (releaseFonts).
 func (e *dwrite) forgetFonts() {
+	clear(e.modes[:])
+	e.drawing = dwDrawing{}
 	clear(e.fonts)
 	clear(e.numbers)
 	clear(e.wholes)

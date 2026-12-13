@@ -476,6 +476,9 @@ type System struct {
 	made, gen uint64
 
 	glyphs       map[glyphKey]*atlasEntry
+	glyphHints   *glyphHints
+	labels       labelBitmaps
+	strokes      strokeKernel
 	places       map[placeKey]placement
 	lastPlaceKey placeKey
 	lastPlace    placement
@@ -624,7 +627,7 @@ func (s *System) Reuse() {
 	}
 	s.frame += liveLayoutFrames
 	s.MaskAtlas, s.ColorAtlas = newAtlases()
-	clear(s.glyphs)
+	s.clearGlyphs()
 	clear(s.runs)
 	clear(s.masks)
 	clear(s.transient)
@@ -825,7 +828,7 @@ func (s *System) SetFontRendering(antialias, hinting, subpixels string) {
 		clear(s.fonts)
 		s.clearLayouts()
 		clear(s.marks)
-		clear(s.glyphs)
+		s.clearGlyphs()
 		clear(s.places)
 		s.lastPlaceKey = placeKey{}
 		clear(s.runs)
@@ -1024,7 +1027,7 @@ func (s *System) forgetAll(f fontForgetter) {
 	s.clearLayouts()
 	clear(s.marks)
 	clear(s.fonts)
-	clear(s.glyphs)
+	s.clearGlyphs()
 	clear(s.places)
 	s.lastPlaceKey = placeKey{}
 	clear(s.runs)
@@ -1131,6 +1134,10 @@ func (s *System) LayoutFrom(l *Layout, p Params) *Layout {
 		c = s.layout(p)
 		c.bytes = layoutBytes(c)
 	}
+	return s.keepLayout(c)
+}
+
+func (s *System) keepLayout(c *cached) *Layout {
 	// A large paragraph is kept only where it fits next to the layouts
 	// recent frames used: evicting those for it would have the ordinary
 	// labels and lines of other windows laid out again. Otherwise it still

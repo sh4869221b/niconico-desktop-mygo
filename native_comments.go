@@ -45,6 +45,23 @@ func (n *nativePlayer) applyCommentNG(blocked map[commentAuthor]bool) {
 }
 
 func (n *nativePlayer) filterCommentNG(blocked map[commentAuthor]bool) {
+	// A single NG entry can be compared directly.
+	var single commentAuthor
+	var enabled bool
+	if len(blocked) == 1 {
+		for author, on := range blocked {
+			single, enabled = author, on
+		}
+	}
+	isBlocked := func(a commentAuthor) bool {
+		if len(blocked) == 1 {
+			return enabled && a == single
+		}
+		return blocked[a]
+	}
+	// The list and the overlay have different orders. Mark the hidden
+	// rows once so the overlay never hashes an author a second time.
+	var hidden [(nativeCommentLimit + 63) / 64]uint64
 	n.commentRows = slices.Grow(n.commentRows[:0], len(n.allComments))
 	if len(blocked) == 0 {
 		n.commentRows = n.commentRows[:len(n.allComments)]
@@ -53,8 +70,10 @@ func (n *nativePlayer) filterCommentNG(blocked map[commentAuthor]bool) {
 		}
 	} else {
 		for i := range n.allComments {
-			if !blocked[n.allComments[i].author] {
+			if !isBlocked(n.allComments[i].author) {
 				n.commentRows = append(n.commentRows, i)
+			} else {
+				hidden[i/64] |= 1 << (i % 64)
 			}
 		}
 	}
@@ -65,17 +84,25 @@ func (n *nativePlayer) filterCommentNG(blocked map[commentAuthor]bool) {
 		n.comments = n.allCues
 	} else {
 		filtered := slices.Grow(n.filteredCues[:0], len(n.commentRows))
+		// Copy whole surviving runs between blocked authors.
+		start := 0
 		for i := range n.allCues {
-			if !blocked[n.allCues[i].author] {
-				filtered = append(filtered, n.allCues[i])
+			if j := n.allCues[i].row; hidden[j/64]&(1<<(j%64)) != 0 {
+				filtered = append(filtered, n.allCues[start:i]...)
+				start = i + 1
 			}
 		}
+		filtered = append(filtered, n.allCues[start:]...)
 		if len(filtered) < len(n.filteredCues) {
 			clear(n.filteredCues[len(filtered):])
 		}
 		n.filteredCues, n.comments = filtered, filtered
 	}
-	n.danmaku.invalidateLayout()
+	if !n.showComments || len(n.comments) == 0 {
+		n.danmaku.invalidateLayout()
+	} else {
+		n.danmaku.rebuildLanes()
+	}
 	n.follow.positioned = false
 }
 
@@ -263,11 +290,11 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 				c.Invalidate()
 			}
 		}).Children(func() {
-			label := formatPlaybackTime(time.Duration(row.VposMs) * time.Millisecond)
+			label, action := n.commentTime(row.VposMs)
 			if row.VposMs == group {
 				ui.Text(c, "▶").Label("現在のコメント")
 			}
-			if ui.Button(c.Key("comment-time"), label).Label(label + "へ移動").Tooltip("このコメントの時刻へ移動（一時停止は保持）").Disabled(n.stream == nil).Clicked() {
+			if ui.Button(c.Key("comment-time"), label).Label(action).Tooltip("このコメントの時刻へ移動（一時停止は保持）").Disabled(n.stream == nil).Clicked() {
 				n.seek(time.Duration(row.VposMs)*time.Millisecond, "comment")
 			}
 			ui.Text(c, row.Body).Grow(1).MinWidth(0).Wrap()
@@ -291,6 +318,25 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 	if n.focusCommentList && n.commentList.Focus(c) {
 		n.focusCommentList = false
 	}
+}
+
+type commentTime struct {
+	second        int64
+	label, action string
+}
+
+// The visible rows reuse the same time button and accessible label
+// over many frames. Cache only their displayed whole seconds. Seeking
+// always uses the original millisecond position.
+func (n *nativePlayer) commentTime(ms int64) (string, string) {
+	second := max(ms, 0) / 1000
+	item := &n.commentTimes[second%int64(len(n.commentTimes))]
+	if item.second != second || item.label == "" {
+		item.second = second
+		item.label = formatPlaybackTime(time.Duration(second) * time.Second)
+		item.action = item.label + "へ移動"
+	}
+	return item.label, item.action
 }
 
 func reachedCommentGroup(at time.Duration, comments []timedComment, rows []int) int64 {

@@ -22,7 +22,7 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: ${{ github.event_name == 'pull_request' && github.head_ref == 'codex/optimize-danmaku-pipeline-613a92f' && 120 || 15 }}
     env:
       CGO_ENABLED: "0"
       GOARCH: amd64
@@ -33,7 +33,7 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Test
-        run: go test -mod=readonly ./... github.com/egoist/mygo/internal/windows github.com/egoist/mygo/ui
+        run: go test -mod=readonly ./... github.com/egoist/mygo/internal/windows github.com/egoist/mygo/ui github.com/egoist/mygo/internal/text github.com/egoist/mygo/internal/gpu github.com/egoist/mygo/internal/scene
       - name: Test player media bridge
         run: node --test player_web.test.cjs
       - name: Test Media Foundation
@@ -42,6 +42,13 @@ jobs:
         run: go test -mod=readonly -tags mygo_webview_regression -v github.com/egoist/mygo
       - name: Vet
         run: go vet -mod=readonly ./...
+      - name: Compare synthetic native comment playback
+        if: github.event_name == 'pull_request' && github.head_ref == 'codex/optimize-danmaku-pipeline-613a92f'
+        shell: pwsh
+        run: |
+          git fetch --no-tags --depth=1 origin 613a92ff28423c769edd134ce9aa4a414b216835
+          if ($LASTEXITCODE) { throw 'Cannot fetch reference commit' }
+          ./tools/compare-comments.ps1 -Rounds 5 -RenderD3D11 -FullHD
       - name: Build and package
         env:
           VERIFY_PACKAGE: ${{ github.event_name == 'pull_request' && (github.head_ref == 'codex/issue-150-release-zip-size' || github.head_ref == 'codex/official-login-window') }}

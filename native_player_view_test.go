@@ -454,3 +454,14 @@ func TestPlayerDanmakuControls(t *testing.T) {
 		t.Fatal("did not resume")
 	}
 }
+
+func TestCommentTimeLabelsAfterSeekAndWrap(t *testing.T) {
+	var n nativePlayer
+	for _, ms := range []int64{0, 999, 1000, 59999, 60000, 3599999, 3600000, 86400000, 0, 16000, 32000, 1} {
+		label, action := n.commentTime(ms)
+		want := formatPlaybackTime(time.Duration(ms) * time.Millisecond)
+		if label != want || action != want+"へ移動" {
+			t.Fatalf("%dms: %q, %q", ms, label, action)
+		}
+	}
+}

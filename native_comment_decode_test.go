@@ -1,11 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -111,12 +113,12 @@ func FuzzStreamCommentRows(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		want, wantErr := bulkCommentRows(data, "sm9")
-		got, gotErr := streamCommentRows(data, "sm9")
-		if gotErr == errRepeatedCommentArray {
-			got, gotErr = bulkCommentRows(data, "sm9")
-		}
-		if !errors.Is(gotErr, wantErr) || !reflect.DeepEqual(got, want) {
-			t.Fatalf("bulk %v (%d rows), streamed %v (%d rows)", wantErr, len(want), gotErr, len(got))
+		mid := len(data) / 2
+		for _, parts := range []commentBlocks{{data}, {data[:mid], data[mid:]}} {
+			got, gotErr := parts.decode("sm9")
+			if !errors.Is(gotErr, wantErr) || !reflect.DeepEqual(got, want) {
+				t.Fatalf("bulk %v (%d rows), %d blocks %v (%d rows)", wantErr, len(want), len(parts), gotErr, len(got))
+			}
 		}
 	})
 }
@@ -190,4 +192,50 @@ func repeatedCommentJSON(n int, name string, at int) string {
 func largeCommentResponse(threads string, status int) []byte {
 	const largeCommentResponseBytes = 3 << 19
 	return []byte(fmt.Sprintf(`{"data":{"threads":%s},"padding":"%s","meta":{"status":%d}}`, threads, strings.Repeat("}", largeCommentResponseBytes), status))
+}
+
+func TestSortCommentRowsStable(t *testing.T) {
+	for _, count := range []int{0, 1, 2, 37, 1200, nativeCommentLimit} {
+		for _, kind := range []string{"sorted", "reversed", "mixed"} {
+			rows := make([]timedComment, count)
+			for i := range rows {
+				ms := i / 7
+				switch kind {
+				case "reversed":
+					ms = (count - i) / 7
+				case "mixed":
+					ms = (i * 7919) % 517
+				}
+				if i == count/2 && kind == "mixed" {
+					ms = 86400000
+				}
+				rows[i] = timedComment{Body: fmt.Sprint(i), VposMs: int64(ms), Commands: []string{"ue", "big"}}
+			}
+			want := slices.Clone(rows)
+			slices.SortStableFunc(want, func(a, b timedComment) int { return cmp.Compare(a.VposMs, b.VposMs) })
+			sortCommentRows(rows)
+			if !reflect.DeepEqual(rows, want) {
+				t.Fatalf("order changed for %s, n=%d", kind, count)
+			}
+		}
+	}
+}
+
+func TestSortCommentRowRuns(t *testing.T) {
+	// Uneven lengths exercise removal of the first, middle and last
+	// run. Duplicate positions straddle every thread boundary.
+	for _, lengths := range [][]int{{8, 3}, {4, 2, 8}, {6, 8, 2, 4}, {10, 2, 6, 4, 8}} {
+		var rows []timedComment
+		for thread, size := range lengths {
+			for i := range size {
+				rows = append(rows, timedComment{Body: fmt.Sprintf("%d/%d", thread, i), VposMs: int64(i) * 1000})
+			}
+		}
+		want := slices.Clone(rows)
+		slices.SortStableFunc(want, func(a, b timedComment) int { return cmp.Compare(a.VposMs, b.VposMs) })
+		sortCommentRows(rows)
+		if !reflect.DeepEqual(rows, want) {
+			t.Fatalf("unstable merge of runs %v", lengths)
+		}
+	}
 }
