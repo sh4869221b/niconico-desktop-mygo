@@ -10,8 +10,20 @@ import (
 // List marks truncated comments so the reading list can distinguish them from complete text.
 func List(body string) string { return format(body, 4096, 64, true) }
 
+const overlayRunes, overlayLines = 240, 12
+
 // Overlay preserves comment-art spacing within the smaller drawing limits.
-func Overlay(body string) string { return format(body, 240, 12, false) }
+func Overlay(body string) string { return format(body, overlayRunes, overlayLines, false) }
+
+// OverlayForList applies the drawing limits to text already returned by List.
+// List handled controls and blank rows. For short strings the byte length is
+// also an upper bound on the rune count.
+func OverlayForList(body string) string {
+	if len(body) <= overlayRunes && strings.Count(body, "\n") < overlayLines {
+		return body
+	}
+	return Overlay(body)
+}
 
 func format(body string, maxRunes, maxLines int, markTruncated bool) string {
 	// Keep the common case allocation-free, including long Japanese text

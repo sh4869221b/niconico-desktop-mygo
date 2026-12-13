@@ -82,20 +82,26 @@ type danmakuCue struct {
 	author     commentAuthor
 }
 
+// makeDanmakuCues consumes rows normalized by nativeComments.
 func makeDanmakuCues(comments []timedComment) []danmakuCue {
 	cues := make([]danmakuCue, 0, len(comments))
 	ordered, byTime := true, true
 	fixed := 0
+	var previous []string
+	style := parseCommentStyle(nil)
 	for i := range comments {
 		c := &comments[i]
 		if i > 0 && c.VposMs < comments[i-1].VposMs {
 			byTime = false
 		}
-		body := commenttext.Overlay(c.Body)
-		if body == "" {
+		body := commenttext.OverlayForList(c.Body)
+		if strings.TrimSpace(body) == "" {
 			continue
 		}
-		style := parseCommentStyle(c.Commands)
+		if !slices.Equal(c.Commands, previous) {
+			style = parseCommentStyle(c.Commands)
+			previous = c.Commands
+		}
 		start, lifetime := c.VposMs, fixedLifetime
 		if style.position == scrollComment {
 			// The official overlay starts the entrance before the marked comment time.

@@ -107,6 +107,39 @@ func TestDanmakuEntranceAndOrder(t *testing.T) {
 	}
 }
 
+func TestDanmakuCueStyleChangesAndListLimits(t *testing.T) {
+	var rows []timedComment
+	for i, commands := range [][]string{
+		nil, {}, {"184"}, {"184"}, {" UE ", "big", "red"}, {" UE ", "big", "red"},
+		{"shita", "small", "blue"}, {"ue", "small", "blue"}, {"ue", "big", "blue"},
+		{"naka", "medium", "#123456"}, nil,
+	} {
+		body := "　歌詞\t\r\n\x00文字"
+		if i == 6 {
+			body = strings.Repeat("あ", 241)
+		} else if i == 9 {
+			body = strings.Repeat("歌\n", 13)
+		}
+		rows = appendNativeComment(rows, timedComment{Body: body, Commands: commands, VposMs: int64(i * 2000)}, "sm9")
+	}
+	rows = append(rows, timedComment{Body: " ", VposMs: 26000})
+	cues := makeDanmakuCues(rows)
+	if len(cues) != len(rows)-1 {
+		t.Fatalf("got %d cues, want %d", len(cues), len(rows)-1)
+	}
+	for i, cue := range cues {
+		want := "　歌詞　\n文字"
+		if i == 6 {
+			want = strings.Repeat("あ", 240)
+		} else if i == 9 {
+			want = strings.Repeat("歌\n", 11) + "歌"
+		}
+		if cue.body != want || cue.style != parseCommentStyle(rows[i].Commands) {
+			t.Fatalf("cue %d lost its own body or commands: %+v", i, cue)
+		}
+	}
+}
+
 func TestDanmakuTextKeepsOutlineAndClip(t *testing.T) {
 	var overlay danmakuOverlay
 	r := ui.Rect{X: 20, Y: 10, W: 140, H: 105}
