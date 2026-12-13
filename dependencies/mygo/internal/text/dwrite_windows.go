@@ -1044,6 +1044,7 @@ type dwDrawing struct {
 	glyphs, clusters []uint16
 	advances         []float32
 	offsets          []dwGlyphOffset
+	left             [16]float32 // start positions of the first runs on one line
 }
 
 func (d *dwDrawing) reset() {
@@ -1097,7 +1098,17 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 	if format == 0 || len(text) == 0 {
 		return nil
 	}
-	u16, index := utf16Text(text)
+	// Short labels fit on the stack. keepWords may recursively shape
+	// lines, so each layout needs its own UTF-16 text and indices.
+	var short [64]uint16
+	var indices [65]int
+	var u16 []uint16
+	var index []int
+	if len(text) <= len(short) {
+		u16, index = appendUTF16(short[:0], indices[:0], text)
+	} else {
+		u16, index = utf16Text(text)
+	}
 	// A line as wide as the width fits it: the layout that gave the width
 	// summed the same advances, and may come out a rounding under them, which
 	// would wrap the line's last cluster (as canvas_js.go allows too).
@@ -1185,8 +1196,7 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 	// shaping scratch. Wrapped lines can have interleaved runs.
 	var lines []shapedLine
 	var end [1]uint32
-	var left [16]float32
-	starts := [1][]float32{left[:0]}
+	starts := [1][]float32{e.drawing.left[:0]}
 	ends, lefts := end[:], starts[:]
 	runMark := len(e.shapeScratch.runs)
 	if len(metrics) == 1 {
@@ -1426,7 +1436,12 @@ func distance(r dwRun, i uint32) uint32 {
 func (e *dwrite) typeset(objects *layoutObjects, layout uintptr, style Style, spans []Span, text []rune) {
 	// The code unit of each rune, and a DWRITE_TEXT_RANGE of runes, passed
 	// in a register.
-	units := make([]uint32, len(text)+1)
+	var short [65]uint32
+	units := short[:]
+	if len(text) >= len(short) {
+		units = make([]uint32, len(text)+1)
+	}
+	units = units[:len(text)+1]
 	for i, r := range text {
 		units[i+1] = units[i] + 1
 		if r >= 0x10000 {
