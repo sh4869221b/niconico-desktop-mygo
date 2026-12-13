@@ -1132,7 +1132,7 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 	case wholeWords:
 		wrapping = wordWrappingWholeWord
 	}
-	call(layout, formatSetWordWrapping, wrapping)
+	syscall.SyscallN(vtable(layout, formatSetWordWrapping), layout, wrapping)
 	if style.tabStop > 0 {
 		// Every stop at multiples of it, from the start of each line.
 		method[func(this uintptr, stop float32) uintptr](e.methods, layout, formatSetIncrementalTab)(layout, style.tabStop)
@@ -1170,8 +1170,14 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 	// DirectWrite synchronously returns each run to the drawing context
 	// supplied by its owner. Separate engines never serialize here.
 	defer e.drawing.reset()
-	method[func(this, context, renderer uintptr, x, y float32) uintptr](e.methods, layout, layoutDraw)(
-		layout, uintptr(unsafe.Pointer(&e.drawing)), textRenderer(), 0, 0)
+	if runtime.GOARCH == "amd64" {
+		// SyscallN passes the zero bits of the float32 origins in
+		// the Windows x64 floating-point register and stack slot.
+		syscall.SyscallN(vtable(layout, layoutDraw), layout, uintptr(unsafe.Pointer(&e.drawing)), textRenderer(), 0, 0)
+	} else {
+		method[func(this, context, renderer uintptr, x, y float32) uintptr](e.methods, layout, layoutDraw)(
+			layout, uintptr(unsafe.Pointer(&e.drawing)), textRenderer(), 0, 0)
+	}
 	// A tab can append a run. Do not write it into the drawing buffer.
 	runs := tabRuns(layout, u16, slices.Clip(e.drawing.runs))
 
