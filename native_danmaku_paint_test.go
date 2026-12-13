@@ -148,7 +148,7 @@ func TestDanmakuPaintMatchesTextElements(t *testing.T) {
 			}
 		})
 	}, 420, 250, ui.TesterOptions{Now: time.Unix(1, 0)})
-	for i, at := range []int64{0, 16, 50, 179, 450, 1001, 2666, 2999, 3011, 3990, 4010, 444, 500, 500, 3200, 4200, 1200} {
+	for i, at := range []int64{0, 16, 50, 179, 450, 1001, 2666, 2999, 3011, 3990, 4010, 444, 500, 500, 3200, 4200, 1200, 1250, 2998, 3001, 990, 995} {
 		ms = at
 		phase = 0
 		switch i {
@@ -166,6 +166,15 @@ func TestDanmakuPaintMatchesTextElements(t *testing.T) {
 			view.SetDirection(ui.RightToLeft)
 		case 15:
 			d.setFontSize(12)
+		case 17:
+			view.SetDirection(ui.LeftToRight)
+			view.SetScale(2)
+			d.setFontSize(maxDanmakuFontSize)
+		case 19:
+			d.setFontSize(minDanmakuFontSize)
+		case 20:
+			view.SetScale(1)
+			d.setFontSize(defaultDanmakuFontSize)
 		}
 		view.Frame()
 		phase = 1

@@ -39,6 +39,8 @@ func commentReplayJSON(count, step, burst int, variety string) string {
 			prefix := "弾幕テスト"
 			if variety == "CJK" {
 				prefix = fmt.Sprintf("漢字%c%c例", 0x4e00+i*2, 0x4e01+i*2)
+			} else if variety == "RTL" {
+				prefix = "مرحبا"
 			} else if variety == "Scripts" {
 				// Include escaped controls on the wire. The player formats
 				// the list text before constructing the overlay.
@@ -60,6 +62,9 @@ func commentReplayJSON(count, step, burst int, variety string) string {
 				cmd = `["small","blue"]`
 			case 3:
 				cmd = `["big","#ff80aa"]`
+			}
+			if variety == "Padded" {
+				end = "　 " + end
 			}
 			fmt.Fprintf(&data, `{"no":%d,"body":"%s %04d！%s","vposMs":%d,"commands":%s,"userId":"%s","isPremium":false}`, i, prefix, id, end, ms, cmd, author)
 		}
@@ -640,7 +645,9 @@ func BenchmarkDanmakuLyrics(b *testing.B) {
 // Extreme admission case. All 15,000 retained rows are visible on one
 // frame, including the fixed rows whose timestamp matches the moving rows.
 func BenchmarkNativeCommentLimit(b *testing.B) {
-	for _, kind := range []string{"Repeated", "Unique"} {
+	// The last two cases use the width-aware layout. Force eviction
+	// from the common text cache before the very next frame.
+	for _, kind := range []string{"Repeated", "Unique", "Padded", "RTL"} {
 		b.Run(kind, func(b *testing.B) {
 			const count = nativeCommentLimit + 3
 			w := replayCommentRequest(b, commentReplayJSON(count, 10, count, kind))
@@ -711,7 +718,7 @@ func BenchmarkNativeCommentLimit(b *testing.B) {
 				}
 				at = now()
 				n.applyCommentNG(nil)
-				rec.Frame(4 * time.Second)
+				restored := rec.Frame(4 * time.Second)
 				restore += now() - at
 				if !stream.Paused() || n.danmaku.last != 500 || len(n.danmaku.active) != nativeCommentLimit {
 					b.Fatal("NG restore changed playback or visible cues")
@@ -723,6 +730,18 @@ func BenchmarkNativeCommentLimit(b *testing.B) {
 				live += int64(after.HeapAlloc) - int64(before.HeapAlloc)
 				digest.Reset()
 				fmt.Fprintln(digest, g, secondGlyphs)
+				// The same box can still have different glyph origins (RTL
+				// and trailing spaces). Check all the visible strokes and fills
+				// after restoring NG. Texture locations can move on a repack.
+				for part := range slices.Chunk(restored.Glyphs, 4096) {
+					ordered := slices.Clone(part)
+					for i := range ordered {
+						ordered[i].U, ordered[i].V = 0, 0
+					}
+					if err := binary.Write(digest, binary.LittleEndian, ordered); err != nil {
+						b.Fatal(err)
+					}
+				}
 				for i, c := range cues {
 					got := n.danmaku.active[i]
 					if got.body != c.body || got.style != c.style || got.start != c.start || got.end != c.end {
