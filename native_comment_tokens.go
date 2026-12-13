@@ -20,7 +20,10 @@ func streamCommentRows(data []byte, videoID string) ([]timedComment, error) {
 	// metadata and strings containing braces. The decoder enforces the cap.
 	hint := min(nativeCommentLimit, len(data)/32, bytes.Count(data, []byte("}")))
 	threads.rows = make([]timedComment, 0, hint)
-	if err := json.Unmarshal(data, &envelope); err != nil {
+	// We discard the entire result on error. Validate as we consume it
+	// instead of pre-scanning the document and each nested array solely
+	// to report a v1 syntax error before any type error.
+	if err := jsonv2.Unmarshal(data, &envelope, json.DefaultOptionsV1(), json.ReportErrorsWithLegacySemantics(false)); err != nil {
 		if errors.Is(err, errRepeatedCommentArray) {
 			return nil, errRepeatedCommentArray
 		}

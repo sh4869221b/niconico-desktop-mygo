@@ -1,11 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -190,4 +192,31 @@ func repeatedCommentJSON(n int, name string, at int) string {
 func largeCommentResponse(threads string, status int) []byte {
 	const largeCommentResponseBytes = 3 << 19
 	return []byte(fmt.Sprintf(`{"data":{"threads":%s},"padding":"%s","meta":{"status":%d}}`, threads, strings.Repeat("}", largeCommentResponseBytes), status))
+}
+
+func TestSortCommentRowsStable(t *testing.T) {
+	for _, count := range []int{0, 1, 2, 37, 1200, nativeCommentLimit} {
+		for _, kind := range []string{"sorted", "reversed", "mixed"} {
+			rows := make([]timedComment, count)
+			for i := range rows {
+				ms := i / 7
+				switch kind {
+				case "reversed":
+					ms = (count - i) / 7
+				case "mixed":
+					ms = (i * 7919) % 517
+				}
+				if i == count/2 && kind == "mixed" {
+					ms = 86400000
+				}
+				rows[i] = timedComment{Body: fmt.Sprint(i), VposMs: int64(ms), Commands: []string{"ue", "big"}}
+			}
+			want := slices.Clone(rows)
+			slices.SortStableFunc(want, func(a, b timedComment) int { return cmp.Compare(a.VposMs, b.VposMs) })
+			sortCommentRows(rows)
+			if !reflect.DeepEqual(rows, want) {
+				t.Fatalf("order changed for %s, n=%d", kind, count)
+			}
+		}
+	}
 }

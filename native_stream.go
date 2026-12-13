@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -245,11 +244,6 @@ func nativeComments(ctx context.Context, w watchData) ([]timedComment, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	for i := 1; i < len(out); i++ {
-		if out[i-1].VposMs > out[i].VposMs {
-			slices.SortStableFunc(out, func(a, b timedComment) int { return int(a.VposMs - b.VposMs) })
-			break
-		}
-	}
+	sortCommentRows(out)
 	return out, nil
 }
