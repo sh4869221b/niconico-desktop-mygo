@@ -67,29 +67,39 @@ try {
     }
     Write-Output 'All 50 frame hashes and active counts match.'
 
-    # Measure retry reuse separately and compare smaller retention budgets.
-    $path = (Resolve-Path 'dependencies/mygo/internal/text/label_phases.go').Path
-    $source = Get-Content $path -Raw
-    foreach ($arm in 'drop','small','short') {
-        $probe = switch ($arm) {
-            'drop' { $source.Replace('len(h.retry) >= 2048', 'len(h.retry) >= 0') }
-            'small' { $source.Replace('maxBytes = 4 << 20', 'maxBytes = 1 << 20') }
-            'short' { $source.Replace('s.frame-e.used <= 4', 's.frame-e.used <= 2').Replace('.frame > 8', '.frame > 4') }
+    # Compare each of the three small changes against the previous head.
+    $prev = '0da9af19ab18a379ae496bb730d36ebc8c54e2c5'
+    git fetch --no-tags --depth=1 origin $prev
+    if ($LASTEXITCODE) { throw 'Cannot fetch control revision' }
+    New-Item -ItemType Directory "$tmp/previous" -Force | Out-Null
+    git archive -o "$tmp/previous.tar" $prev
+    if ($LASTEXITCODE) { throw 'Cannot export control revision' }
+    tar -xf "$tmp/previous.tar" -C "$tmp/previous"
+    if ($LASTEXITCODE) { throw 'Cannot unpack control revision' }
+    Copy-Item dependencies/mygo/internal/text/stroke_test.go "$tmp/previous/dependencies/mygo/internal/text/"
+    foreach ($arm in 'previous','head') {
+        if ($arm -eq 'previous') { Push-Location "$tmp/previous" }
+        try {
+            if ($arm -eq 'previous') {
+                go test -mod=readonly -buildvcs=false -tags mygo_danmaku_render -c -o "$tmp/$arm.exe" .
+                if ($LASTEXITCODE) { throw 'Cannot build control' }
+            }
+            go test -mod=readonly -buildvcs=false -c -o "$tmp/text-$arm.exe" github.com/egoist/mygo/internal/text
+            if ($LASTEXITCODE) { throw "Cannot build text test $arm" }
+        } finally {
+            if ($arm -eq 'previous') { Pop-Location }
         }
-        if ($source -ceq $probe) { throw "Missing test candidate $arm" }
-        $probe | Set-Content "$tmp/$arm.go"
-        $patch = @{}
-        $patch[$path] = "$tmp/$arm.go"
-        @{Replace=$patch} | ConvertTo-Json | Set-Content "$tmp/$arm.json"
-        go test -mod=readonly -buildvcs=false "-overlay=$tmp/$arm.json" -tags mygo_danmaku_render -c -o "$tmp/$arm.exe" .
-        if ($LASTEXITCODE) { throw "Cannot build $arm" }
     }
     foreach ($pair in 1..7) {
-        $order = if ($pair % 2) { 'drop','small','short','head' } else { 'head','short','small','drop' }
+        $order = if ($pair % 2) { 'previous','head' } else { 'head','previous' }
         foreach ($arm in $order) {
             Write-Output "Cache $pair, $arm"
-            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentReplay$/^(Normal|Opening|Dense)$/^(CJK|Unique)$' '-test.benchtime=1x' '-test.benchmem'
-            if ($LASTEXITCODE) { throw "Failed $arm" }
+            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^Benchmark(CommentRequest|AnonymousCommentRequest)$' '-test.benchtime=240ms' '-test.benchmem'
+            if ($LASTEXITCODE) { throw "Failed parsing $arm" }
+            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkDanmakuFrame/(Moving|Unique|Long|Paused)$' '-test.benchtime=240ms' '-test.benchmem'
+            if ($LASTEXITCODE) { throw "Failed labels $arm" }
+            & "$tmp/text-$arm.exe" '-test.run' '^TestStrokeBitmap' '-test.bench' '^BenchmarkCommentStrokes$' '-test.benchtime=200ms' '-test.benchmem'
+            if ($LASTEXITCODE) { throw "Failed strokes $arm" }
         }
     }
 
