@@ -174,11 +174,18 @@ func benchmarkRequest(b *testing.B, variety string) {
 // rectangles and full replacements. There is no network, media startup,
 // CPU raster of the scene, GPU submission or Present.
 func BenchmarkNativeCommentReplay(b *testing.B) {
-	benchmarkNativeCommentReplay(b, 1280, 720)
+	benchmarkNativeCommentReplay(b, 1280, 720, false)
 }
 
 func BenchmarkNativeCommentReplayFullHD(b *testing.B) {
-	benchmarkNativeCommentReplay(b, 1920, 1080)
+	benchmarkNativeCommentReplay(b, 1920, 1080, false)
+}
+
+// Run for three complete lifetimes of a moving label. The last three
+// seconds have no comments left from the initial set.
+func BenchmarkNativeCommentSustained(b *testing.B) {
+	b.Run("720p", func(b *testing.B) { benchmarkNativeCommentReplay(b, 1280, 720, true) })
+	b.Run("1080p", func(b *testing.B) { benchmarkNativeCommentReplay(b, 1920, 1080, true) })
 }
 
 // At the exact start of a moving comment it can already have a lane
@@ -199,7 +206,7 @@ func replayFrameCounts(d *danmakuOverlay, glyphs int) [3]uint32 {
 	return [3]uint32{uint32(len(d.active)), uint32(labels), uint32(glyphs)}
 }
 
-func benchmarkNativeCommentReplay(b *testing.B, width, height int) {
+func benchmarkNativeCommentReplay(b *testing.B, width, height int, sustained bool) {
 	for _, cfg := range []struct {
 		name                 string
 		step, burst          int
@@ -212,8 +219,15 @@ func benchmarkNativeCommentReplay(b *testing.B, width, height int) {
 		// Distinguish varied lines that reuse digits from lines that
 		// keep bringing new CJK glyphs into the atlases.
 		for _, label := range []string{"Repeated", "Unique", "CJK"} {
+			count, frames := 1200, 300
+			if sustained {
+				if cfg.name != "Dense" || label != "CJK" {
+					continue
+				}
+				count, frames, cfg.total = 1800, 720, 250194
+			}
 			b.Run(cfg.name+"/"+label, func(b *testing.B) {
-				w := replayCommentRequest(b, commentReplayJSON(1200, cfg.step, cfg.burst, label))
+				w := replayCommentRequest(b, commentReplayJSON(count, cfg.step, cfg.burst, label))
 				now := replayClock(b)
 				var first, load time.Duration
 				var initial, peak, active, glyphs, rebuilds, atlasBytes int
@@ -221,10 +235,9 @@ func benchmarkNativeCommentReplay(b *testing.B, width, height int) {
 				var reloadBytes, uploadBytes int64
 				var calls int
 				var updates, maskRebuilds, colorRebuilds uint64
-				durations := make([]time.Duration, 0, b.N*300)
+				durations := make([]time.Duration, 0, b.N*frames)
 				var live int64
-				const frames = 300
-				var counts [frames + 1][3]uint32
+				counts := make([][3]uint32, frames+1)
 				b.ReportAllocs()
 				b.ResetTimer()
 				for range b.N {
@@ -243,7 +256,7 @@ func benchmarkNativeCommentReplay(b *testing.B, width, height int) {
 					b.StartTimer()
 					t0 := now()
 					rows, err := nativeComments(b.Context(), w)
-					if err != nil || len(rows) != 1200 {
+					if err != nil || len(rows) != count {
 						b.Fatal(len(rows), err)
 					}
 					n.stagedComments = &nativeCommentData{rows: rows, cues: makeDanmakuCues(rows)}
@@ -295,7 +308,7 @@ func benchmarkNativeCommentReplay(b *testing.B, width, height int) {
 					}
 					atlasBytes += len(mask.Pix) + len(color.Pix)
 					b.StopTimer()
-					if n.danmaku.last < 4980 || len(n.commentRows) != len(rows) || peak == 0 {
+					if n.danmaku.last < int64(frames*1000/60-20) || len(n.commentRows) != len(rows) || peak == 0 {
 						b.Fatal("incomplete playback", n.danmaku.last, peak)
 					}
 					runtime.GC()
@@ -315,6 +328,20 @@ func benchmarkNativeCommentReplay(b *testing.B, width, height int) {
 					b.Fatal(err)
 				}
 				b.Logf("frame-counts=%s %x", b.Name(), sum.Sum(nil))
+				if sustained {
+					const last = 3 * 60
+					var elapsed time.Duration
+					tail := make([]time.Duration, 0, last*b.N)
+					for end := frames; end <= len(durations); end += frames {
+						tail = append(tail, durations[end-last:end]...)
+					}
+					for _, d := range tail {
+						elapsed += d
+					}
+					slices.Sort(tail)
+					b.ReportMetric(float64(elapsed)/1e6/float64(b.N), "last3-ms")
+					b.ReportMetric(float64(tail[(len(tail)*95+99)/100-1])/1e6, "last3-p95-ms")
+				}
 				slices.Sort(durations)
 				b.ReportMetric(float64(load)/1e6/float64(b.N), "load-ms")
 				b.ReportMetric(float64(first)/1e6/float64(b.N), "first-ms")
