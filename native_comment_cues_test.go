@@ -51,3 +51,37 @@ func TestUnrelatedNGEntrySharesOnlyUnfilteredCues(t *testing.T) {
 		t.Fatal("filter changed shared cues")
 	}
 }
+
+func TestNGKeepsUnblockedRunsInSourceOrder(t *testing.T) {
+	a, b, c := commentAuthor{ID: "11"}, commentAuthor{ID: "22"}, commentAuthor{ID: "33"}
+	var rows []timedComment
+	for i, user := range []commentAuthor{a, b, b, c, c, a, c, b, a} {
+		row := timedComment{Body: user.ID, VposMs: int64(i * 200), author: user}
+		if i%3 == 0 {
+			row.Commands = []string{"ue"}
+		}
+		rows = append(rows, row)
+	}
+	n := &nativePlayer{allComments: rows, allCues: makeDanmakuCues(rows)}
+	original := slices.Clone(n.allCues)
+	for _, blocked := range []map[commentAuthor]bool{
+		{a: true}, {b: true}, {b: false}, {b: true, c: true}, {a: true, b: true, c: true}, {a: true, b: false}, nil,
+	} {
+		n.applyCommentNG(blocked)
+		var indices []int
+		var cues []danmakuCue
+		for i, row := range rows {
+			if !blocked[row.author] {
+				indices = append(indices, i)
+			}
+		}
+		for _, cue := range original {
+			if !blocked[cue.author] {
+				cues = append(cues, cue)
+			}
+		}
+		if !slices.Equal(indices, n.commentRows) || !slices.Equal(cues, n.comments) || !slices.Equal(n.allCues, original) {
+			t.Fatal("NG changed an unblocked cue or row", blocked)
+		}
+	}
+}

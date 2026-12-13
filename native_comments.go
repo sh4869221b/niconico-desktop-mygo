@@ -45,6 +45,20 @@ func (n *nativePlayer) applyCommentNG(blocked map[commentAuthor]bool) {
 }
 
 func (n *nativePlayer) filterCommentNG(blocked map[commentAuthor]bool) {
+	// A single NG entry can be compared directly in both passes.
+	var single commentAuthor
+	var enabled bool
+	if len(blocked) == 1 {
+		for author, on := range blocked {
+			single, enabled = author, on
+		}
+	}
+	isBlocked := func(a commentAuthor) bool {
+		if len(blocked) == 1 {
+			return enabled && a == single
+		}
+		return blocked[a]
+	}
 	n.commentRows = slices.Grow(n.commentRows[:0], len(n.allComments))
 	if len(blocked) == 0 {
 		n.commentRows = n.commentRows[:len(n.allComments)]
@@ -53,7 +67,7 @@ func (n *nativePlayer) filterCommentNG(blocked map[commentAuthor]bool) {
 		}
 	} else {
 		for i := range n.allComments {
-			if !blocked[n.allComments[i].author] {
+			if !isBlocked(n.allComments[i].author) {
 				n.commentRows = append(n.commentRows, i)
 			}
 		}
@@ -65,11 +79,15 @@ func (n *nativePlayer) filterCommentNG(blocked map[commentAuthor]bool) {
 		n.comments = n.allCues
 	} else {
 		filtered := slices.Grow(n.filteredCues[:0], len(n.commentRows))
+		// Copy whole surviving runs between blocked authors.
+		start := 0
 		for i := range n.allCues {
-			if !blocked[n.allCues[i].author] {
-				filtered = append(filtered, n.allCues[i])
+			if isBlocked(n.allCues[i].author) {
+				filtered = append(filtered, n.allCues[start:i]...)
+				start = i + 1
 			}
 		}
+		filtered = append(filtered, n.allCues[start:]...)
 		if len(filtered) < len(n.filteredCues) {
 			clear(n.filteredCues[len(filtered):])
 		}
