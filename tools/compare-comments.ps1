@@ -143,6 +143,59 @@ try {
         $order = @($order[1..5]) + @($order[0])
     }
 
+    # Check ordinary and metadata-heavy rows, including fields ignored by the overlay.
+    $bench = (Resolve-Path 'native_danmaku_pipeline_bench_test.go').Path
+    (Get-Content $bench -Raw) + @'
+func BenchmarkCommentFields(b *testing.B){
+    for _,kind:=range []string{"Unique","Anonymous","Metadata"} {
+      b.Run(kind,func(b *testing.B) {
+        data:=commentReplayJSON(15000,10,112,kind)
+        if kind=="Metadata" {
+          data=strings.ReplaceAll(data,`"isPremium":false`,`"isPremium":false,"nicoruId":null,"source":"nicoru","score":0,"postedAt":"2020-03-10","sharedNgLevel":"NONE","isMyPost":false,"nicoruCount":0`)
+        }
+        raw:=[]byte(data)
+        for b.Loop(){ rows,err:=decodeNativeCommentRows(raw,"sm9");if err!=nil||len(rows)!=15000 {b.Fatal(err,len(rows))}}
+      })
+    }
+}
+'@ | Set-Content "$tmp/fields-test.go"
+    $ov = @{}
+    $ov[$bench] = "$tmp/fields-test.go"
+    $tokens = (Resolve-Path 'native_comment_tokens.go').Path
+    $txt = Get-Content $tokens -Raw
+    $from = $txt.IndexOf('switch key {')
+    $until = $txt.IndexOf('// Decode the first array')
+    $function = @'
+    if key == "" { return "" }
+    var want string
+    switch key[0] {
+    case 'b','B': want="body"
+    case 'c','C': want="commands"
+    case 'u','U': want="userId"
+    case 'v','V': want="vposMs"
+    default: return ""
+    }
+    if key==want || strings.EqualFold(key,want) {return want}
+    return ""
+}
+
+'@
+    ($txt.Substring(0,$from) + $function + $txt.Substring($until)) | Set-Content "$tmp/fields.go"
+    foreach ($arm in 'previous','first') {
+        if ($arm -eq 'first') { $ov[$tokens] = "$tmp/fields.go" }
+        @{Replace=$ov} | ConvertTo-Json | Set-Content "$tmp/fields.json"
+        go test -mod=readonly -buildvcs=false "-overlay=$tmp/fields.json" -c -o "$tmp/fields-$arm.exe" .
+        if ($LASTEXITCODE) { throw "Cannot compile fields $arm" }
+    }
+    foreach ($pair in 1..7) {
+        $order = if ($pair % 2) { 'previous','first' } else { 'first','previous' }
+        foreach ($arm in $order) {
+            Write-Output "Fields $pair, $arm"
+            & "$tmp/fields-$arm.exe" '-test.run' '^Fuzz(NativeCommentRowTokens|StreamCommentRows)$' '-test.bench' '^BenchmarkCommentFields$' '-test.benchtime=340ms' '-test.benchmem'
+            if ($LASTEXITCODE) { throw "Failed field comparison $arm" }
+        }
+    }
+
     foreach ($round in 1..$Rounds) {
         $order = if ($round % 2) { 'base','head' } else { 'head','base' }
         foreach ($arm in $order) {
