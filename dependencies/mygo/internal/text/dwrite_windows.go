@@ -466,6 +466,14 @@ type dwrite struct {
 	names   []string
 
 	scratch []byte
+	// The glyph run and its indices are also passed to typed callbacks
+	// for color fonts and older systems. Their argument addresses escape,
+	// so reuse a single set under the text system's lock.
+	glyphArgs struct {
+		run     dwGlyphRun
+		index   uint16
+		advance float32
+	}
 	// firsts is room for the code unit starting the cluster of each glyph of
 	// a run (run).
 	firsts []uint32
@@ -1732,20 +1740,20 @@ func (e *dwrite) baseline(y float32) float32 { return float32(math.Round(float64
 
 func (e *dwrite) glyph(f *Font, id uint32, scale, dx float32, _ Shade, subpixel bool) bitmap {
 	e.settings()
-	index := uint16(id)
-	var advance float32
-	run := dwGlyphRun{fontFace: f.native, fontEmSize: f.Size * scale, glyphCount: 1, glyphIndices: &index, glyphAdvances: &advance}
+	g := &e.glyphArgs
+	g.index, g.advance = uint16(id), 0
+	g.run = dwGlyphRun{fontFace: f.native, fontEmSize: f.Size * scale, glyphCount: 1, glyphIndices: &g.index, glyphAdvances: &g.advance}
 	if shifts, ok := f.data.(cellShifts); ok {
 		dx += shifts[id] * scale
 	}
 	if f.color {
-		if b, ok := e.colorGlyph(&run, dx); ok {
+		if b, ok := e.colorGlyph(&g.run, dx); ok {
 			return b
 		}
 	}
 	mode, gridFit := e.mode(f, scale)
 	subpixel = subpixel && e.clearType
-	a, r, ok := e.analyzeAs(&run, dx, 0, mode, gridFit, subpixel)
+	a, r, ok := e.analyzeAs(&g.run, dx, 0, mode, gridFit, subpixel)
 	if !ok {
 		return bitmap{}
 	}
@@ -1969,8 +1977,10 @@ func (e *dwrite) analyzeAs(run *dwGlyphRun, x, y float32, mode, gridFit uintptr,
 				f, run, 0, mode, measuringModeNatural, gridFit, antialias, x, y, &a)
 		}
 	} else {
+		var legacy uintptr
 		hr = method[func(this uintptr, run *dwGlyphRun, pixelsPerDip float32, transform, rendering, measuring uintptr, x, y float32, out *uintptr) uintptr](e.methods, e.factory, factoryCreateGlyphRunAnalysis)(
-			e.factory, run, 1, 0, mode, measuringModeNatural, x, y, &a)
+			e.factory, run, 1, 0, mode, measuringModeNatural, x, y, &legacy)
+		a = legacy
 	}
 	if failed(hr) || a == 0 {
 		return 0, dwRect{}, false
