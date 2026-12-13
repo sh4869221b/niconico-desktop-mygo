@@ -227,7 +227,10 @@ func TestDanmakuMergePreservesStableTies(t *testing.T) {
 		}
 		var want []danmakuCue
 		for i := range rows {
-			want = append(want, makeDanmakuCues(rows[i:i+1])...)
+			for _, c := range makeDanmakuCues(rows[i : i+1]) {
+				c.row = uint16(i)
+				want = append(want, c)
+			}
 		}
 		slices.SortStableFunc(want, func(a, b danmakuCue) int { return cmp.Compare(a.start, b.start) })
 		if got := makeDanmakuCues(rows); !slices.Equal(got, want) {

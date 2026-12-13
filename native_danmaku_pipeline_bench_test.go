@@ -343,8 +343,14 @@ func checkPlayerTimeline(t *testing.T, data string) {
 			t.Fatalf("at %d ms, player %v, overlay %d ms", wantMS, stream.Position(), d.last)
 		}
 		i := 0
-		for _, c := range n.allCues {
-			if c.start <= wantMS && wantMS < c.end && !app.commentNG.blocked[c.author] {
+		var visible []timedComment
+		for _, row := range n.allComments {
+			if !app.commentNG.blocked[row.author] {
+				visible = append(visible, row)
+			}
+		}
+		for _, c := range makeDanmakuCues(visible) {
+			if c.start <= wantMS && wantMS < c.end {
 				if i >= len(d.active) || d.active[i].body != c.body || d.active[i].style != c.style || d.active[i].start != c.start || d.active[i].end != c.end {
 					t.Fatalf("at %d ms, missing or reordered cue %d", wantMS, i)
 				}

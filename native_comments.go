@@ -45,7 +45,7 @@ func (n *nativePlayer) applyCommentNG(blocked map[commentAuthor]bool) {
 }
 
 func (n *nativePlayer) filterCommentNG(blocked map[commentAuthor]bool) {
-	// A single NG entry can be compared directly in both passes.
+	// A single NG entry can be compared directly.
 	var single commentAuthor
 	var enabled bool
 	if len(blocked) == 1 {
@@ -59,6 +59,9 @@ func (n *nativePlayer) filterCommentNG(blocked map[commentAuthor]bool) {
 		}
 		return blocked[a]
 	}
+	// The list and the overlay have different orders. Mark the hidden
+	// rows once so the overlay never hashes an author a second time.
+	var hidden [(nativeCommentLimit + 63) / 64]uint64
 	n.commentRows = slices.Grow(n.commentRows[:0], len(n.allComments))
 	if len(blocked) == 0 {
 		n.commentRows = n.commentRows[:len(n.allComments)]
@@ -69,6 +72,8 @@ func (n *nativePlayer) filterCommentNG(blocked map[commentAuthor]bool) {
 		for i := range n.allComments {
 			if !isBlocked(n.allComments[i].author) {
 				n.commentRows = append(n.commentRows, i)
+			} else {
+				hidden[i/64] |= 1 << (i % 64)
 			}
 		}
 	}
@@ -82,7 +87,7 @@ func (n *nativePlayer) filterCommentNG(blocked map[commentAuthor]bool) {
 		// Copy whole surviving runs between blocked authors.
 		start := 0
 		for i := range n.allCues {
-			if isBlocked(n.allCues[i].author) {
+			if j := n.allCues[i].row; hidden[j/64]&(1<<(j%64)) != 0 {
 				filtered = append(filtered, n.allCues[start:i]...)
 				start = i + 1
 			}

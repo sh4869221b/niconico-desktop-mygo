@@ -12,15 +12,16 @@ import (
 
 func TestStartMeasuresNegativeAndFixedCues(t *testing.T) {
 	blocked := commentAuthor{ID: "muted"}
-	cues := makeDanmakuCues([]timedComment{
+	rows := []timedComment{
 		{VposMs: 0, Body: "flow"},
 		{VposMs: 0, Body: "fixed", Commands: []string{"ue"}},
 		{VposMs: 0, Body: "ignored", author: blocked},
 		{VposMs: 0, Body: "flow"},
 		{VposMs: 4400, Body: "after seek"},
 		{VposMs: 8400, Body: "later", Commands: []string{"shita"}},
-	})
-	keys := startMeasureKeys(cues, 0, map[commentAuthor]bool{blocked: true})
+	}
+	cues := makeDanmakuCues(rows)
+	keys := startMeasureKeys(cues, 0, func(i uint16) bool { return rows[i].author == blocked })
 	if len(keys) != 2 || keys[0].body != "flow" || !keys[1].fixed {
 		t.Fatalf("unexpected opening selection: %v", keys)
 	}
