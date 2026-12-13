@@ -166,6 +166,47 @@ func TestRestoreEvictedPositions(t *testing.T) {
 	}
 }
 
+func TestEvictedBitmapSurvivesFullAtlasRetry(t *testing.T) {
+	for _, color := range []bool{false, true} {
+		s := newSystem()
+		s.EnableGlyphHints()
+		s.frame = 10
+		s.MaskAtlas, s.ColorAtlas = scene.NewAtlas(1, 16, 16), scene.NewAtlas(4, 16, 16)
+		h := s.labels.(*labelCache)
+		cache, a := &h.mask, s.MaskAtlas
+		key := glyphKey{font: &Font{Size: 18}, id: 1, stroke: 32, subpixel: true, scale: 256}
+		if color {
+			cache, a, key.stroke = &h.color, s.ColorAtlas, 0
+		}
+		pixels := bytes.Repeat([]byte{23, 128, 0, 98}, 4*a.BPP)
+		image := GlyphImage{OK: true, Subpixel: color, W: 4, H: 4, Left: -2, Top: -3}
+		cache.pixels = bytes.Clone(pixels)
+		cache.entries = map[glyphKey]savedPhase{key: {image: image, scale: 1}}
+		a.Alloc(15, 15)
+		if g, ok := h.restore(s, key, 1); !ok || g.OK || !s.Full() {
+			t.Fatal("missing full-atlas retry")
+		}
+		clear(cache.pixels)
+		s.MakeRoom()
+		if _, ok := h.restore(s, key, 1.001); ok {
+			t.Fatal("retried an image measured at a different scale")
+		}
+		g, ok := h.restore(s, key, 1)
+		if !ok || g != image {
+			t.Fatal("lost the prepared image during a repack", g)
+		}
+		for y := range 4 {
+			if !bytes.Equal(a.Pix[y*a.W*a.BPP:][:4*a.BPP], pixels[y*4*a.BPP:][:4*a.BPP]) {
+				t.Fatal("redrawn or overwritten coverage")
+			}
+		}
+		s.BeginFrame()
+		if _, ok := h.restore(s, key, 1); ok {
+			t.Fatal("kept an image past the retry")
+		}
+	}
+}
+
 func TestGlyphHintsRespectCollisionsAndEviction(t *testing.T) {
 	s := newSystem()
 	s.EnableGlyphHints()
