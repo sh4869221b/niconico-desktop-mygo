@@ -4,9 +4,75 @@ package text
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"fmt"
+	"strings"
 	"testing"
 	"unsafe"
 )
+
+func TestDirectWriteCommentGeometry(t *testing.T) {
+	s := New()
+	defer s.CloseEngine()
+	if _, ok := s.engine().(*dwrite); !ok {
+		t.Skip("DirectWrite is unavailable")
+	}
+	test := func() []byte {
+		h := sha256.New()
+		for _, text := range []string{
+			"弾幕テスト 0012！\n　歌詞", "a\tB text おはよう！ \t", "字Ａ🧑‍💻🍎e\u0301",
+			"שלום hello مرحبا", "여러 줄로 나눈 자막", strings.Repeat("A日", 61), "x",
+		} {
+			for i, width := range []float32{0, 87.25, 320.5} {
+				p := Params{Text: text, Width: width, RTL: i == 1, KeepSpaces: i == 0,
+					Style: Style{Family: "Arial", Size: 23.5, Weight: 700, Lang: "ja", LineHeight: 1.15}}
+				if strings.HasPrefix(text, "여") {
+					p.Style.Lang = "ko"
+				}
+				l := s.Shape(p)
+				if len(l.Lines) == 0 || l.Width <= 0 {
+					t.Fatal("missing text layout")
+				}
+				fmt.Fprintln(h, l.Width, l.Height, len(l.Lines))
+				for _, line := range l.Lines {
+					fmt.Fprintln(h, line.X, line.Y, line.Width, line.Height, line.Baseline, line.Ascent, line.Descent, line.Start, line.End, line.RTL)
+					for _, g := range line.Glyphs {
+						g.Font = nil // engine-specific pointer
+						fmt.Fprintln(h, g)
+					}
+				}
+			}
+		}
+		return h.Sum(nil)
+	}
+	want := test()
+	if !bytes.Equal(want, test()) {
+		t.Fatal("layout changed after reusing scratch")
+	}
+	t.Logf("layout-sha=%x", want)
+}
+
+func BenchmarkCommentShape(b *testing.B) {
+	s := New()
+	defer s.CloseEngine()
+	e, ok := s.engine().(*dwrite)
+	if !ok {
+		b.Skip("DirectWrite is unavailable")
+	}
+	style := Style{Family: "Arial", Size: 52, Weight: 700, Lang: "ja", LineHeight: 1.15}
+	for _, width := range []float32{0, 192} {
+		text := []rune("弾幕テスト 0012！")
+		b.Run(fmt.Sprint(width), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				e.resetScratch()
+				if len(e.shapeText(text, style, nil, width, false, false)) == 0 {
+					b.Fatal("missing layout")
+				}
+			}
+		})
+	}
+}
 
 func TestDirectWriteExpandSubpixels(t *testing.T) {
 	// All byte values, including equal channels, and rows that do not end
