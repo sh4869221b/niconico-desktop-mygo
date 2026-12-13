@@ -127,7 +127,7 @@ try {
         $scenes = 3
         if ($FullHD) {
             $draw = '^TestDanmakuD3D11$'
-            $scenes = 5
+            $scenes = 6
         }
         # Alternate up to three unmodified runs on the same device.
         # Each draw also synchronizes a full offscreen readback. Exclude

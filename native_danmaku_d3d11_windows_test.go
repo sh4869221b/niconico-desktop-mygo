@@ -26,6 +26,7 @@ var renderScenes = []replayScene{
 	{"Dense", "Unique", 10, 0, 88655, 1280, 720},
 	{"DenseCJK", "CJK", 10, 0, 88655, 1280, 720},
 	{"OpeningFullHD", "CJK", 40, 112, 42101, 1920, 1080},
+	{"DenseFullHD", "CJK", 10, 0, 88655, 1920, 1080},
 }
 
 func recordPlayer(t *testing.T, cfg replayScene) (*nativePlayer, *ui.Recorder) {
