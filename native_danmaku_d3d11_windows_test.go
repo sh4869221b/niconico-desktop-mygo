@@ -41,6 +41,10 @@ func recordPlayer(t *testing.T, cfg replayScene) (*nativePlayer, *ui.Recorder) {
 
 	n := &nativePlayer{stream: stream, recorded: true, showComments: true,
 		stagedComments: &nativeCommentData{rows: rows, cues: makeDanmakuCues(rows)}}
+	// The metadata worker releases commands after extracting cue styles.
+	for i := range rows {
+		rows[i].Commands = nil
+	}
 	p := &playerWindow{native: n}
 	app := &browser{player: p}
 	rec := ui.NewRecorder(func(c *ui.Context) { app.drawPlayer(p, c) }, ui.RecorderOptions{Width: cfg.width, Height: cfg.height})
