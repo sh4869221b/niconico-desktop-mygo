@@ -1781,13 +1781,21 @@ func (e *dwrite) glyphPixels(n int) []byte {
 	return e.scratch[:n]
 }
 
+// createAlpha copies the coverage of an analyzed glyph. Pass both
+// addresses directly to SyscallN, which keeps them live for the call
+// without allocating a separate copy of the rectangle or arguments.
+func createAlpha(a, kind uintptr, r dwRect, pixels []byte) bool {
+	hr, _, _ := syscall.SyscallN(vtable(a, glyphsCreateAlphaTexture), a, kind, uintptr(unsafe.Pointer(&r)), uintptr(unsafe.Pointer(&pixels[0])), uintptr(len(pixels)))
+	return !failed(hr)
+}
+
 // subpixels returns the ClearType coverage of an analyzed run's pixels in
 // r, red, green, blue and their mean for each, at the system's ClearType
 // level: none (0) is the mean of the three.
 func (e *dwrite) subpixels(a uintptr, r dwRect) []byte {
 	w, h := int(r.right-r.left), int(r.bottom-r.top)
 	pix := e.glyphPixels(4 * w * h)
-	if failed(call(a, glyphsCreateAlphaTexture, textureClearType3x1, uintptr(unsafe.Pointer(&r)), uintptr(unsafe.Pointer(&pix[0])), uintptr(3*w*h))) {
+	if !createAlpha(a, textureClearType3x1, r, pix[:3*w*h]) {
 		return nil
 	}
 	expandSubpixels(pix, min(max(e.clearLevel, 0), 1), e.bgr)
@@ -1950,8 +1958,16 @@ func (e *dwrite) analyzeAs(run *dwGlyphRun, x, y float32, mode, gridFit uintptr,
 		if e.factory3 != 0 {
 			f, index = e.factory3, factory3CreateGlyphRunAnalysis
 		}
-		hr = method[func(this uintptr, run *dwGlyphRun, transform, rendering, measuring, gridFit, antialias uintptr, x, y float32, out *uintptr) uintptr](e.methods, f, index)(
-			f, run, 0, mode, measuringModeNatural, gridFit, antialias, x, y, &a)
+		// On Windows x64, both floats here follow the first four
+		// arguments. They occupy ordinary stack slots. Keep the typed
+		// call for ARM64, where floats have their own argument registers.
+		if runtime.GOARCH == "amd64" {
+			hr, _, _ = syscall.SyscallN(vtable(f, index), f, uintptr(unsafe.Pointer(run)), 0, mode, measuringModeNatural,
+				gridFit, antialias, uintptr(math.Float32bits(x)), uintptr(math.Float32bits(y)), uintptr(unsafe.Pointer(&a)))
+		} else {
+			hr = method[func(this uintptr, run *dwGlyphRun, transform, rendering, measuring, gridFit, antialias uintptr, x, y float32, out *uintptr) uintptr](e.methods, f, index)(
+				f, run, 0, mode, measuringModeNatural, gridFit, antialias, x, y, &a)
+		}
 	} else {
 		hr = method[func(this uintptr, run *dwGlyphRun, pixelsPerDip float32, transform, rendering, measuring uintptr, x, y float32, out *uintptr) uintptr](e.methods, e.factory, factoryCreateGlyphRunAnalysis)(
 			e.factory, run, 1, 0, mode, measuringModeNatural, x, y, &a)
@@ -1960,7 +1976,8 @@ func (e *dwrite) analyzeAs(run *dwGlyphRun, x, y float32, mode, gridFit uintptr,
 		return 0, dwRect{}, false
 	}
 	var r dwRect
-	if failed(call(a, glyphsGetAlphaTextureBound, e.texture(mode, clearType), uintptr(unsafe.Pointer(&r)))) || r.right <= r.left || r.bottom <= r.top {
+	hr, _, _ = syscall.SyscallN(vtable(a, glyphsGetAlphaTextureBound), a, e.texture(mode, clearType), uintptr(unsafe.Pointer(&r)))
+	if failed(hr) || r.right <= r.left || r.bottom <= r.top {
 		release(a)
 		return 0, dwRect{}, false
 	}
@@ -1985,7 +2002,7 @@ func (e *dwrite) alpha(a uintptr, r dwRect, out []byte) []byte {
 		out = make([]byte, w*h)
 	}
 	if e.factory2 != 0 || e.aliased {
-		if failed(call(a, glyphsCreateAlphaTexture, textureAliased1x1, uintptr(unsafe.Pointer(&r)), uintptr(unsafe.Pointer(&out[0])), uintptr(len(out)))) {
+		if !createAlpha(a, textureAliased1x1, r, out) {
 			return nil
 		}
 		return out
@@ -1994,7 +2011,7 @@ func (e *dwrite) alpha(a uintptr, r dwRect, out []byte) []byte {
 	// out may share the scratch. Read three bytes before writing
 	// their mean to the first of them or earlier in the buffer.
 	buf := e.glyphPixels(n)
-	if failed(call(a, glyphsCreateAlphaTexture, textureClearType3x1, uintptr(unsafe.Pointer(&r)), uintptr(unsafe.Pointer(&buf[0])), uintptr(n))) {
+	if !createAlpha(a, textureClearType3x1, r, buf) {
 		return nil
 	}
 	for i := range out {

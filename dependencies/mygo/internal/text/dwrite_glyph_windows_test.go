@@ -5,6 +5,7 @@ package text
 import (
 	"bytes"
 	"testing"
+	"unsafe"
 )
 
 func TestDirectWriteExpandSubpixels(t *testing.T) {
@@ -88,6 +89,72 @@ func TestDirectWriteGlyphsAcrossScales(t *testing.T) {
 	for _, m := range e.modes {
 		if m.font != nil {
 			t.Fatal("held a forgotten font")
+		}
+	}
+}
+
+// Compare fractional and negative origins, including Y on color layers,
+// with the typed calls to both DirectWrite factories.
+func TestDirectWriteAnalysisArguments(t *testing.T) {
+	s := New()
+	defer s.CloseEngine()
+	e, ok := s.engine().(*dwrite)
+	if !ok || e.factory2 == 0 {
+		t.Skip("DirectWrite factory 2 unavailable")
+	}
+	e.settings()
+	layout := s.Layout(Params{Text: "Ag", Style: Style{Family: "Arial", Size: 41, Weight: 700}})
+	glyph := layout.Lines[0].Glyphs[0]
+	id := uint16(glyph.ID)
+	var advance float32
+	run := dwGlyphRun{fontFace: glyph.Font.native, fontEmSize: glyph.Font.Size, glyphCount: 1, glyphIndices: &id, glyphAdvances: &advance}
+	factory3 := e.factory3
+	defer func() { e.factory3 = factory3 }()
+	for _, f := range []uintptr{e.factory2, factory3} {
+		if f == 0 {
+			continue
+		}
+		index := factory2CreateGlyphRunAnalysis
+		e.factory3 = 0
+		if f == factory3 {
+			index = factory3CreateGlyphRunAnalysis
+			e.factory3 = f
+		}
+		reference := method[func(this uintptr, run *dwGlyphRun, transform, rendering, measuring, gridFit, antialias uintptr, x, y float32, out *uintptr) uintptr](e.methods, f, index)
+		for _, clearType := range []bool{false, true} {
+			antialias, kind, bpp := uintptr(antialiasModeGrayscale), uintptr(textureAliased1x1), 1
+			if clearType {
+				antialias, kind, bpp = antialiasModeClearType, textureClearType3x1, 3
+			}
+			read := func(a uintptr) (dwRect, []byte) {
+				t.Helper()
+				defer release(a)
+				var r dwRect
+				if failed(call(a, glyphsGetAlphaTextureBound, kind, uintptr(unsafe.Pointer(&r)))) || r.right <= r.left || r.bottom <= r.top {
+					t.Fatal("empty reference glyph")
+				}
+				buf := make([]byte, int(r.right-r.left)*int(r.bottom-r.top)*bpp)
+				if failed(call(a, glyphsCreateAlphaTexture, kind, uintptr(unsafe.Pointer(&r)), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))) {
+					t.Fatal("cannot read glyph")
+				}
+				return r, buf
+			}
+			for _, at := range [][2]float32{{0, 0}, {1.0 / 6, 0}, {-4.5, 2.75}, {11.875, -8.25}} {
+				x, y := at[0], at[1]
+				var old uintptr
+				if failed(reference(f, &run, 0, renderingModeNaturalSymmetric, measuringModeNatural, gridFitModeDefault, antialias, x, y, &old)) || old == 0 {
+					t.Fatal("typed analysis failed")
+				}
+				want, coverage := read(old)
+				a, r, ok := e.analyzeAs(&run, x, y, renderingModeNaturalSymmetric, gridFitModeDefault, clearType)
+				if !ok {
+					t.Fatal("analysis failed")
+				}
+				_, pixels := read(a)
+				if r != want || !bytes.Equal(coverage, pixels) {
+					t.Fatalf("method %d at %v, ClearType %t: different bounds or pixels", index, at, clearType)
+				}
+			}
 		}
 	}
 }
