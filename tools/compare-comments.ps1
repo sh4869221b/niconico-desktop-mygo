@@ -80,15 +80,16 @@ try {
     $scene = (Resolve-Path 'dependencies/mygo/internal/scene/atlas.go').Path
     $render = (Resolve-Path 'dependencies/mygo/internal/gpu/d3d11/offscreen.go').Path
     $test = (Resolve-Path 'native_danmaku_d3d11_windows_test.go').Path
-    # Simulate the same log eviction point as the current implementation,
-    # and compare retaining all 512 changes or up to 2,048 of them.
+    # Rotate strategies across devices as well as within each frame.
+    # Keep the same 512-entry maximum. After wrapping, retain the
+    # most recent 384 changes and model the old trimming point too.
     $src = (Get-Content -Raw $scene).Replace('type Atlas struct {', 'type Atlas struct { StudyPlan int; short int;')
     $src = $src.Replace('a.log = append(a.log, r)', 'a.short++; if a.short>atlasLog { a.short=atlasLog/2 }; a.log = append(a.log, r)')
-    $src = $src.Replace('if len(a.log) > atlasLog {', 'if len(a.log)>4096 {')
-    $src = $src.Replace('len(a.log)-atlasLog/2:', 'len(a.log)-2048:')
+    $src = $src.Replace('len(a.log)-atlasLog/2:', 'len(a.log)-atlasLog*3/4:')
     $src = $src.Replace('a.log = a.log[:0]', 'a.short=0; a.log = a.log[:0]')
-    $src = $src.Replace('if n > uint64(len(a.log)) {', 'if n>uint64(len(a.log)) || a.StudyPlan==0 && n>uint64(a.short) || a.StudyPlan==1 && n>512 || n>2048 {')
-    $src = $src.Replace('var bands [32]image.Rectangle', 'var pool [128]image.Rectangle; bands := pool[:max(32,a.StudyPlan)]')
+    $src = $src.Replace('if n > uint64(len(a.log)) {', 'if n>uint64(len(a.log)) || a.StudyPlan==0 && n>uint64(a.short) {')
+    $src = $src.Replace('var bands [32]image.Rectangle', 'var pool [48]image.Rectangle; bands := pool[:];if a.StudyPlan<2 {bands=bands[:32]}')
+    $src = $src.Replace('if area*2 >= union.Dx()*union.Dy() {', 'saved:=(union.Dx()*union.Dy()-area)*a.BPP; if (a.StudyPlan<3 && area*2>=union.Dx()*union.Dy()) || (a.StudyPlan>=3 && saved<=(n-1)*a.StudyPlan*1024){')
     $src += @'
 
 // Test-only access to the occupied rows at the end of each frame.
@@ -111,7 +112,9 @@ func (f *Frames) StudyUpload(s *scene.Scene, plan int) error {
     $src = Get-Content -Raw $test
     $src += @'
 
+var testRound int
 func BenchmarkD3D11Transfers(b *testing.B) {
+    testRound++
     for _,h:=range []int{720,1080}{
        benchmarkTransfers(b,h*16/9,h)
     }
@@ -134,14 +137,15 @@ func benchmarkTransfers(b *testing.B,width,height int) {
     frame:=rec.Frame(0)
     mask,color:=frame.MaskAtlas, frame.ColorAtlas
     mv,cv,mg,cg:=mask.Version(),color.Version(),mask.Generation(),color.Generation()
-    plans:=[...]int{0,1,32,48,64,96,128}
+    plans:=[...]int{0,1,2,4,8,16,32,64}
     var elapsed [len(plans)]time.Duration
     var bytes,all [len(plans)]int64
     var full,used int64
     var refresh,tooMany,maxN int
     var calls [len(plans)]int
     var upload [len(plans)]func()error
-    for j,plan:=range plans {
+    for q:=range plans {
+        j:=(q+testRound)%len(plans);plan:=plans[j]
         renderer,err:=ui.NewTestFrames(width,height)
         if err!=nil{b.Fatal(err)}
         defer renderer.Release()
@@ -162,7 +166,7 @@ func benchmarkTransfers(b *testing.B,width,height int) {
         if mg==mask.Generation() {maxN=max(maxN,int(mask.Version()-mv))}
         if cg==color.Generation() {maxN=max(maxN,int(color.Version()-cv))}
         for k:=range plans{
-            j:=(i+k)%len(plans)
+            j:=(i+k+testRound)%len(plans)
             start:=now()
             err:=upload[j]()
             spent:=now()-start
@@ -198,42 +202,52 @@ func benchmarkTransfers(b *testing.B,width,height int) {
     @{Replace=$ov} | ConvertTo-Json | Set-Content "$tmp/upload.json"
     go test -mod=readonly -buildvcs=false "-overlay=$tmp/upload.json" -tags mygo_danmaku_render -c -o "$tmp/transfer.exe" .
     if ($LASTEXITCODE) { throw 'Cannot compile transfer probe' }
-    & "$tmp/transfer.exe" '-test.run' '^$' '-test.bench' '^BenchmarkD3D11Transfers$' '-test.benchtime=1x' '-test.count=7' '-test.v'
+    & "$tmp/transfer.exe" '-test.run' '^$' '-test.bench' '^BenchmarkD3D11Transfers$' '-test.benchtime=1x' '-test.count=8' '-test.v'
     if ($LASTEXITCODE) { throw 'Cannot run transfer probe' }
 
-    # Use identical limit and five-second workloads while varying only
-    # label retention and burst reservation.
-    $steps = [ordered]@{
-        previous = '4340ff97440d7d9da15ce9bf4b003f08d024b1a9'
-        held = '8b9879249c8b00f84c706559d64c8f9c5cd91c5d'
+    # Change the outline alone. Run the full CPU replay with both
+    # implementations before comparing the final renderer outputs.
+    $previous = 'd098747d7e8ae7448965e2f3bb883681ce166990'
+    git fetch --no-tags --depth=1 origin $previous
+    if ($LASTEXITCODE) { throw "Cannot fetch $previous" }
+    $file = 'dependencies/mygo/internal/text/stroke.go'
+    git archive -o "$tmp/previous.tar" $previous -- $file
+    if ($LASTEXITCODE) { throw "Cannot export $previous" }
+    tar -xf "$tmp/previous.tar" -C "$tmp"
+    if ($LASTEXITCODE) { throw 'Cannot unpack stroke test' }
+    $ov = @{}
+    $ov[(Resolve-Path $file).Path] = "$tmp/$file"
+    @{Replace=$ov} | ConvertTo-Json | Set-Content "$tmp/previous.json"
+    go test -mod=readonly -buildvcs=false "-overlay=$tmp/previous.json" -tags mygo_danmaku_render -c -o "$tmp/previous.exe" .
+    if ($LASTEXITCODE) { throw 'Cannot build player with the previous outline' }
+    go test -mod=readonly -buildvcs=false "-overlay=$tmp/previous.json" -c -o "$tmp/outline-previous.exe" github.com/egoist/mygo/internal/text
+    if ($LASTEXITCODE) { throw 'Cannot build previous outline' }
+    go test -mod=readonly -buildvcs=false -c -o "$tmp/outline-head.exe" github.com/egoist/mygo/internal/text
+    if ($LASTEXITCODE) { throw 'Cannot build new outline' }
+    $order = @('previous','head')
+    foreach ($arm in $order) {
+        & "$tmp/outline-$arm.exe" '-test.run' '^TestStroke' '-test.v'
+        if ($LASTEXITCODE) { throw "Failed stroke coverage $arm" }
     }
-    $files = @('native_danmaku.go','native_player.go','dependencies/mygo/ui/text_label.go')
-    foreach ($arm in $steps.Keys) {
-        $revision = $steps[$arm]
-        git fetch --no-tags --depth=1 origin $revision
-        if ($LASTEXITCODE) { throw "Cannot fetch $revision" }
-        New-Item -ItemType Directory "$tmp/$arm" -Force | Out-Null
-        git archive -o "$tmp/$arm.tar" $revision -- @files
-        if ($LASTEXITCODE) { throw "Cannot export $revision" }
-        tar -xf "$tmp/$arm.tar" -C "$tmp/$arm"
-        if ($LASTEXITCODE) { throw "Cannot unpack $revision" }
-        $ov = @{}
-        foreach ($file in $files) { $ov[(Resolve-Path $file).Path] = "$tmp/$arm/$file" }
-        @{Replace=$ov} | ConvertTo-Json | Set-Content "$tmp/$arm.json"
-        go test -mod=readonly -buildvcs=false "-overlay=$tmp/$arm.json" -tags mygo_danmaku_render -c -o "$tmp/$arm.exe" .
-        if ($LASTEXITCODE) { throw "Cannot build player for $arm" }
-
-    }
-    $order = @('previous','held','head')
-    foreach ($pair in 1..6) {
+    foreach ($pair in 1..8) {
         foreach ($arm in $order) {
             Write-Output "Cache $pair, $arm"
-            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentLimit$' '-test.benchtime=1x' '-test.benchmem'
-            if ($LASTEXITCODE) { throw "Failed limit comparison $arm" }
-            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentReplay$/(Normal|Opening|Dense)/(CJK|Unique)$' '-test.benchtime=1x' '-test.benchmem'
+            & "$tmp/outline-$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkCommentStrokes$' '-test.benchtime=200ms' '-test.benchmem'
+            if ($LASTEXITCODE) { throw "Failed stroke comparison $arm" }
+            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentReplay(FullHD)?$/Opening/CJK$' '-test.benchtime=1x' '-test.benchmem'
             if ($LASTEXITCODE) { throw "Failed replay comparison $arm" }
         }
-        $order = @($order[1], $order[2], $order[0])
+        $order = @($order[1], $order[0])
+    }
+    Write-Output "Report 1, extra"
+    foreach ($case in 'ReplayFullHD$/Opening/CJK$', 'Replay$/Dense/Unique$', 'Limit$/Unique$') {
+        Write-Output "CPU profile $case"
+        & "$tmp/head.exe" '-test.run' '^$' '-test.bench' "^BenchmarkNativeComment$case" '-test.benchtime=4x' "-test.cpuprofile=$tmp/cpu.pprof" "-test.memprofile=$tmp/alloc.pprof"
+        if ($LASTEXITCODE) { throw 'Failed CPU profile' }
+        go tool pprof -top -nodecount=24 "$tmp/head.exe" "$tmp/cpu.pprof"
+        if ($LASTEXITCODE) { throw 'Failed CPU report' }
+        go tool pprof -top -alloc_space -nodecount=15 "$tmp/head.exe" "$tmp/alloc.pprof"
+        if ($LASTEXITCODE) { throw 'Failed allocation report' }
     }
 
     foreach ($round in 1..$Rounds) {
