@@ -56,36 +56,74 @@ func appendNativeComment(rows []timedComment, row timedComment, videoID string) 
 	return append(rows, row)
 }
 
-// sortCommentRows orders retained comments by playback time, breaking ties
-// in response order. Both the validated millisecond position (one day) and
-// the source index (nativeCommentLimit) fit in 32 bits.
+// Most responses consist of a few time-ordered threads. Merge them
+// stably, and sort compact keys if the input is more disordered.
 func sortCommentRows(rows []timedComment) {
+	const _ = uint16(nativeCommentLimit) // every source index fits in 16 bits
+	type run struct{ lo, hi int }
+	var runs [4]run
+	used, start := 0, 0
 	for i := 1; i < len(rows); i++ {
 		if rows[i-1].VposMs <= rows[i].VposMs {
 			continue
 		}
-		// Sort compact keys and move each pointer-rich row at most once.
-		order := make([]uint64, len(rows))
-		for i := range rows {
-			order[i] = uint64(rows[i].VposMs)<<32 | uint64(i)
-		}
-		slices.Sort(order)
-		for start, key := range order {
-			src := int(uint32(key))
-			if src == start {
-				continue
+		if used == len(runs)-1 {
+			// More runs or arbitrary order: include the original index in
+			// each key to break ties without moving rows during the sort.
+			keys := make([]uint64, len(rows))
+			for j := range rows {
+				keys[j] = uint64(rows[j].VposMs)<<16 | uint64(j)
 			}
-			saved := rows[start]
-			dst := start
-			for src != start {
-				rows[dst] = rows[src]
-				order[dst] = uint64(dst) // mark this destination as filled
-				dst = src
-				src = int(uint32(order[dst]))
-			}
-			rows[dst] = saved
-			order[dst] = uint64(dst)
+			slices.Sort(keys)
+			permuteCommentRows(rows, keys)
+			return
 		}
+		runs[used] = run{start, i}
+		used++
+		start = i
+	}
+	if used == 0 {
 		return
+	}
+	runs[used] = run{start, len(rows)}
+	used++
+	order := make([]uint16, len(rows))
+	for i := range rows {
+		// On a tie the earlier run wins, preserving response order.
+		best := 0
+		for j := 1; j < used; j++ {
+			if rows[runs[j].lo].VposMs < rows[runs[best].lo].VposMs {
+				best = j
+			}
+		}
+		r := &runs[best]
+		order[i] = uint16(r.lo)
+		r.lo++
+		if r.lo == r.hi {
+			copy(runs[best:], runs[best+1:used])
+			used--
+		}
+	}
+	permuteCommentRows(rows, order)
+}
+
+// The low 16 bits of each key hold the source index. Apply the
+// permutation in cycles, moving each pointer-rich row at most once.
+func permuteCommentRows[K uint64 | uint16](rows []timedComment, order []K) {
+	for start, key := range order {
+		src := int(uint16(key))
+		if src == start {
+			continue
+		}
+		saved := rows[start]
+		dst := start
+		for src != start {
+			rows[dst] = rows[src]
+			order[dst] = K(dst) // mark the destination as filled
+			dst = src
+			src = int(uint16(order[dst]))
+		}
+		rows[dst] = saved
+		order[dst] = K(dst)
 	}
 }

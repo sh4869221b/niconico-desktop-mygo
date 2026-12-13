@@ -220,3 +220,22 @@ func TestSortCommentRowsStable(t *testing.T) {
 		}
 	}
 }
+
+func TestSortCommentRowRuns(t *testing.T) {
+	// Uneven lengths exercise removal of the first, middle and last
+	// run. Duplicate positions straddle every thread boundary.
+	for _, lengths := range [][]int{{8, 3}, {4, 2, 8}, {6, 8, 2, 4}, {10, 2, 6, 4, 8}} {
+		var rows []timedComment
+		for thread, size := range lengths {
+			for i := range size {
+				rows = append(rows, timedComment{Body: fmt.Sprintf("%d/%d", thread, i), VposMs: int64(i) * 1000})
+			}
+		}
+		want := slices.Clone(rows)
+		slices.SortStableFunc(want, func(a, b timedComment) int { return cmp.Compare(a.VposMs, b.VposMs) })
+		sortCommentRows(rows)
+		if !reflect.DeepEqual(rows, want) {
+			t.Fatalf("unstable merge of runs %v", lengths)
+		}
+	}
+}
