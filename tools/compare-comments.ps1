@@ -67,41 +67,77 @@ try {
     }
     Write-Output 'All 50 frame hashes and active counts match.'
 
-    # Isolate the cue index and thick-stroke core from the previous experiments.
-    $prev = '0da9af19ab18a379ae496bb730d36ebc8c54e2c5'
-    git fetch --no-tags --depth=1 origin $prev
-    if ($LASTEXITCODE) { throw 'Cannot fetch control revision' }
-    New-Item -ItemType Directory "$tmp/previous" -Force | Out-Null
-    git archive -o "$tmp/previous.tar" $prev
-    if ($LASTEXITCODE) { throw 'Cannot export control revision' }
-    tar -xf "$tmp/previous.tar" -C "$tmp/previous"
-    if ($LASTEXITCODE) { throw 'Cannot unpack control revision' }
-    Copy-Item dependencies/mygo/internal/text/stroke_test.go "$tmp/previous/dependencies/mygo/internal/text/"
-    foreach ($arm in 'previous','head') {
-        if ($arm -eq 'previous') { Push-Location "$tmp/previous" }
-        try {
-            if ($arm -eq 'previous') {
-                go test -mod=readonly -buildvcs=false -tags mygo_danmaku_render -c -o "$tmp/$arm.exe" .
-                if ($LASTEXITCODE) { throw 'Cannot build control' }
-            }
-            go test -mod=readonly -buildvcs=false -c -o "$tmp/text-$arm.exe" github.com/egoist/mygo/internal/text
-            if ($LASTEXITCODE) { throw "Cannot build text test $arm" }
-        } finally {
-            if ($arm -eq 'previous') { Pop-Location }
-        }
+    # Keep each successive change separate for a short seek/NG benchmark.
+    $steps = [ordered]@{
+        previous = '0da9af19ab18a379ae496bb730d36ebc8c54e2c5'
+        pair     = '742060630f70e4f3960b16e469b51e3119080f3d'
+        index    = 'ac683cc03ea79c48084af1f5e2fcf34ca9f52164'
+        bounds   = '094c8a3596caa53d2a169a0c4e4036e250796d91'
     }
+    foreach ($arm in $steps.Keys) {
+        $revision = $steps[$arm]
+        git fetch --no-tags --depth=1 origin $revision
+        if ($LASTEXITCODE) { throw "Cannot fetch $revision" }
+        New-Item -ItemType Directory "$tmp/$arm" -Force | Out-Null
+        git archive -o "$tmp/$arm.tar" $revision
+        if ($LASTEXITCODE) { throw "Cannot export $revision" }
+        tar -xf "$tmp/$arm.tar" -C "$tmp/$arm"
+        if ($LASTEXITCODE) { throw "Cannot unpack $revision" }
+        Push-Location "$tmp/$arm"
+        try {
+            go test -mod=readonly -buildvcs=false -tags mygo_danmaku_render -c -o "$tmp/$arm.exe" .
+            if ($LASTEXITCODE) { throw "Cannot compile $revision" }
+        } finally { Pop-Location }
+    }
+    $order = @($steps.Keys) + @('head')
     foreach ($pair in 1..7) {
-        $order = if ($pair % 2) { 'previous','head' } else { 'head','previous' }
         foreach ($arm in $order) {
             Write-Output "Cache $pair, $arm"
-            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkCommentPreparation/(Cues|NG0|NG1)$' '-test.benchtime=240ms' '-test.benchmem'
-            if ($LASTEXITCODE) { throw "Failed index $arm" }
-            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentRebuild/(NG|Seek)$' '-test.benchtime=240ms' '-test.benchmem'
-            if ($LASTEXITCODE) { throw "Failed rebuild $arm" }
-            & "$tmp/text-$arm.exe" '-test.run' '^TestStrokeBitmap' '-test.bench' '^BenchmarkCommentStrokes$' '-test.benchtime=200ms' '-test.benchmem'
-            if ($LASTEXITCODE) { throw "Failed strokes $arm" }
+            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentRebuild/(Seek|NG)$' '-test.benchtime=340ms' '-test.benchmem'
+            if ($LASTEXITCODE) { throw "Failed seek comparison $arm" }
+            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkDanmakuFrame/(Moving|Unique|Seek)$' '-test.benchtime=200ms' '-test.benchmem'
+            if ($LASTEXITCODE) { throw "Failed paint comparison $arm" }
         }
+        [array]::Reverse($order)
     }
+
+    # Count the same set of actual dirty rectangles for each partition.
+    # Use a separate, untimed binary so the probes do not slow measured draws.
+    $scene = (Resolve-Path 'dependencies/mygo/internal/scene/atlas.go').Path
+    $test = (Resolve-Path 'native_danmaku_pipeline_bench_test.go').Path
+    $src = (Get-Content -Raw $scene).Replace('type Atlas struct {', 'type Atlas struct { Probes [10][2]int;').Replace('return a.uploadBands(recent), false','a.measureBands(recent); return a.uploadBands(recent), false')
+    $src += @'
+
+func (a *Atlas) measureBands(recent []image.Rectangle) {
+    for i, shape := range [][2]int{{1,8},{1,16},{2,4},{4,4},{4,8},{8,4},{8,2},{2,8},{8,1},{1,32}} {
+        w,h:=shape[0],shape[1]
+        var tiles [32]image.Rectangle
+        var union image.Rectangle
+        for _,r:=range recent {
+            idx := (r.Min.Y*h/a.H)*w + r.Min.X*w/a.W
+            tiles[idx]=tiles[idx].Union(r)
+            union=union.Union(r)
+        }
+        n,area:=0,0
+        for _,r:=range tiles {
+            if !r.Empty() { n++;area+=r.Dx()*r.Dy() }
+        }
+        if area*2>=union.Dx()*union.Dy(){area=union.Dx()*union.Dy();n=1}
+        a.Probes[i][0]+=n
+        a.Probes[i][1]+=area*a.BPP
+    }
+}
+'@
+    $src | Set-Content "$tmp/transfer.go"
+    (Get-Content -Raw $test).Replace('atlasBytes += len(mask.Pix)', 'fmt.Println("Transfer", cfg.name, label, mask.Probes,color.Probes); atlasBytes += len(mask.Pix)') | Set-Content "$tmp/transfer_test.go"
+    $ov = @{}
+    $ov[$scene] = "$tmp/transfer.go"
+    $ov[$test] = "$tmp/transfer_test.go"
+    @{Replace=$ov} | ConvertTo-Json | Set-Content "$tmp/probe.json"
+    go test -mod=readonly -buildvcs=false "-overlay=$tmp/probe.json" -tags mygo_danmaku_render -c -o "$tmp/transfer.exe" .
+    if ($LASTEXITCODE) { throw 'Cannot compile transfer probe' }
+    & "$tmp/transfer.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentReplay$' '-test.benchtime=1x' '-test.v' | Select-String 'Transfer '
+    if ($LASTEXITCODE) { throw 'Cannot run transfer probe' }
 
     foreach ($round in 1..$Rounds) {
         $order = if ($round % 2) { 'base','head' } else { 'head','base' }
