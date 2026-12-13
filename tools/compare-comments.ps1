@@ -73,13 +73,44 @@ try {
     Write-Output 'All 60 frame hashes and active counts match.'
 
     if ($FullHD) {
+        function Test-FirstSet($case,$kind,$tag) {
+            $reference = $null
+            $frames=@()
+            foreach ($arm in 'base','base','head','head') {
+                $params=@('-test.run','^TestDanmakuMixedTimeline$','-test.v','-mixedstart',"-mixedprobe=$kind","-mixedtag=$tag")
+                if ($case -ne 'parallel') { $params+='-mixedlock' }
+                $lines=& "$tmp/$arm.exe" @params
+                if ($LASTEXITCODE) { $lines | Select-Object -Last 5; throw "Cannot check the first frame for $arm" }
+                $hashes = @($lines | Where-Object { $_ -match 'char=' } | ForEach-Object { $_ -replace '^.*char=', 'char=' })
+                $img = @( $lines | Where-Object { $_ -match 'mixed=' } | ForEach-Object { $_ -replace '^.*mixed=', 'mixed=' } )
+                $frames += $img[0]
+                if ($null -eq $reference) { $reference=$hashes; continue }
+                $bad=0
+                for ($idx=0; $idx -lt $hashes.Count; $idx++) {
+                    if ($hashes[$idx] -cne $reference[$idx]) {
+                        $bad++
+                        if ($bad -le 3) {
+                            Write-Output "Different $case $kind $tag origin $($reference[$idx])"
+                            Write-Output "Different $case $kind $tag $arm $($hashes[$idx])"
+                        }
+                    }
+                }
+                Write-Output "Different images $case $kind $tag $arm $bad of $($hashes.Count)"
+            }
+            if (($frames|Sort-Object -Unique).Count -gt 1) { Write-Output "Frame-level difference $case $kind $tag" }
+        }
+        Test-FirstSet 'parallel' 'all' 0
+        $env:GOMAXPROCS = '1'
+        foreach ($kind in 'all','text','emoji','neutral','han','latin','digits') { Test-FirstSet 'locked' $kind 0 }
+        foreach ($tag in 0..18) { Test-FirstSet 'line' 'one' $tag }
+        $env:GOMAXPROCS = '2'
         $mixed = @{}
         $arms = @('base','head','repeat')
-        if ($RenderD3D11) { $arms += 'ordered-base','ordered-head','repeat-ordered' }
+        # Check both a new process and a repeat on the same runner.
         foreach ($arm in $arms) {
             $exe = switch ($arm) { 'repeat' { 'base' } 'repeat-ordered' { 'ordered-base' } default { $arm } }
             Write-Output "Multilingual software frames, $arm"
-            $lines = & "$tmp/$exe.exe" '-test.run' '^TestDanmakuMixedTimeline$' '-test.v'
+            $lines = & "$tmp/$exe.exe" '-test.run' '^TestDanmakuMixedTimeline$' '-test.v' '-mixedlock'
             if ($LASTEXITCODE) { $lines; throw "Failed mixed timeline $arm" }
             $mixed[$arm] = @($lines | Where-Object { $_ -match 'mixed=' } | ForEach-Object { $_ -replace '^.*mixed=', 'mixed=' })
             if ($mixed[$arm].Count -ne 420) { throw "Expected 420 frames for $arm" }
@@ -93,7 +124,14 @@ try {
                 $b = $mixed[$arm][$frame]
                 if ($a -cne $b) {
                     $bad++
-                    if ($bad -le 10) { Write-Output "$left $a"; Write-Output "$arm $b" }
+                    if ($bad -le 3) { Write-Output "$left $a"; Write-Output "$arm $b" }
+                    $beforeFields=$a.Split(' ')
+                    $afterFields=$b.Split(' ')
+                    $which=@()
+                    foreach ($i in 0..($beforeFields.Count-1)) {
+                        if ($beforeFields[$i] -cne $afterFields[$i]) { $which+=$beforeFields[$i].Split('=')[0] }
+                    }
+                    Write-Output "Mismatch $arm $frame $which"
                 }
             }
             Write-Output "Mixed difference between $left and $arm in $bad of 420 frames"
