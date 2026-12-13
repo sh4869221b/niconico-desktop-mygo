@@ -116,10 +116,9 @@ func (threads *commentThreads) readCommentRow(d *jsontext.Decoder, row *timedCom
 				err = d.SkipValue()
 			case '"':
 				if keep {
-					t, err = d.ReadToken()
-					if err == nil {
-						row.Body = t.String()
-					}
+					// Decode directly into the string. The decoder already
+					// knows whether this UTF-8 value needs unescaping.
+					err = jsonv2.UnmarshalDecode(d, &row.Body)
 				} else {
 					err = d.SkipValue()
 				}
