@@ -72,11 +72,13 @@ func (labels TextLabels) Draw(p *Painter, r Rect, content string, font Font, fil
 }
 
 // paintCachedLabel asks for both images under one lock, then emits the
-// same two runs as textForeground. Longer lines than fit in scratch and
-// any uncached label follow textForeground without a partial draw.
+// same two runs as textForeground. Leave wide colors to the usual painter
+// to record their scene indices. Misses and longer lines than fit in
+// scratch fall back to textForeground without a partial draw.
 func (p *Painter) paintCachedLabel(l *text.Layout, r Rect, fill Color, stroke TextStroke) bool {
 	if l == nil || len(l.Lines) != 1 || stroke.width <= 0 || stroke.color.A == 0 ||
-		p.transform.Set || p.inline != nil && (p.inline.first != nil || p.inline.world.Set) {
+		fill.wide.ok() || stroke.color.wide.ok() || p.transform.Set ||
+		p.inline != nil && (p.inline.first != nil || p.inline.world.Set) {
 		return false
 	}
 	line := &l.Lines[0]
@@ -90,11 +92,11 @@ func (p *Painter) paintCachedLabel(l *text.Layout, r Rect, fill Color, stroke Te
 		return false
 	}
 	begin := int32(len(p.s.Glyphs))
-	border := stroke.color.Alpha(p.opacity)
+	border := stroke.color.Alpha(p.opacity).scene()
 	for i := range glyphs {
 		g := &glyphs[i]
 		if g.Stroke.OK {
-			p.s.Glyphs = append(p.s.Glyphs, p.labelGlyph(g, g.Stroke, border))
+			p.s.Glyphs = append(p.s.Glyphs, labelGlyph(g, &g.Stroke, border))
 		}
 	}
 	mid := int32(len(p.s.Glyphs))
@@ -107,13 +109,13 @@ func (p *Painter) paintCachedLabel(l *text.Layout, r Rect, fill Color, stroke Te
 		run.ids, run.pens, run.glyphs = run.ids[:0], run.pens[:0], run.glyphs[:0]
 		run.scale = p.scale
 	}
-	color := fill.Alpha(p.opacity)
+	color := fill.Alpha(p.opacity).scene()
 	for i := range glyphs {
 		g := &glyphs[i]
 		if !g.Fill.OK {
 			continue
 		}
-		sg := p.labelGlyph(g, g.Fill, color)
+		sg := labelGlyph(g, &g.Fill, color)
 		if run != nil {
 			run.add(p, line.Glyphs[g.Index], g.Fill, g.Pen, sg, shade, g.Baseline)
 		} else {
@@ -129,10 +131,10 @@ func (p *Painter) paintCachedLabel(l *text.Layout, r Rect, fill Color, stroke Te
 	return true
 }
 
-func (p *Painter) labelGlyph(g *text.LabelGlyph, gi text.GlyphImage, c Color) scene.Glyph {
+func labelGlyph(g *text.LabelGlyph, gi *text.GlyphImage, c scene.Color) scene.Glyph {
 	return scene.Glyph{
 		X: float32(math.Floor(float64(g.Pen))) + gi.Left, Y: g.Baseline + gi.Top, W: float32(gi.W), H: float32(gi.H),
 		U: gi.X, V: gi.Y, UW: gi.W, VH: gi.H,
-		Color: c.scene(), Wide: p.glyphWide(c), Colored: gi.Colored, Subpixel: gi.Subpixel, Thin: gi.Thin,
+		Color: c, Colored: gi.Colored, Subpixel: gi.Subpixel, Thin: gi.Thin,
 	}
 }
