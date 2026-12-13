@@ -1135,14 +1135,20 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 		call(layout, formatSetTextAlignment, textAlignmentTrailing)
 	}
 
+	// Most labels fit on one line. Ask for its metrics on the
+	// first call. DirectWrite reports the required size on overflow.
 	var count uint32
-	if hr := call(layout, layoutGetLineMetrics, 0, 0, uintptr(unsafe.Pointer(&count))); failed(hr) && uint32(hr) != errNotSufficientBuffer || count == 0 {
+	var first [1]dwLineMetrics
+	metrics := first[:]
+	hr, _, _ = syscall.SyscallN(vtable(layout, layoutGetLineMetrics), layout, uintptr(unsafe.Pointer(&metrics[0])), 1, uintptr(unsafe.Pointer(&count)))
+	if uint32(hr) == errNotSufficientBuffer && count > 1 {
+		metrics = make([]dwLineMetrics, count)
+		hr, _, _ = syscall.SyscallN(vtable(layout, layoutGetLineMetrics), layout, uintptr(unsafe.Pointer(&metrics[0])), uintptr(count), uintptr(unsafe.Pointer(&count)))
+	}
+	if failed(hr) || count == 0 || int(count) > len(metrics) {
 		return nil
 	}
-	metrics := make([]dwLineMetrics, count)
-	if failed(call(layout, layoutGetLineMetrics, uintptr(unsafe.Pointer(&metrics[0])), uintptr(count), uintptr(unsafe.Pointer(&count)))) {
-		return nil
-	}
+	metrics = metrics[:count]
 	if count > 1 && keepsAnyWords(style.Lang, spans) {
 		if lines := e.keepWords(layout, text, style, spans, wrapAt, rtl, wholeWords, metrics, index); lines != nil {
 			return lines
@@ -1180,7 +1186,7 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 		}
 		var x, y float32
 		var hit dwHitTestMetrics
-		call(layout, layoutHitTestTextPosition, uintptr(at), 0, uintptr(unsafe.Pointer(&x)), uintptr(unsafe.Pointer(&y)), uintptr(unsafe.Pointer(&hit)))
+		syscall.SyscallN(vtable(layout, layoutHitTestTextPosition), layout, uintptr(at), 0, uintptr(unsafe.Pointer(&x)), uintptr(unsafe.Pointer(&y)), uintptr(unsafe.Pointer(&hit)))
 		run, left := e.run(layout, u16, r, x, index)
 		// The runs of a line go from left to right, whatever order
 		// DirectWrite draws them in: a line is few runs, nearly in order,
