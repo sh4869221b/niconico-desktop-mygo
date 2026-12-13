@@ -1163,8 +1163,21 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 	// A tab can append a run. Do not write it into the drawing buffer.
 	runs := tabRuns(layout, u16, slices.Clip(e.drawing.runs))
 
-	lines := make([]shapedLine, len(metrics))
-	ends := make([]uint32, len(metrics)) // the code unit ending each line
+	// A single line can take a contiguous span of the ordinary
+	// shaping scratch. Wrapped lines can have interleaved runs.
+	var lines []shapedLine
+	var end [1]uint32
+	var left [16]float32
+	starts := [1][]float32{left[:0]}
+	ends, lefts := end[:], starts[:]
+	runMark := len(e.shapeScratch.runs)
+	if len(metrics) == 1 {
+		lines = e.addLine(len(e.shapeScratch.lines), shapedLine{})
+	} else {
+		lines = make([]shapedLine, len(metrics))
+		ends = make([]uint32, len(metrics))
+		lefts = make([][]float32, len(metrics))
+	}
 	pos := uint32(0)
 	for i, m := range metrics {
 		lines[i].start = index[min(int(pos), len(u16))]
@@ -1172,7 +1185,7 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 		ends[i] = pos
 		lines[i].end = index[min(int(pos), len(u16))]
 	}
-	lefts := make([][]float32, len(lines)) // the left of each run of a line
+
 	for _, r := range runs {
 		li, _ := slices.BinarySearch(ends, r.pos+1)
 		if li >= len(lines) || int(r.pos+r.n) > len(u16) {
@@ -1192,7 +1205,12 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 		// DirectWrite draws them in: a line is few runs, nearly in order,
 		// insertion sorted.
 		ls := append(lefts[li], left)
-		rs := append(lines[li].runs, run)
+		var rs []shapedRun
+		if len(lines) == 1 {
+			rs = e.addRun(runMark, run)
+		} else {
+			rs = append(lines[li].runs, run)
+		}
 		for k := len(ls) - 1; k > 0 && ls[k-1] > ls[k]; k-- {
 			ls[k-1], ls[k] = ls[k], ls[k-1]
 			rs[k-1], rs[k] = rs[k], rs[k-1]
