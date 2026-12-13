@@ -2,13 +2,15 @@ package text
 
 import "math"
 
+func strokePad(r float32) int { return int(math.Ceil(float64(r))) + 1 }
+
 // strokeBitmap returns the coverage of a stroke along the edge of the
 // coverage of b, reaching r pixels to each side of it, round at corners:
 // what b dilated by r covers and b eroded by r does not. An edge pixel's
 // coverage places the edge within it, so that the stroke's edges are as
 // smooth as the glyph's. Color glyphs stroke the edge of their alpha.
 func strokeBitmap(b bitmap, r float32) bitmap {
-	pad := int(math.Ceil(float64(r))) + 1
+	pad := strokePad(r)
 	w, h := b.w+2*pad, b.h+2*pad
 	// Pad the source once, including the neighborhood of edge pixels.
 	// The common mask already holds exactly the coverage bytes we need.

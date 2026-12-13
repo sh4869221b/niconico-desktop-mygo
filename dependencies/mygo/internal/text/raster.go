@@ -189,6 +189,24 @@ func (s *System) makeRoom(color bool, want int, size image.Point, grow bool) {
 	if color {
 		a = s.ColorAtlas
 	}
+	// Moving outlined labels use several subpixel positions of a glyph
+	// in quick succession. Repacking only the current position would
+	// discard the others and rasterize them again a few frames later.
+	// Keep the ordinary eviction policy unless recently displaced
+	// strokes alone occupy at least a fifth of the mask atlas.
+	if !color && !grow && (a.W < scene.MaxAtlasSize || a.H < scene.MaxAtlasSize) &&
+		size.X <= a.W && size.Y <= a.H && want*2 < a.W*a.H {
+		recent := 0
+		for k, e := range s.glyphs {
+			if k.stroke != 0 && e.OK && e.used != s.frame && s.frame-e.used <= 4 {
+				recent += (int(e.W) + 1) * (int(e.H) + 1)
+			}
+		}
+		if recent*5 >= a.W*a.H && (a.GrowRows() || a.Grow()) {
+			clear(s.transient)
+			return
+		}
+	}
 	var keep []*atlasEntry
 	need := want
 	if !color {
@@ -410,14 +428,18 @@ func (s *System) rasterizeStroke(f *Font, id uint32, scale, dx float32, shade Sh
 	if b.w <= 0 || b.h <= 0 || b.w > 2048 || b.h > 2048 {
 		return GlyphImage{}
 	}
-	b = strokeBitmap(b, width/2)
-	if b.w > 2048 || b.h > 2048 {
+	// A failed allocation will retry after MakeRoom. Generate the
+	// outline only once its padded bounds have a place in the atlas.
+	pad := strokePad(width / 2)
+	w, h := b.w+2*pad, b.h+2*pad
+	if w > 2048 || h > 2048 {
 		return GlyphImage{}
 	}
-	x, y, ok := s.alloc(false, b.w, b.h)
+	x, y, ok := s.alloc(false, w, h)
 	if !ok {
 		return GlyphImage{}
 	}
+	b = strokeBitmap(b, width/2)
 	s.MaskAtlas.Put(x, y, b.w, b.h, b.pix, b.w)
 	return GlyphImage{OK: true, X: uint16(x), Y: uint16(y), W: uint16(b.w), H: uint16(b.h), Left: float32(b.left), Top: float32(b.top)}
 }

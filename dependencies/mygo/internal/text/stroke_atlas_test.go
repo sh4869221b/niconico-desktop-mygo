@@ -1,0 +1,52 @@
+package text
+
+import (
+	"image"
+	"testing"
+
+	"github.com/egoist/mygo/internal/scene"
+)
+
+func TestRecentStrokeAtlasPressure(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		count  int
+		used   uint64
+		stroke uint16
+		grow   bool
+	}{
+		{"several phases", 12, 8, 32, true},
+		{"few", 2, 8, 32, false},
+		{"expired", 12, 5, 32, false},
+		{"fill only", 12, 8, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &System{MaskAtlas: scene.NewAtlas(1, 64, 64), frame: 10, glyphs: make(map[glyphKey]*atlasEntry)}
+			a := s.MaskAtlas
+			for i := range tc.count {
+				x, y, ok := a.Alloc(9, 9)
+				if !ok {
+					t.Fatal("fixture does not fit")
+				}
+				pix := make([]byte, 81)
+				pix[0] = byte(i + 1)
+				a.Put(x, y, 9, 9, pix, 9)
+				key := glyphKey{id: uint32(i), subX: 1, stroke: tc.stroke}
+				s.glyphs[key] = &atlasEntry{GlyphImage{OK: true, X: uint16(x), Y: uint16(y), W: 9, H: 9}, tc.used}
+			}
+			s.makeRoom(false, 100, image.Pt(10, 10), false)
+			if tc.grow {
+				if a.W != 64 || a.H != 128 || len(s.glyphs) != tc.count {
+					t.Fatalf("unexpected growth: %dx%d, %d glyphs", a.W, a.H, len(s.glyphs))
+				}
+				for key, e := range s.glyphs {
+					if a.Pix[int(e.Y)*a.W+int(e.X)] != byte(key.id+1) {
+						t.Fatal("lost atlas pixels")
+					}
+				}
+			} else if a.W != 64 || a.H != 64 || len(s.glyphs) != 0 {
+				t.Fatal("changed ordinary eviction")
+			}
+		})
+	}
+}

@@ -168,7 +168,19 @@ func (a *Atlas) Grow() bool {
 	if a.W >= MaxAtlasSize && a.H >= MaxAtlasSize {
 		return false
 	}
-	w, h := min(a.W*2, MaxAtlasSize), min(a.H*2, MaxAtlasSize)
+	return a.grow(min(a.W*2, MaxAtlasSize), min(a.H*2, MaxAtlasSize))
+}
+
+// GrowRows doubles only the height. It preserves the same bitmap
+// positions as Grow while adding one atlas of space instead of three.
+func (a *Atlas) GrowRows() bool {
+	if a.H >= MaxAtlasSize {
+		return false
+	}
+	return a.grow(a.W, min(a.H*2, MaxAtlasSize))
+}
+
+func (a *Atlas) grow(w, h int) bool {
 	pix := make([]byte, w*h*a.BPP)
 	for j := 0; j < a.bottom; j++ {
 		copy(pix[j*w*a.BPP:], a.Pix[j*a.W*a.BPP:(j+1)*a.W*a.BPP])
