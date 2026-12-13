@@ -67,7 +67,7 @@ try {
     }
     Write-Output 'All 50 frame hashes and active counts match.'
 
-    # Compare each of the three small changes against the previous head.
+    # Isolate the cue index and thick-stroke core from the previous experiments.
     $prev = '0da9af19ab18a379ae496bb730d36ebc8c54e2c5'
     git fetch --no-tags --depth=1 origin $prev
     if ($LASTEXITCODE) { throw 'Cannot fetch control revision' }
@@ -94,10 +94,10 @@ try {
         $order = if ($pair % 2) { 'previous','head' } else { 'head','previous' }
         foreach ($arm in $order) {
             Write-Output "Cache $pair, $arm"
-            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^Benchmark(CommentRequest|AnonymousCommentRequest)$' '-test.benchtime=240ms' '-test.benchmem'
-            if ($LASTEXITCODE) { throw "Failed parsing $arm" }
-            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkDanmakuFrame/(Moving|Unique|Long|Paused)$' '-test.benchtime=240ms' '-test.benchmem'
-            if ($LASTEXITCODE) { throw "Failed labels $arm" }
+            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkCommentPreparation/(Cues|NG0|NG1)$' '-test.benchtime=240ms' '-test.benchmem'
+            if ($LASTEXITCODE) { throw "Failed index $arm" }
+            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentRebuild/(NG|Seek)$' '-test.benchtime=240ms' '-test.benchmem'
+            if ($LASTEXITCODE) { throw "Failed rebuild $arm" }
             & "$tmp/text-$arm.exe" '-test.run' '^TestStrokeBitmap' '-test.bench' '^BenchmarkCommentStrokes$' '-test.benchtime=200ms' '-test.benchmem'
             if ($LASTEXITCODE) { throw "Failed strokes $arm" }
         }

@@ -40,8 +40,8 @@ func strokeBitmap(b bitmap, r float32) bitmap {
 	// minimum for a solid center) can affect the result. The offsets
 	// fit in int32 even at the 2048-pixel glyph and 64-pixel radius limits.
 	type offset struct {
-		a, b int32
-		d    float32
+		a, b     int32
+		d, limit float32
 	}
 	// Nearest first, as the coverage of a pixel saturates soonest: by
 	// their squared distances, counted.
@@ -72,7 +72,9 @@ func strokeBitmap(b bitmap, r float32) bitmap {
 	for dy := 0; dy <= pad; dy++ {
 		for dx := 1; dx <= pad; dx++ {
 			sq := dx*dx + dy*dy
-			kernel[counts[sq]] = offset{int32(dy*stride + dx), int32(dx*stride - dy), float32(math.Sqrt(float64(sq)))}
+			// No offset this far or farther can contribute more than limit.
+			d := float32(math.Sqrt(float64(sq)))
+			kernel[counts[sq]] = offset{int32(dy*stride + dx), int32(dx*stride - dy), d, min(1, reach-d)}
 			counts[sq]++
 		}
 	}
@@ -85,6 +87,7 @@ func strokeBitmap(b bitmap, r float32) bitmap {
 	for sat < len(kernel) && kernel[sat].d <= r-1 {
 		sat++
 	}
+	solid, ring := kernel[:sat], kernel[sat:]
 	// The outer row and column are at least r+1 from the source.
 	pix := make([]byte, w*h)
 	for y := 1; y < h-1; y++ {
@@ -105,15 +108,15 @@ func strokeBitmap(b bitmap, r float32) bitmap {
 				c := float32(center) / 255
 				v = min(r+c, 1) + min(reach-c, 1) - 1
 			} else {
-				for _, k := range kernel[:sat] {
+				for _, k := range solid {
 					a, b := int(k.a), int(k.b)
 					if cov[i+a] != center || cov[i-a] != center || cov[i+b] != center || cov[i-b] != center {
 						pix[y*w+x] = 255
 						continue pixels
 					}
 				}
-				for _, k := range kernel[sat:] {
-					if v >= reach-k.d {
+				for _, k := range ring {
+					if v >= k.limit {
 						break
 					}
 					a, b := int(k.a), int(k.b)
@@ -128,10 +131,10 @@ func strokeBitmap(b bitmap, r float32) bitmap {
 							v = max(v, reach-float32(c)/255-k.d)
 						}
 					}
-					if v >= 1 {
-						v = 1
-						break
-					}
+				}
+				if v >= 1 {
+					pix[y*w+x] = 255
+					continue
 				}
 				// Preserve the rounding of the original sum minus one.
 				v = v + 1 - 1
