@@ -102,6 +102,7 @@ func (s *System) EnableGlyphHints() {
 func (s *System) clearGlyphs() {
 	clear(s.glyphs)
 	s.glyphHints, s.labels = nil, nil
+	s.strokes = strokeKernel{}
 }
 
 func (s *System) lookupLabel(key glyphKey) (*atlasEntry, *atlasEntry) {
@@ -504,7 +505,7 @@ func (s *System) rasterizeStroke(key glyphKey, scale, dx, width float32) GlyphIm
 	if size := (w + 2*pad) * (h + 2*pad); size > len(buf) && s.labels != nil {
 		buf = s.labels.strokeSpace(size + w*h)
 	}
-	mask := strokeInto(b, width/2, buf)
+	mask := s.strokes.outline(b, width/2, buf)
 	s.MaskAtlas.Put(x, y, mask.w, mask.h, mask.pix, mask.w)
 	return GlyphImage{OK: true, X: uint16(x), Y: uint16(y), W: uint16(mask.w), H: uint16(mask.h), Left: float32(mask.left), Top: float32(mask.top)}
 }
@@ -695,7 +696,7 @@ func (s *System) GlyphBitmap(f *Font, id uint32, scale, dx, stroke float32) (lef
 		return
 	}
 	if stroke > 0 {
-		b = strokeBitmap(b, min(stroke, 128)/2)
+		b = s.strokes.outline(b, min(stroke, 128)/2, nil)
 		return b.left, b.top, b.w, b.h, b.pix
 	}
 	// A copy: engines may draw the next glyph into the same memory.

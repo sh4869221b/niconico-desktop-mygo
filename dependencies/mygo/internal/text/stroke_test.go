@@ -8,6 +8,12 @@ import (
 	"testing"
 )
 
+func strokeBitmap(b bitmap, r float32) bitmap { return strokeInto(b, r, nil) }
+func strokeInto(b bitmap, r float32, scratch []byte) bitmap {
+	var k strokeKernel
+	return k.outline(b, r, scratch)
+}
+
 // Compare coverage byte-for-byte with the direct definition, including
 // rounding at fractional radii and the empty space around a glyph.
 func TestStrokeBitmapCoverage(t *testing.T) {
@@ -129,8 +135,9 @@ func BenchmarkStrokeBitmap(b *testing.B) {
 		b.Run(fmt.Sprint(size), func(b *testing.B) {
 			r := float32(size)/24 + 0.25
 			b.ReportAllocs()
+			var k strokeKernel
 			for b.Loop() {
-				strokeBitmap(mask, r)
+				k.outline(mask, r, nil)
 			}
 		})
 	}
@@ -157,8 +164,9 @@ func BenchmarkCommentStrokes(b *testing.B) {
 		radius := float32(strokeKey(2*float32(height)/280)) / 32
 		b.Run(fmt.Sprint(height), func(b *testing.B) {
 			i := 0
+			var k strokeKernel
 			for b.Loop() {
-				strokeBitmap(images[i%len(images)], radius)
+				k.outline(images[i%len(images)], radius, nil)
 				i++
 			}
 		})
@@ -211,6 +219,22 @@ func TestStrokeUniformAreasAndPadding(t *testing.T) {
 			want := referenceStroke(b, radius, strokePad(radius))
 			if !bytes.Equal(got.pix, want) {
 				t.Fatalf("width %d radius %g changed coverage", w, radius)
+			}
+		}
+	}
+}
+
+func TestStrokeKernelReuse(t *testing.T) {
+	var k strokeKernel
+	for _, radius := range []float32{0.5, 0.5, 1.03125, 3.84375, 8, 2.5625, 1.5, 2.5625, 0.5} {
+		for _, width := range []int{7, 17, 17, 4, 11, 7} {
+			b := bitmap{w: width, h: 9, pix: make([]byte, width*9)}
+			for i := range b.pix {
+				b.pix[i] = byte(17 * i)
+			}
+			got := k.outline(b, radius, nil)
+			if want := referenceStroke(b, radius, strokePad(radius)); !bytes.Equal(want, got.pix) {
+				t.Fatalf("stale radius or offsets at %g, width %d", radius, width)
 			}
 		}
 	}

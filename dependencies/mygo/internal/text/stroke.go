@@ -1,19 +1,35 @@
 package text
 
-import "math"
+import (
+	"cmp"
+	"math"
+	"slices"
+)
 
 func strokePad(r float32) int { return int(math.Ceil(float64(r))) + 1 }
 
-// strokeBitmap returns the coverage of a stroke along the edge of the
+type strokeCurve [2][256]byte
+
+// Rounding after a maximum is equivalent to taking the maximum of
+// the rounded coverages. Preserve both orders of float32 operations,
+// including the final sum minus one. Zero coverage contributes nothing.
+func (v *strokeCurve) fill(r, d float32) {
+	for c := 1; c < 256; c++ {
+		ink := min(r+float32(c)/255-d, 1)
+		inverse := min(r+1-float32(255-c)/255-d, 1)
+		v[0][c] = byte(max(ink+1-1, 0)*255 + 0.5)
+		v[1][255-c] = byte(max(inverse+1-1, 0)*255 + 0.5)
+	}
+}
+
+// outline returns the coverage of a stroke along the edge of the
 // coverage of b, reaching r pixels to each side of it, round at corners:
 // what b dilated by r covers and b eroded by r does not. An edge pixel's
 // coverage places the edge within it, so that the stroke's edges are as
 // smooth as the glyph's. Color glyphs stroke the edge of their alpha.
-func strokeBitmap(b bitmap, r float32) bitmap { return strokeInto(b, r, nil) }
-
 // scratch is zeroed space for the result and optionally its padded source.
 // The atlas copies the result before this storage can be reused.
-func strokeInto(b bitmap, r float32, scratch []byte) bitmap {
+func (k *strokeKernel) outline(b bitmap, r float32, scratch []byte) bitmap {
 	pad := strokePad(r)
 	w, h := b.w+2*pad, b.h+2*pad
 	// Pad the source once, including the neighborhood of edge pixels.
@@ -43,73 +59,9 @@ func strokeInto(b bitmap, r float32, scratch []byte) bitmap {
 			}
 		}
 	}
-	// One quadrant enumerates all four rotations of each nonzero
-	// offset. They have equal distance, so only their maximum (or
-	// minimum for a solid center) can affect the result. The offsets
-	// fit in int32 even at the 2048-pixel glyph and 64-pixel radius limits.
-	type offset struct {
-		a, b     int32
-		d, limit float32
-	}
-	// Inside this square even its corners are at most r-1 away.
-	// A running sum can test it as a whole, so omit its offsets from
-	// both passes that build the kernel. Check the rounded distance
-	// with the very same calculation as for an individual offset.
-	core := int(max(0, r-1) / math.Sqrt2)
-	if core > 0 && float32(math.Sqrt(float64(2*core*core))) > r-1 {
-		core--
-	}
-	firstX := func(dy int) int {
-		if dy <= core {
-			return core + 1
-		}
-		return 1
-	}
-	// Nearest first, as the coverage of a pixel saturates soonest: by
-	// their squared distances, counted.
-	reach := r + 1
-	maxSq := 2 * pad * pad
-	const smallPad = 6
-	var smallCounts [2*smallPad*smallPad + 2]int
-	counts := smallCounts[:]
-	if maxSq+2 > len(counts) {
-		counts = make([]int, maxSq+2)
-	}
-	counts = counts[:maxSq+2]
-	for dy := 0; dy <= pad; dy++ {
-		for dx := firstX(dy); dx <= pad; dx++ {
-			counts[dx*dx+dy*dy+1]++
-		}
-	}
-	for i := 1; i < len(counts); i++ {
-		counts[i] += counts[i-1]
-	}
-	var smallKernel [smallPad * (smallPad + 1)]offset
-	n := counts[len(counts)-1]
-	kernel := smallKernel[:]
-	if n > len(kernel) {
-		kernel = make([]offset, n)
-	}
-	kernel = kernel[:n]
-	for dy := 0; dy <= pad; dy++ {
-		for dx := firstX(dy); dx <= pad; dx++ {
-			sq := dx*dx + dy*dy
-			// No offset this far or farther can contribute more than limit.
-			d := float32(math.Sqrt(float64(sq)))
-			kernel[counts[sq]] = offset{int32(dy*stride + dx), int32(dx*stride - dy), d, min(1, reach-d)}
-			counts[sq]++
-		}
-	}
-	for len(kernel) > 0 && kernel[len(kernel)-1].d >= reach {
-		kernel = kernel[:len(kernel)-1]
-	}
-	// Within r-1 even the smallest positive coverage saturates the
-	// stroke. Only the outer ring needs a floating-point calculation.
-	sat := 0
-	for sat < len(kernel) && kernel[sat].d <= r-1 {
-		sat++
-	}
-	solid, ring := kernel[:sat], kernel[sat:]
+	k.prepare(r, pad, stride)
+	core, reach := k.core, r+1
+	solid, ring := k.points[:k.saturated], k.points[k.saturated:]
 	// Every contributing offset lies in a square of radius pad-1.
 	// Track its coverage sum to skip wholly empty and wholly solid
 	// neighborhoods, including the large blank areas between strokes.
@@ -175,14 +127,16 @@ func strokeInto(b bitmap, r float32, scratch []byte) bitmap {
 			// at most r to either dilation. A partly covered center thus
 			// determines both maxima. A solid or empty one saturates one
 			// side; only the opposite side needs a neighborhood search.
-			var v float32
 			if center != 0 && center != 255 {
 				if r >= 1 {
 					pix[y*w+x] = 255
 					continue
 				}
 				c := float32(center) / 255
-				v = min(r+c, 1) + min(reach-c, 1) - 1
+				v := min(r+c, 1) + min(reach-c, 1) - 1
+				if v > 0 {
+					pix[y*w+x] = uint8(v*255 + 0.5)
+				}
 			} else {
 				for _, k := range solid {
 					a, b := int(k.a), int(k.b)
@@ -191,34 +145,98 @@ func strokeInto(b bitmap, r float32, scratch []byte) bitmap {
 						continue pixels
 					}
 				}
-				for _, k := range ring {
-					if v >= k.limit {
+				var level byte
+				for _, p := range ring {
+					if level >= p.limit {
 						break
 					}
-					a, b := int(k.a), int(k.b)
+					a, b := int(p.a), int(p.b)
 					if center == 0 {
 						c := max(cov[i+a], cov[i-a], cov[i+b], cov[i-b])
-						if c != 0 {
-							v = max(v, r+float32(c)/255-k.d)
-						}
+						level = max(level, p.curve[0][c])
 					} else {
 						c := min(cov[i+a], cov[i-a], cov[i+b], cov[i-b])
-						if c != 255 {
-							v = max(v, reach-float32(c)/255-k.d)
-						}
+						level = max(level, p.curve[1][c])
 					}
 				}
-				if v >= 1 {
-					pix[y*w+x] = 255
-					continue
-				}
-				// Preserve the rounding of the original sum minus one.
-				v = v + 1 - 1
-			}
-			if v > 0 {
-				pix[y*w+x] = uint8(v*255 + 0.5)
+				pix[y*w+x] = level
 			}
 		}
 	}
 	return bitmap{left: b.left - pad, top: b.top - pad, w: w, h: h, pix: pix}
+}
+
+type strokeOffset struct {
+	a, b  int32
+	x, y  int16
+	d     float32
+	limit byte
+	curve *strokeCurve
+}
+
+// The radius determines the neighborhood and coverage. Only the
+// byte offsets depend on the current glyph's padded width.
+type strokeKernel struct {
+	radius                  float32
+	core, saturated, stride int
+	points                  []strokeOffset
+	curves                  []strokeCurve
+}
+
+func (k *strokeKernel) prepare(r float32, pad, stride int) {
+	if k.radius != r || k.stride == 0 {
+		// Inside this square even its corners are at most r-1 away.
+		// A running sum can test it as a whole. Omit those offsets
+		// from the kernel. Check the rounded distance
+		// with the very same calculation as for an individual offset.
+		core := int(max(0, r-1) / math.Sqrt2)
+		if core > 0 && float32(math.Sqrt(float64(2*core*core))) > r-1 {
+			core--
+		}
+
+		k.radius, k.core, k.stride = r, core, 0
+		// One quadrant enumerates all four rotations of each nonzero
+		// offset. They have equal distance, so only their maximum (or
+		// minimum for a solid center) can affect the result. The offsets
+		// fit in int32 even at the 2048-pixel glyph and 64-pixel radius limits.
+		clear(k.points)
+		k.points = k.points[:0]
+		for dy := 0; dy < pad; dy++ {
+			for dx := 1; dx < pad; dx++ {
+				if dx <= core && dy <= core {
+					continue
+				}
+				d := float32(math.Sqrt(float64(dx*dx + dy*dy)))
+				if d < r+1 {
+					k.points = append(k.points, strokeOffset{x: int16(dx), y: int16(dy), d: d})
+				}
+			}
+		}
+		slices.SortFunc(k.points, func(a, b strokeOffset) int { return cmp.Compare(a.d, b.d) })
+		// A positive sample within r-1 always saturates the stroke. Only
+		// distances in the outer ring need coverage tables.
+		k.saturated = 0
+		for k.saturated < len(k.points) && k.points[k.saturated].d <= r-1 {
+			k.saturated++
+		}
+		ring := k.points[k.saturated:]
+		if cap(k.curves) < len(ring) {
+			k.curves = make([]strokeCurve, len(ring))
+		}
+		k.curves = k.curves[:len(ring)]
+		for i := range ring {
+			p := &ring[i]
+			p.curve = &k.curves[i]
+			p.curve.fill(r, p.d)
+			p.limit = p.curve[0][255]
+		}
+	}
+	if k.stride != stride {
+		k.stride = stride
+		for i := range k.points {
+			p := &k.points[i]
+			p.a = int32(int(p.y)*stride + int(p.x))
+			p.b = int32(int(p.x)*stride - int(p.y))
+		}
+	}
 }

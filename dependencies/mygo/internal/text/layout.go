@@ -478,6 +478,7 @@ type System struct {
 	glyphs       map[glyphKey]*atlasEntry
 	glyphHints   *glyphHints
 	labels       labelBitmaps
+	strokes      strokeKernel
 	places       map[placeKey]placement
 	lastPlaceKey placeKey
 	lastPlace    placement
