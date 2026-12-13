@@ -9,8 +9,8 @@ import (
 )
 
 func TestAtlasChangesFollowShelves(t *testing.T) {
-	a := NewAtlas(1, 256, 256)
-	put := func(x, y int) { a.Put(x, y, 3, 2, []byte{1, 2, 3, 4, 5, 6}, 3) }
+	a := NewAtlas(4, 512, 1024)
+	put := func(x, y int) { a.Put(x, y, 3, 2, make([]byte, 24), 12) }
 	check := func(version uint64, want ...image.Rectangle) {
 		t.Helper()
 		if got, full := a.Changes(a.Generation(), version); full || !slices.Equal(got, want) {
@@ -33,20 +33,33 @@ func TestAtlasChangesFollowShelves(t *testing.T) {
 		put(i%20*4, (i/20)*3)
 	}
 	check(v, image.Rect(0, 0, 80, 6))
-	// Even when two rows are in the same 1/32 of the atlas, their
-	// changes can be far apart horizontally.
+	// A small gap does not justify an extra upload.
 	v = a.Version()
 	for i := range 40 {
 		put(i%20*4+(i/20)*168, 64+(i/20)*4)
 	}
-	check(v, image.Rect(0, 64, 80, 67), image.Rect(168, 68, 248, 71))
+	check(v, image.Rect(0, 64, 248, 71))
+	// A much wider gap does, even within 1/32 of the whole atlas.
+	v = a.Version()
+	for i := range 40 {
+		put(i%20*4+(i/20)*428, 64+(i/20)*20)
+	}
+	check(v, image.Rect(0, 64, 80, 67), image.Rect(428, 84, 508, 87))
+	v = a.Version()
+	var want []image.Rectangle
+	for i := range 48 {
+		x, y := i%2*508, i*20
+		put(x, y)
+		want = append(want, image.Rect(x, y, x+4, y+3))
+	}
+	check(v, want...)
 }
 
 func TestAtlasUploadsReconstructEveryPixel(t *testing.T) {
 	for _, bpp := range []int{1, 4} {
 		a := NewAtlas(bpp, 128, 128)
 		uploaded := make([]byte, len(a.Pix))
-		for _, count := range []int{0, 1, 4, 32, 33, 112, 250, 128, 1, atlasLog + 1} {
+		for _, count := range []int{0, 1, 4, 32, 33, 112, 250, 128, 1, 345, 347, atlasLog + 1} {
 			gen, version := a.Generation(), a.Version()
 			for i := range count {
 				x, y := i*31%121, i*13%119
@@ -54,7 +67,7 @@ func TestAtlasUploadsReconstructEveryPixel(t *testing.T) {
 				a.Put(x, y, w, h, bytes.Repeat([]byte{byte(i + count)}, w*h*bpp), w*bpp)
 			}
 			rects, full := a.Changes(gen, version)
-			if full != (count > atlasLog) || len(rects) > 32 {
+			if full != (count > atlasLog) || len(rects) > 48 {
 				t.Fatalf("after %d puts: %d patches, full=%v", count, len(rects), full)
 			}
 			if full {

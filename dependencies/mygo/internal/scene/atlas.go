@@ -88,8 +88,8 @@ next:
 	return rects, false
 }
 
-// For a burst of changes, prefer a single upload unless separating the
-// shelves into at most 32 bands saves more than half of its pixels.
+// For a burst of changes, split the dirty rectangle only when the
+// bytes saved justify the additional upload calls.
 func (a *Atlas) uploadBands(recent []image.Rectangle) []image.Rectangle {
 	var union image.Rectangle
 	for _, r := range recent {
@@ -97,7 +97,7 @@ func (a *Atlas) uploadBands(recent []image.Rectangle) []image.Rectangle {
 	}
 	// A few shelves may occupy only a small part of the texture.
 	// Partition the dirty height, leaving each bitmap intact.
-	var bands [32]image.Rectangle
+	var bands [48]image.Rectangle
 	for _, r := range recent {
 		if r.Empty() {
 			continue
@@ -112,7 +112,8 @@ func (a *Atlas) uploadBands(recent []image.Rectangle) []image.Rectangle {
 			n++
 		}
 	}
-	if area*2 >= union.Dx()*union.Dy() {
+	const bytesPerCall = 32 << 10
+	if n <= 1 || (union.Dx()*union.Dy()-area)*a.BPP <= (n-1)*bytesPerCall {
 		return []image.Rectangle{union}
 	}
 	result := make([]image.Rectangle, 0, n)
@@ -198,7 +199,9 @@ func (a *Atlas) Put(x, y, w, h int, src []byte, stride int) {
 	a.version++
 	a.log = append(a.log, r)
 	if len(a.log) > atlasLog {
-		a.log = append(a.log[:0], a.log[len(a.log)-atlasLog/2:]...)
+		// A dense single frame can contain over 300 puts. Keep enough
+		// recent changes through a trim to avoid a full texture reload.
+		a.log = append(a.log[:0], a.log[len(a.log)-atlasLog*3/4:]...)
 	}
 }
 
