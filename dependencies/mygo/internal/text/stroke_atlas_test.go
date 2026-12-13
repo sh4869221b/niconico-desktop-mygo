@@ -8,22 +8,53 @@ import (
 	"github.com/egoist/mygo/internal/scene"
 )
 
-func TestLabelRetryOwnsFailedGlyphUntilNewFrame(t *testing.T) {
-	s := newSystem()
-	s.EnableGlyphHints()
-	key := glyphKey{font: &Font{Size: 28}, id: 3, scale: 256, subpixel: true}
-	b := bitmap{w: 1, h: 1, pix: []byte{10, 20, 30, 20}, subpixel: true}
-	h := s.glyphHints
-	h.keep(h, key, b)
-	clear(b.pix)
-	h.keep(h, key, b)
-	s.MakeRoom()
-	if got := s.tryBitmap(key, 1, 0); !got.subpixel || !bytes.Equal(got.pix, []byte{10, 20, 30, 20}) || h.retryBytes != 4 {
-		t.Fatal("lost or overwritten retry", got)
+// This engine reuses its pixels and distinguishes scales that round to
+// the same atlas key. It should only be called once for a normal retry.
+type retryEngine struct {
+	engine
+	calls   int
+	scratch [4]byte
+}
+
+func (e *retryEngine) glyph(_ *Font, _ uint32, scale, _ float32, _ Shade, subpixel bool) bitmap {
+	e.calls++
+	e.scratch = [4]byte{10, 20, 30, 20}
+	if scale != 1 {
+		e.scratch[0] = 42
 	}
-	s.BeginFrame()
-	if len(h.retry) != 0 || h.retryBytes != 0 {
-		t.Fatal("kept failed images across frames")
+	return bitmap{w: 1, h: 1, pix: e.scratch[:], subpixel: subpixel}
+}
+
+func TestLabelRetryOwnsFailedGlyphUntilNewFrame(t *testing.T) {
+	for _, scale := range []float32{1, 1.0019} {
+		s := newSystem()
+		e := new(retryEngine)
+		s.eng, s.subpixel = e, true
+		s.EnableGlyphHints()
+		f := &Font{Size: 28}
+		s.places[placeKey{f, 256, true}] = placement{n: 1}
+		a := scene.NewAtlas(4, 16, 16)
+		s.ColorAtlas = a
+		if _, _, ok := a.Alloc(15, 15); !ok {
+			t.Fatal("could not fill atlas")
+		}
+		if g := s.Glyph(f, 3, 1, 0, 0, true); g.OK || !s.Full() {
+			t.Fatal("missing full-atlas retry")
+		}
+		clear(e.scratch[:])
+		s.MakeRoom()
+		g := s.Glyph(f, 3, scale, 0, 0, true)
+		calls, want := 1, []byte{10, 20, 30, 20}
+		if scale != 1 {
+			calls, want[0] = 2, 42
+		}
+		if !g.OK || !g.Subpixel || e.calls != calls || !bytes.Equal(a.Pix[:4], want) {
+			t.Fatalf("scale %g: glyph %+v, calls %d, pixels %v", scale, g, e.calls, a.Pix[:4])
+		}
+		s.BeginFrame()
+		if h := s.glyphHints; len(h.retry) != 0 || h.retryBytes != 0 {
+			t.Fatal("kept failed images across frames")
+		}
 	}
 }
 
@@ -46,26 +77,29 @@ func TestRestoreEvictedPositions(t *testing.T) {
 			a.Put(x, y, 9, 9, bytes.Repeat([]byte{byte(i + 1)}, 81*a.BPP), 9*a.BPP)
 			k := key
 			k.id = uint32(i)
-			s.glyphs[k] = &atlasEntry{GlyphImage{OK: true, X: uint16(x), Y: uint16(y), W: 9, H: 9, Left: -3, Subpixel: color}, 8}
+			s.glyphs[k] = &atlasEntry{GlyphImage: GlyphImage{OK: true, X: uint16(x), Y: uint16(y), W: 9, H: 9, Left: -3, Subpixel: color}, scale: 1, used: 8}
 		}
 		s.savePhases(a, color)
-		if _, ok := s.restorePhase(key); ok {
+		if _, ok := s.restorePhase(key, 1); ok {
 			t.Fatal("remembered phases without active outlines")
 		}
-		s.glyphs[glyphKey{id: 11, stroke: 32, subpixel: true}] = &atlasEntry{GlyphImage{OK: true}, s.frame}
+		s.glyphs[glyphKey{id: 11, stroke: 32, subpixel: true}] = &atlasEntry{GlyphImage: GlyphImage{OK: true}, scale: 1, used: s.frame}
 		s.savePhases(a, color)
 		a.Reset()
+		if _, ok := s.restorePhase(key, 1.0019); ok {
+			t.Fatal("reused an image at a different scale in the same 1/256 bucket")
+		}
 		if _, _, ok := a.Alloc(63, 63); !ok {
 			t.Fatal("fixture did not fill atlas")
 		}
-		if g, ok := s.restorePhase(key); !ok || g.OK || !s.Full() {
+		if g, ok := s.restorePhase(key, 1); !ok || g.OK || !s.Full() {
 			t.Fatal("lost full-atlas retry")
 		}
 		s.BeginFrame()
 		a.Reset()
 		for i := 9; i >= 0; i-- {
 			key.id = uint32(i)
-			g, ok := s.restorePhase(key)
+			g, ok := s.restorePhase(key, 1)
 			if !ok || !g.OK || g.Subpixel != color || g.Left != -3 || g.W != 9 || g.H != 9 {
 				t.Fatal("incorrect restored geometry", g)
 			}
@@ -77,13 +111,13 @@ func TestRestoreEvictedPositions(t *testing.T) {
 			}
 		}
 		key.subX++
-		if _, ok := s.restorePhase(key); ok {
+		if _, ok := s.restorePhase(key, 1); ok {
 			t.Fatal("aliased two subpixel positions")
 		}
 		key.subX--
 		s.frame += 9
 		s.BeginFrame()
-		if _, ok := s.restorePhase(key); ok {
+		if _, ok := s.restorePhase(key, 1); ok {
 			t.Fatal("kept stale phases")
 		}
 	}

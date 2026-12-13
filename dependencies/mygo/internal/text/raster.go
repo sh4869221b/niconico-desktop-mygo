@@ -162,7 +162,8 @@ func (g GlyphImage) inColor() bool { return g.Colored || g.Subpixel }
 // atlasEntry is a cached glyph or mask.
 type atlasEntry struct {
 	GlyphImage
-	used uint64 // the last frame that drew it
+	scale float32 // exact raster scale of a glyph, before key quantization
+	used  uint64  // the last frame that drew it
 }
 
 // BeginFrame starts painting a frame: the masks drawn for the previous
@@ -370,7 +371,7 @@ func (s *System) glyph(f *Font, id uint32, scale, x float32, shade Shade, opaque
 		var g GlyphImage
 		var restored bool
 		if h := s.glyphHints; h != nil {
-			g, restored = h.restore(s, key)
+			g, restored = h.restore(s, key, scale)
 		}
 		if !restored {
 			switch {
@@ -382,7 +383,7 @@ func (s *System) glyph(f *Font, id uint32, scale, x float32, shade Shade, opaque
 				g = s.rasterize(key, scale, float32(q)/float32(n))
 			}
 		}
-		e = &atlasEntry{g, s.frame}
+		e = &atlasEntry{GlyphImage: g, scale: scale, used: s.frame}
 		if s.failed == failed { // not left out of a full atlas
 			s.glyphs[key] = e
 		} else {
@@ -456,7 +457,7 @@ func (s *System) rasterize(key glyphKey, scale, dx float32) GlyphImage {
 	x, y, ok := s.alloc(inColor, b.w, b.h)
 	if !ok {
 		if h := s.glyphHints; h != nil {
-			h.keep(h, key, b)
+			h.keep(h, key, scale, b)
 		}
 		return GlyphImage{}
 	}
@@ -486,7 +487,7 @@ func (s *System) rasterizeStroke(key glyphKey, scale, dx, width float32) GlyphIm
 	x, y, ok := s.alloc(false, w, h)
 	if !ok {
 		if hints := s.glyphHints; hints != nil {
-			hints.keep(hints, key, b)
+			hints.keep(hints, key, scale, b)
 		}
 		return GlyphImage{}
 	}
@@ -639,7 +640,7 @@ func (s *System) mask(key uint64, draw func() (w, h int, pix []byte), ask bool) 
 	g := GlyphImage{OK: true, X: uint16(x), Y: uint16(y), W: uint16(w), H: uint16(h)}
 	if lasting {
 		delete(s.recent, key)
-		s.masks[key] = &atlasEntry{g, s.frame}
+		s.masks[key] = &atlasEntry{GlyphImage: g, used: s.frame}
 	} else {
 		s.transient[key] = g
 		s.recent[key] = seenAt

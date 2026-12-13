@@ -5,13 +5,20 @@ import "github.com/egoist/mygo/internal/scene"
 type labelHints struct {
 	entries     [1024]glyphHint
 	mask, color phaseCache
-	retry       map[glyphKey]bitmap
+	retry       map[retryKey]bitmap
 	retryBytes  int
 
 	// Only a view that asks for hints links the bitmap caches.
 	save    func(*System, *scene.Atlas, bool)
-	restore func(*System, glyphKey) (GlyphImage, bool)
-	keep    func(*labelHints, glyphKey, bitmap)
+	restore func(*System, glyphKey, float32) (GlyphImage, bool)
+	keep    func(*labelHints, glyphKey, float32, bitmap)
+}
+
+// The atlas key rounds scales to 1/256. Once evicted, a glyph would
+// be rasterized at the actual scale, which may now differ slightly.
+type retryKey struct {
+	glyph glyphKey
+	scale float32
 }
 
 // A moving glyph cycles through several fractional positions. Keep the
@@ -26,6 +33,7 @@ type phaseCache struct {
 
 type savedPhase struct {
 	image  GlyphImage
+	scale  float32
 	offset int
 }
 
@@ -81,7 +89,7 @@ func (s *System) savePhases(a *scene.Atlas, color bool) {
 		if !recent(k, e) {
 			continue
 		}
-		c.entries[k] = savedPhase{e.GlyphImage, len(c.pixels)}
+		c.entries[k] = savedPhase{e.GlyphImage, e.scale, len(c.pixels)}
 		row := int(e.W) * a.BPP
 		for y := 0; y < int(e.H); y++ {
 			pos := ((int(e.Y)+y)*a.W + int(e.X)) * a.BPP
@@ -90,7 +98,7 @@ func (s *System) savePhases(a *scene.Atlas, color bool) {
 	}
 }
 
-func (s *System) restorePhase(k glyphKey) (GlyphImage, bool) {
+func (s *System) restorePhase(k glyphKey, scale float32) (GlyphImage, bool) {
 	if k.stroke == 0 && !k.subpixel {
 		return GlyphImage{}, false
 	}
@@ -100,7 +108,7 @@ func (s *System) restorePhase(k glyphKey) (GlyphImage, bool) {
 		c, a = &s.glyphHints.color, s.ColorAtlas
 	}
 	old, ok := c.entries[k]
-	if !ok {
+	if !ok || old.scale != scale {
 		return GlyphImage{}, false
 	}
 	g := old.image
@@ -115,7 +123,7 @@ func (s *System) restorePhase(k glyphKey) (GlyphImage, bool) {
 
 func (s *System) tryBitmap(key glyphKey, scale, dx float32) bitmap {
 	if h := s.glyphHints; h != nil && h.retryBytes > 0 {
-		if b, ok := h.retry[key]; ok {
+		if b, ok := h.retry[retryKey{key, scale}]; ok {
 			return b
 		}
 	}
@@ -124,17 +132,18 @@ func (s *System) tryBitmap(key glyphKey, scale, dx float32) bitmap {
 
 // A full atlas will retry this frame. Keep only the failed images and
 // copy them because a font engine can reuse its scratch for the next one.
-func (h *labelHints) keepBitmap(key glyphKey, b bitmap) {
+func (h *labelHints) keepBitmap(key glyphKey, scale float32, b bitmap) {
 	if len(h.retry) >= 2048 || len(b.pix)+h.retryBytes > 4<<20 {
 		return
 	}
-	if _, ok := h.retry[key]; ok {
+	k := retryKey{key, scale}
+	if _, ok := h.retry[k]; ok {
 		return
 	}
 	if h.retry == nil {
-		h.retry = make(map[glyphKey]bitmap)
+		h.retry = make(map[retryKey]bitmap)
 	}
 	b.pix = append([]byte(nil), b.pix...)
-	h.retry[key] = b
+	h.retry[k] = b
 	h.retryBytes += len(b.pix)
 }
