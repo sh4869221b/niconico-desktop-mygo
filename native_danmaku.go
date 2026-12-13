@@ -153,9 +153,33 @@ func (c commentBox) x(at int64, areaWidth float32) float32 {
 	return areaWidth - (areaWidth+c.width)*float32(at-c.start)/float32(c.end-c.start)
 }
 
+// A placed box occupies adjacent rows. Remember when its trailing edge
+// clears the entrance gap and where that edge ends. A resize resets
+// every row, so the viewport is constant over the lifetime of a span.
+type laneSpan struct {
+	entered, end int64
+	tail         float32
+	skip         uint16 // preceding rows of this same span (at most 119)
+}
+
+func (c commentBox) enteredAt(width, gap float32) int64 {
+	// The first check only depends on the box already in a row.
+	// Estimate the crossing time, then use the original float32
+	// positions at whole milliseconds on both sides of it.
+	duration := float32(c.end - c.start)
+	at := c.start + int64(min(duration, (c.width+gap)*duration/(width+c.width)))
+	for at < c.end && c.x(at, width)+c.width+gap > width {
+		at++
+	}
+	for at > c.start && c.x(at-1, width)+c.width+gap <= width {
+		at--
+	}
+	return at
+}
+
 type commentLanes struct {
 	rowHeight float32
-	rows      [3][]commentBox
+	rows      [3][]laneSpan
 	overflow  [3]int
 }
 
@@ -172,31 +196,39 @@ func (l *commentLanes) reset(height float32) {
 func (l *commentLanes) place(c commentBox, pos commentPosition, width, height float32) float32 {
 	rows := l.rows[pos]
 	slots := min(len(rows), max(1, int((c.height+2+l.rowHeight-0.001)/l.rowHeight)))
-	conflicts := func(previous commentBox) bool {
+	gap := max(4, height/30)
+	conflicts := func(previous *laneSpan) bool {
 		if previous.end <= c.start {
 			return false
 		}
-		if pos != scrollComment {
-			return true
-		}
-		// Relative motion is linear: a gap at both endpoints guarantees no catch-up.
-		gap := max(4, height/30)
-		return previous.x(c.start, width)+previous.width+gap > width ||
-			previous.x(previous.end, width)+previous.width+gap > c.x(previous.end, width)
+		// Relative motion is linear. Test the gap at both endpoints
+		// to rule out catching the preceding comment.
+		return pos != scrollComment || c.start < previous.entered || previous.tail > c.x(previous.end, width)
 	}
 	// A conflict at row k rules out every candidate starting from first
 	// through k. Check the far end first so a full lane takes one probe.
 search:
 	for first := 0; first+slots <= len(rows); {
 		end := first + slots
-		for k := end - 1; k >= first; k-- {
-			if conflicts(rows[k]) {
+		for k := end - 1; k >= first; k -= 1 + int(rows[k].skip) {
+			if conflicts(&rows[k]) {
 				first = k + 1
 				continue search
 			}
 		}
+		span := laneSpan{end: c.end}
+		if pos == scrollComment {
+			span.entered = c.enteredAt(width, gap)
+			span.tail = c.x(c.end, width) + c.width + gap
+		}
+		// Cutting through an old span leaves a suffix. Its backward
+		// skips must stop at the new boundary. The prefix is unchanged.
+		for i := end; i < len(rows) && int(rows[i].skip) > i-end; i++ {
+			rows[i].skip = uint16(i - end)
+		}
 		for i := first; i < end; i++ {
-			rows[i] = c
+			span.skip = uint16(i - first)
+			rows[i] = span
 		}
 		y := float32(first) * l.rowHeight
 		if pos == bottomComment {

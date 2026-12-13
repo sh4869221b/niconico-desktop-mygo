@@ -268,3 +268,62 @@ func TestSharedDanmakuExtentMatchesShapedText(t *testing.T) {
 		}
 	}
 }
+
+// A rounded estimate alone can be one millisecond early or late.
+// Include exact ties, fractional widths and the largest valid timestamp.
+func TestDanmakuLaneEntryMatchesPosition(t *testing.T) {
+	for _, width := range []float32{10, 640, 853.375, 1920, 3840} {
+		for _, gap := range []float32{4, 12, 18.75, 72} {
+			for _, w := range []float32{0.25, 52, 64, 317.625, 640, 1920, 24448.5} {
+				c := commentBox{start: 86_399_000, end: 86_399_000 + scrollLifetime, width: w}
+				at := c.enteredAt(width, gap)
+				for ms := c.start; ms < c.end; ms++ {
+					if (ms < at) != (c.x(ms, width)+w+gap > width) {
+						t.Fatalf("width %g, gap %g, text %g at %d, entered %d", width, gap, w, ms, at)
+					}
+				}
+			}
+		}
+	}
+}
+
+// Compare to the original two position tests on each row independently.
+// Varying heights split existing spans on both sides of the inserted box.
+func TestDanmakuLaneSpans(t *testing.T) {
+	const w, h = float32(853.375), float32(480)
+	gap := max(4, h/30)
+	var lanes commentLanes
+	for _, step := range []int64{0, 10, 25, 167, 473} {
+		lanes.reset(h)
+		rows := make([]commentBox, len(lanes.rows[scrollComment]))
+		overflow := 0
+		for i := range 3400 {
+			at := int64(i)*step - 1000
+			c := commentBox{start: at, end: at + scrollLifetime, width: float32(1+i*157%9600) / 8, height: float32(5 + i*17%95)}
+			n := min(len(rows), max(1, int((c.height+2+lanes.rowHeight-0.001)/lanes.rowHeight)))
+			first, free := 0, 0
+			for _, prev := range rows {
+				if prev.end > at && (prev.x(at, w)+prev.width+gap > w || prev.x(prev.end, w)+prev.width+gap > c.x(prev.end, w)) {
+					first += free + 1
+					free = 0
+					continue
+				}
+				if free++; free == n {
+					break
+				}
+			}
+			if free < n {
+				first = (overflow % (len(rows) / n)) * n
+				overflow++
+			} else {
+				for k := first; k < first+n; k++ {
+					rows[k] = c
+				}
+			}
+			got := lanes.place(c, scrollComment, w, h)
+			if got != float32(first)*lanes.rowHeight || lanes.overflow[scrollComment] != overflow {
+				t.Fatalf("step %d item %d: y=%g, want row %d, overflow %d, want %d", step, i, got, first, lanes.overflow[scrollComment], overflow)
+			}
+		}
+	}
+}

@@ -429,3 +429,34 @@ func BenchmarkDanmakuPreparedStart(b *testing.B) {
 	b.ReportMetric(float64(worker)/float64(b.N)/1e6, "worker-ms")
 	b.ReportMetric(float64(first)/float64(b.N)/1e6, "ui-ms")
 }
+
+// Isolate placement from text measurement and UI work after a seek.
+func BenchmarkDanmakuSeekLanes(b *testing.B) {
+	for _, p := range []struct {
+		name string
+		step int64
+	}{{"Burst", 0}, {"Dense", 10}, {"Seek", 25}, {"Normal", 200}} {
+		b.Run(p.name, func(b *testing.B) {
+			boxes := make([]commentBox, 320)
+			for i := range boxes {
+				at := int64(i) * p.step
+				boxes[i] = commentBox{start: at, end: at + scrollLifetime, width: float32(150 + i%16*24), height: float32(36 + i%3*16)}
+			}
+			var lanes commentLanes
+			lanes.reset(540)
+			b.ReportAllocs()
+			for b.Loop() {
+				lanes.reset(540)
+				for i, c := range boxes {
+					pos := scrollComment
+					if i%13 == 0 {
+						pos = topComment
+					} else if i%13 == 1 {
+						pos = bottomComment
+					}
+					lanes.place(c, pos, 960, 540)
+				}
+			}
+		})
+	}
+}
