@@ -216,6 +216,7 @@ func benchmarkNativeCommentReplay(b *testing.B, width, height int) {
 					}
 					runtime.GC()
 					runtime.ReadMemStats(&after)
+					runtime.KeepAlive(n)
 					live += int64(after.HeapAlloc) - int64(before.HeapAlloc)
 					rec.Close()
 					stream.Close()
@@ -528,6 +529,8 @@ func BenchmarkNativeCommentLimit(b *testing.B) {
 			cues := makeDanmakuCues(rows)
 			now := replayClock(b)
 			var first, next, seek, filter, restore time.Duration
+			var live int64
+			digest := sha256.New()
 			blocked := map[commentAuthor]bool{{ID: "1"}: true}
 			remaining := 0
 			for _, r := range rows {
@@ -540,7 +543,9 @@ func BenchmarkNativeCommentLimit(b *testing.B) {
 			b.ResetTimer()
 			for range b.N {
 				b.StopTimer()
+				var before, after runtime.MemStats
 				runtime.GC()
+				runtime.ReadMemStats(&before)
 				stream, err := ui.NewVideoPlayer(danmakuTestVideo{image.NewRGBA(image.Rect(0, 0, 64, 36))})
 				if err != nil {
 					b.Fatal(err)
@@ -588,15 +593,25 @@ func BenchmarkNativeCommentLimit(b *testing.B) {
 				if !stream.Paused() || n.danmaku.last != 500 || len(n.danmaku.active) != nativeCommentLimit {
 					b.Fatal("NG restore changed playback or visible cues")
 				}
+				// Account for all retained layouts after an edit. The input
+				// rows and cues already existed before creating this player.
+				runtime.GC()
+				runtime.ReadMemStats(&after)
+				live += int64(after.HeapAlloc) - int64(before.HeapAlloc)
+				digest.Reset()
 				for i, c := range cues {
 					got := n.danmaku.active[i]
 					if got.body != c.body || got.style != c.style || got.start != c.start || got.end != c.end {
 						b.Fatalf("reordered cue %d", i)
 					}
+					fmt.Fprintf(digest, "%q %v %d %d %g %g %g %g\n", got.body, got.style,
+						got.start, got.end, got.fontSize, got.width, got.height, got.y)
 				}
 				rec.Close()
 				stream.Close()
 			}
+			b.Logf("burst-layout=%s %x", kind, digest.Sum(nil))
+			b.ReportMetric(float64(live)/float64(b.N)/(1<<20), "heap-MiB")
 			b.ReportMetric(float64(first)/1e6/float64(b.N), "first-ms")
 			b.ReportMetric(float64(next)/1e6/float64(b.N), "next-ms")
 			b.ReportMetric(float64(seek)/1e6/float64(b.N), "seek-ms")
