@@ -6,11 +6,42 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"unsafe"
 )
+
+func TestDirectWriteFamilyAfterRegistration(t *testing.T) {
+	s := New()
+	defer s.CloseEngine()
+	e, ok := s.engine().(*dwrite)
+	if !ok || e.factory5 == 0 {
+		t.Skip("DirectWrite in-memory fonts unavailable")
+	}
+	font, err := os.ReadFile(filepath.Join(os.Getenv("SystemRoot"), "Fonts", "segoeui.ttf"))
+	if err != nil {
+		t.Skip("Segoe UI font file unavailable")
+	}
+	const alias = "MyGo Test Alternate"
+	const list = "'" + alias + "', Arial"
+	for range 2 {
+		if name, custom := e.family(list); custom || name == alias {
+			t.Fatalf("unexpected family before registration: %q, custom=%t", name, custom)
+		}
+	}
+	if err := s.RegisterFont(font, alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{list, list, "Arial", list} {
+		name, custom := e.family(want)
+		if custom != (want == list) || (name == alias) != custom {
+			t.Fatalf("family(%q) = %q, custom=%t after registration", want, name, custom)
+		}
+	}
+}
 
 func TestDirectWriteDrawingCopiesAndDropsBorrowedRuns(t *testing.T) {
 	var d dwDrawing
