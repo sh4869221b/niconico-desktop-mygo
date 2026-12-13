@@ -46,6 +46,20 @@ func strokeInto(b bitmap, r float32, small []byte) bitmap {
 		a, b     int32
 		d, limit float32
 	}
+	// Inside this square even its corners are at most r-1 away.
+	// A running sum can test it as a whole, so omit its offsets from
+	// both passes that build the kernel. Check the rounded distance
+	// with the very same calculation as for an individual offset.
+	core := int(max(0, r-1) / math.Sqrt2)
+	if core > 0 && float32(math.Sqrt(float64(2*core*core))) > r-1 {
+		core--
+	}
+	firstX := func(dy int) int {
+		if dy <= core {
+			return core + 1
+		}
+		return 1
+	}
 	// Nearest first, as the coverage of a pixel saturates soonest: by
 	// their squared distances, counted.
 	reach := r + 1
@@ -58,7 +72,7 @@ func strokeInto(b bitmap, r float32, small []byte) bitmap {
 	}
 	counts = counts[:maxSq+2]
 	for dy := 0; dy <= pad; dy++ {
-		for dx := 1; dx <= pad; dx++ {
+		for dx := firstX(dy); dx <= pad; dx++ {
 			counts[dx*dx+dy*dy+1]++
 		}
 	}
@@ -73,7 +87,7 @@ func strokeInto(b bitmap, r float32, small []byte) bitmap {
 	}
 	kernel = kernel[:n]
 	for dy := 0; dy <= pad; dy++ {
-		for dx := 1; dx <= pad; dx++ {
+		for dx := firstX(dy); dx <= pad; dx++ {
 			sq := dx*dx + dy*dy
 			// No offset this far or farther can contribute more than limit.
 			d := float32(math.Sqrt(float64(sq)))
@@ -103,6 +117,17 @@ func strokeInto(b bitmap, r float32, small []byte) bitmap {
 	columns = columns[:stride]
 	side := 2*pad - 1
 	full := 255 * side * side
+	var smallInner [256]uint16
+	var inner []uint16
+	if core > 0 {
+		if stride <= len(smallInner) {
+			inner = smallInner[:stride]
+		} else {
+			inner = make([]uint16, stride)
+		}
+	}
+	inset, diameter := pad-1-core, 2*core+1
+	innerFull := 255 * diameter * diameter
 	// The outer row and column are at least r+1 from the source.
 	pix := small
 	if w*h > len(pix) {
@@ -114,6 +139,12 @@ func strokeInto(b bitmap, r float32, small []byte) bitmap {
 		// only the zero padding, so both running sums start at zero.
 		leaving := cov[y*stride:][:stride]
 		entering := cov[(y+side)*stride:][:stride]
+		innerLeaving := cov[(y+inset)*stride:][:stride]
+		innerEntering := cov[(y+inset+diameter)*stride:][:stride]
+		innerSum := 0
+		for j := range inner {
+			inner[j] += uint16(innerEntering[j]) - uint16(innerLeaving[j])
+		}
 		for j := range columns {
 			columns[j] += uint16(entering[j]) - uint16(leaving[j])
 		}
@@ -121,6 +152,15 @@ func strokeInto(b bitmap, r float32, small []byte) bitmap {
 	pixels:
 		for x := 1; x < w-1; x++ {
 			sum += int(columns[x+side]) - int(columns[x])
+			if inner != nil {
+				innerSum += int(inner[x+inset+diameter]) - int(inner[x+inset])
+				// Any ink and any gap in the inner square saturate
+				// both the dilation and its inverse.
+				if innerSum != 0 && innerSum != innerFull {
+					pix[y*w+x] = 255
+					continue
+				}
+			}
 			if sum == 0 || sum == full {
 				continue
 			}

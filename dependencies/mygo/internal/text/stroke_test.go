@@ -55,6 +55,23 @@ func TestStrokeBitmapAllCoverageLevels(t *testing.T) {
 	}
 }
 
+func TestStrokeInnerSquareCorners(t *testing.T) {
+	// A single point of ink or a hole in an otherwise solid rectangle
+	// switches from the kernel to the inner square at these radii.
+	for _, fill := range []byte{0, 255} {
+		b := bitmap{w: 25, h: 25, pix: bytes.Repeat([]byte{fill}, 25*25)}
+		b.pix[12*b.w+12] = fill ^ 1
+		for i := 1; i <= 6; i++ {
+			boundary := 1 + float32(math.Sqrt(float64(2*i*i)))
+			for _, r := range []float32{math.Nextafter32(boundary, 0), boundary, math.Nextafter32(boundary, 12)} {
+				if !bytes.Equal(strokeBitmap(b, r).pix, referenceStroke(b, r, strokePad(r))) {
+					t.Fatalf("different corner coverage for %d at radius %g", fill, r)
+				}
+			}
+		}
+	}
+}
+
 func referenceStroke(b bitmap, r float32, pad int) []byte {
 	w, h := b.w+2*pad, b.h+2*pad
 	out := make([]byte, w*h)
