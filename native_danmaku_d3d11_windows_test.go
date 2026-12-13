@@ -14,21 +14,85 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+type replayScene struct {
+	name, kind          string
+	step, burst, active int
+	width, height       int
+}
+
+var renderScenes = []replayScene{
+	{"Normal", "Unique", 200, 0, 4537, 1280, 720},
+	{"Opening", "CJK", 40, 112, 42101, 1280, 720},
+	{"Dense", "Unique", 10, 0, 88655, 1280, 720},
+	{"OpeningFullHD", "CJK", 40, 112, 42101, 1920, 1080},
+}
+
+func recordPlayer(t *testing.T, cfg replayScene) (*nativePlayer, *ui.Recorder) {
+	t.Helper()
+	w := replayCommentRequest(t, commentReplayJSON(1200, cfg.step, cfg.burst, cfg.kind))
+	rows, err := nativeComments(t.Context(), w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := ui.NewVideoPlayer(danmakuTestVideo{image.NewRGBA(image.Rect(0, 0, 64, 36))})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	n := &nativePlayer{stream: stream, recorded: true, showComments: true,
+		stagedComments: &nativeCommentData{rows: rows, cues: makeDanmakuCues(rows)}}
+	p := &playerWindow{native: n}
+	app := &browser{player: p}
+	rec := ui.NewRecorder(func(c *ui.Context) { app.drawPlayer(p, c) }, ui.RecorderOptions{Width: cfg.width, Height: cfg.height})
+	return n, rec
+}
+
+// Sample memory on separate replays. Stop-the-world collection and
+// ReadMemStats should not affect the timed frames. Include the test
+// response, player and both CPU-side atlas images, with no D3D device.
+func TestDanmakuPlaybackHeap(t *testing.T) {
+	for _, cfg := range renderScenes {
+		t.Run(cfg.name, func(t *testing.T) {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			var start, sample runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&start)
+			n, rec := recordPlayer(t, cfg)
+			defer n.stream.Close()
+			defer rec.Close()
+			var live [11]float64
+			var beforeGC float64
+			active := 0
+			delta := func() float64 {
+				runtime.ReadMemStats(&sample)
+				return float64(int64(sample.HeapAlloc)-int64(start.HeapAlloc)) / (1 << 20)
+			}
+			for i := 0; i <= 300; i++ {
+				rec.Frame(time.Duration(i) * time.Second / 60)
+				if i > 0 {
+					active += len(n.danmaku.active)
+				}
+				if i%30 == 0 {
+					beforeGC = max(beforeGC, delta())
+					runtime.GC()
+					live[i/30] = delta()
+				}
+			}
+			if active != cfg.active {
+				t.Fatalf("active total %d, want %d", active, cfg.active)
+			}
+			t.Logf("heap-MiB %s pre-GC-max=%.2f post-GC-max=%.2f samples=%.2f", cfg.name, beforeGC, slices.Max(live[:]), live)
+		})
+	}
+}
+
 // Exercise the actual D3D11 builder, atlas uploads and shaders behind
 // drawPlayer. Compare the natural texture contents separately from the
 // final BGRA readbacks. Report submission and synchronous offscreen
 // readback separately. Neither measures presentation to a real monitor.
 func TestDanmakuD3D11(t *testing.T) {
-	for _, cfg := range []struct {
-		name, kind          string
-		step, burst, active int
-		width, height       int
-	}{
-		{"Normal", "Unique", 200, 0, 4537, 1280, 720},
-		{"Opening", "CJK", 40, 112, 42101, 1280, 720},
-		{"Dense", "Unique", 10, 0, 88655, 1280, 720},
-		{"OpeningFullHD", "CJK", 40, 112, 42101, 1920, 1080},
-	} {
+	for _, cfg := range renderScenes {
 		t.Run(cfg.name, func(t *testing.T) {
 			runtime.LockOSThread()
 			defer runtime.UnlockOSThread()
@@ -39,21 +103,8 @@ func TestDanmakuD3D11(t *testing.T) {
 			}
 			defer renderer.Release()
 			t.Logf("D3D11 WARP=%t adapter=%q", renderer.Software(), renderer.Name())
-			w := replayCommentRequest(t, commentReplayJSON(1200, cfg.step, cfg.burst, cfg.kind))
-			rows, err := nativeComments(t.Context(), w)
-			if err != nil {
-				t.Fatal(err)
-			}
-			stream, err := ui.NewVideoPlayer(danmakuTestVideo{image.NewRGBA(image.Rect(0, 0, 64, 36))})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer stream.Close()
-			n := &nativePlayer{stream: stream, recorded: true, showComments: true,
-				stagedComments: &nativeCommentData{rows: rows, cues: makeDanmakuCues(rows)}}
-			p := &playerWindow{native: n}
-			app := &browser{player: p}
-			rec := ui.NewRecorder(func(c *ui.Context) { app.drawPlayer(p, c) }, ui.RecorderOptions{Width: width, Height: height})
+			n, rec := recordPlayer(t, cfg)
+			defer n.stream.Close()
 			defer rec.Close()
 			pix := make([]byte, width*height*4)
 			hash, source := sha256.New(), sha256.New()
