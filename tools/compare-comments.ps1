@@ -68,6 +68,46 @@ try {
         }
     }
     if ($RenderD3D11) {
+        # Temporary diagnostic builds only. Break ties by the prior atlas
+        # coordinates to make map iteration irrelevant on both sides.
+        $env:MYGO_TEST_FRAMES = $tmp
+        foreach ($arm in 'base','head') {
+            if ($arm -eq 'base') { Push-Location "$tmp/base" }
+            try {
+                $overlay = @{}
+                $atlasFile = (Resolve-Path 'dependencies/mygo/internal/scene/atlas.go').Path
+                $atlas = Get-Content $atlasFile -Raw
+                $atlas = $atlas.Replace('cmp.Compare(rects[j].Dx(), rects[i].Dx()))', 'cmp.Compare(rects[j].Dx(), rects[i].Dx()), cmp.Compare(rects[i].Min.Y, rects[j].Min.Y), cmp.Compare(rects[i].Min.X, rects[j].Min.X))')
+                if (!$atlas.Contains('cmp.Compare(rects[i].Min.Y')) { throw 'Missing atlas sort' }
+                Set-Content "$tmp/atlas-$arm.go" $atlas
+                $overlay[$atlasFile] = "$tmp/atlas-$arm.go"
+                if ($arm -eq 'head') {
+                    $rasterFile = (Resolve-Path 'dependencies/mygo/internal/text/raster.go').Path
+                    $src = Get-Content $rasterFile -Raw
+                    $src = $src.Replace('"image"', '"image"; "os"')
+                    $src = $src.Replace('if s.glyphHints != nil && !grow &&', 'stage:=os.Getenv("MYGO_TEST_ATLAS"); if stage!="none" && (stage!="mask" || !color) && s.glyphHints != nil && !grow &&')
+                    $src = $src.Replace('(a.GrowRows() || !color && a.Grow())','(stage=="square" && color && a.Grow() || a.GrowRows() || !color && a.Grow())')
+                    if (!$src.Contains('stage!="none"') -or !$src.Contains('stage=="square"')) { throw 'Missing raster settings' }
+                    Set-Content "$tmp/raster.go" $src
+                    $overlay[$rasterFile] = "$tmp/raster.go"
+                }
+                @{Replace=$overlay} | ConvertTo-Json -Depth 3 | Set-Content "$tmp/patch-$arm.json"
+                go test -mod=readonly -buildvcs=false "-overlay=$tmp/patch-$arm.json" -tags mygo_danmaku_render -c -o "$tmp/d-$arm.exe" .
+                if ($LASTEXITCODE) { throw "Cannot build diagnostic $arm" }
+            } finally {
+                if ($arm -eq 'base') { Pop-Location }
+            }
+        }
+        foreach ($stage in 'deterministic','repeat','none','mask','square','both') {
+            $arm = if ($stage -in 'deterministic','repeat') { 'base' } else { 'head' }
+            Write-Output "Diagnostic stage $stage"
+            $env:MYGO_TEST_ATLAS = $stage
+            & "$tmp/d-$arm.exe" '-test.run' '^TestDanmakuD3D11$/^Opening$' '-test.v'
+            if ($LASTEXITCODE) { throw "Failed rendering $stage" }
+            & "$tmp/d-$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentReplay$/^Opening$/^CJK$' '-test.benchtime=1x' '-test.benchmem' '-test.count=3'
+            if ($LASTEXITCODE) { throw "Failed benchmarking $stage" }
+        }
+        $env:MYGO_TEST_FRAMES, $env:MYGO_TEST_ATLAS = $null,$null
         $frames = @{}
         foreach ($arm in 'base','head') {
             Write-Output "Direct3D comparison, $arm"

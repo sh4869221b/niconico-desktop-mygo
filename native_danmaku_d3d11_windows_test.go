@@ -6,7 +6,10 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"fmt"
 	"image"
+	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"testing"
@@ -66,6 +69,8 @@ func TestDanmakuD3D11(t *testing.T) {
 			hash := sha256.New()
 			active := 0
 			var changed, worst int
+			var rawFrames, rawChannels, rawWorst int
+			stage, dir := os.Getenv("MYGO_TEST_ATLAS"), os.Getenv("MYGO_TEST_FRAMES")
 			for i := 0; i <= 300; i++ {
 				frame := rec.Frame(time.Duration(i) * time.Second / 60)
 				if err := renderer.Draw(frame); err != nil {
@@ -73,6 +78,34 @@ func TestDanmakuD3D11(t *testing.T) {
 				}
 				if err := renderer.Read(pix, width, height); err != nil {
 					t.Fatalf("frame %d: %v", i, err)
+				}
+				if dir != "" {
+					path := filepath.Join(dir, fmt.Sprintf("frame-%d.bin", i))
+					if stage == "deterministic" {
+						if err := os.WriteFile(path, pix, 0600); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						ref, err := os.ReadFile(path)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if !bytes.Equal(ref, pix) {
+							rawFrames++
+							channels, worstDiff := 0, 0
+							for j, c := range ref {
+								if pix[j] != c {
+									channels++
+									worstDiff = max(worstDiff, int(c)-int(pix[j]), int(pix[j])-int(c))
+								}
+							}
+							rawChannels += channels
+							rawWorst = max(rawWorst, worstDiff)
+							if rawFrames <= 3 || i%60 == 0 {
+								t.Logf("Native %s frame=%d count=%d worst=%d mask=%dx%d color=%dx%d", stage, i, channels, worstDiff, frame.MaskAtlas.W, frame.MaskAtlas.H, frame.ColorAtlas.W, frame.ColorAtlas.H)
+							}
+						}
+					}
 				}
 				if i != 0 {
 					active += len(n.danmaku.active)
@@ -138,6 +171,9 @@ func TestDanmakuD3D11(t *testing.T) {
 			}
 			t.Logf("D3D11 %s native vs fixed packing: %d of %d channels differed, maximum delta %d/255",
 				cfg.name, changed, len(pix)*301, worst)
+			if dir != "" {
+				t.Logf("Native %s frames=%d channels=%d worst=%d", stage, rawFrames, rawChannels, rawWorst)
+			}
 			if active != cfg.active {
 				t.Fatalf("active total %d, want %d", active, cfg.active)
 			}
