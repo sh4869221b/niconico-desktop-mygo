@@ -89,10 +89,10 @@ next:
 }
 
 // For a burst of changes, prefer a single upload unless separating the
-// shelves into at most eight bands saves more than half of its pixels.
+// shelves into at most 32 bands saves more than half of its pixels.
 func (a *Atlas) uploadBands(recent []image.Rectangle) []image.Rectangle {
 	var union image.Rectangle
-	var bands [8]image.Rectangle
+	var bands [32]image.Rectangle
 	for _, r := range recent {
 		union = union.Union(r)
 		i := r.Min.Y * len(bands) / a.H
