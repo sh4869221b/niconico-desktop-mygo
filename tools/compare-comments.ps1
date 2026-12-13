@@ -35,6 +35,7 @@ try {
     $env:CGO_ENABLED = '0'
     go version
     $images = @{}
+    $windowsMixed = $FullHD -and $env:OS -eq 'Windows_NT'
     foreach ($arm in 'base','head') {
         if ($arm -eq 'base') { Push-Location "$tmp/base" }
         try {
@@ -42,6 +43,22 @@ try {
             if ($LASTEXITCODE) { throw "Cannot build $arm" }
             go test -mod=readonly -buildvcs=false -c -o "$tmp/gpu-$arm.exe" github.com/egoist/mygo/internal/gpu
             if ($LASTEXITCODE) { throw "Cannot build GPU test $arm" }
+            if ($windowsMixed) {
+                # Some DirectWrite masks vary across processes on the same
+                # host. Apply one fixed grid-fitting mode in BOTH additional,
+                # untimed test builds. The timed code keeps the system mode.
+                $dw = (Resolve-Path 'dependencies/mygo/internal/text/dwrite_windows.go').Path
+                $src = Get-Content $dw -Raw
+                $selection = 'mode, gridFit := e.mode(f, scale)'
+                if (!$src.Contains($selection)) { throw "Cannot fix grid fitting for $arm" }
+                $src = $src.Replace($selection, "$selection; gridFit = 1 // DWRITE_GRID_FIT_MODE_DISABLED")
+                $src | Set-Content "$tmp/dwrite-$arm.go"
+                $overlay = @{}
+                $overlay[$dw] = "$tmp/dwrite-$arm.go"
+                @{Replace=$overlay} | ConvertTo-Json | Set-Content "$tmp/font-$arm.json"
+                go test -mod=readonly -buildvcs=false "-overlay=$tmp/font-$arm.json" -tags mygo_danmaku_render -c -o "$tmp/font-$arm.exe" .
+                if ($LASTEXITCODE) { throw "Cannot build fixed DirectWrite test $arm" }
+            }
             if ($RenderD3D11) {
                 # Equal-sized rectangles inherit random map iteration order.
                 # For a second, untimed draw, give BOTH versions the same tie
@@ -73,101 +90,45 @@ try {
     Write-Output 'All 60 frame hashes and active counts match.'
 
     if ($FullHD) {
-        if ($RenderD3D11) {
-            # Re-run the same fixture with independent DirectWrite factories
-            # and explicit grid-fitting conditions, in both builds.
-            foreach ($arm in 'base','head') {
-                if ($arm -eq 'base') { Push-Location "$tmp/base" }
-                try {
-                    $dw=(Resolve-Path "dependencies/mygo/internal/text/dwrite_windows.go").Path
-                    $text=(Get-Content $dw -Raw).Replace("`r`n","`n")
-                    $text=$text.Replace('package text','package text; import "flag"')
-                    $text=$text.Replace((@'
-func newEngine() engine {
-	e, err := newDWrite(factoryTypeShared)
-'@).Replace("`r`n","`n"), @'
-var probeRaster = flag.String("fontraster","","")
-func newEngine() engine {
-   typ:=uintptr(factoryTypeShared)
-   if strings.Contains(*probeRaster,"private"){typ=factoryTypeIsolated}
-   e,err:=newDWrite(typ)
-'@)
-                    $text=$text.Replace('mode, gridFit := e.mode(f, scale)', @'
-mode, gridFit := e.mode(f, scale)
- if strings.Contains(*probeRaster,"symmetric"){mode=renderingModeNaturalSymmetric}
- if strings.Contains(*probeRaster,"natural"){mode=renderingModeNatural}
- if strings.Contains(*probeRaster,"off"){gridFit=1}
- if strings.Contains(*probeRaster,"on"){gridFit=2}
-'@)
-                    if (!$text.Contains('var probeRaster') -or !$text.Contains('gridFit=1')) { throw 'Missing DirectWrite test hooks' }
-                    $text | Set-Content "$tmp/dwrite-$arm.go"
-                    $overlay=@{}
-                    $overlay[$dw]="$tmp/dwrite-$arm.go"
-                    @{Replace=$overlay} | ConvertTo-Json | Set-Content "$tmp/rmode-$arm.json"
-                    go test -mod=readonly -buildvcs=false "-overlay=$tmp/rmode-$arm.json" -tags mygo_danmaku_render -c -o "$tmp/font-$arm.exe" .
-                    if ($LASTEXITCODE) { throw "Cannot build DirectWrite controls $arm" }
-                } finally { if ($arm -eq 'base') { Pop-Location } }
-            }
-            function Test-FontControl($test,$raster,$frames) {
-                $ref=$null
-                $ok=$true
-                foreach ($kind in 'base','repeat','head') {
-                    $arm=if($kind -eq 'repeat'){'base'}else{$kind}
-                    $lines=& "$tmp/font-$arm.exe" '-test.run' '^TestDanmakuMixedTimeline$' '-test.v' "-mixedmode=$test" "-fontraster=$raster" "-mixedframes=$frames"
-                    if ($LASTEXITCODE) { $lines | Select-Object -Last 10; throw "Cannot run control $arm" }
-                    $samples=@($lines|Where-Object{$_ -match 'mixed='}|ForEach-Object{$_ -replace '^.*mixed=', 'mixed='})
-                    if ($samples.Count -ne 5*$frames) {throw "Missing font controls $arm"}
-                    if ($null -eq $ref) { $ref=$samples; continue }
-                    $n=0; $boxes=0; $glyphs=0; $pixels=0
-                    for ($j=0;$j -lt $ref.Count;$j++) {
-                        if ($samples[$j] -cne $ref[$j]) {
-                            $n++
-                            $ok=$false
-                            if (($ref[$j] -replace ' glyphs=.*$','') -cne ($samples[$j] -replace ' glyphs=.*$','')) {$boxes++}
-                            if (($ref[$j] -replace ' texels=.*$','') -cne ($samples[$j] -replace ' texels=.*$','')) {$glyphs++}
-                            if (($ref[$j] -replace '^.* pixels=','') -cne ($samples[$j] -replace '^.* pixels=','')) {$pixels++}
-                        }
-                    }
-                    Write-Host "Font test=$test mode=$raster $kind frames=$($ref.Count) different=$n layout=$boxes geometry=$glyphs pixels=$pixels"
-                }
-                return $ok
-            }
-            foreach ($test in 'all','no-arabic','no-rtl','no-emoji','latin','han','area','scale') {
-                $pass=Test-FontControl $test 'default' 14
-            }
-            foreach ($raster in 'private','off','on','symmetric-off','natural-off','private-off') {
-                $pass=Test-FontControl 'all' $raster 14
-                if ($pass) { $strict=Test-FontControl 'all' $raster 84 }
-            }
-        }
         $mixed = @{}
-        $arms = @('base','head','repeat')
-        if ($RenderD3D11) { $arms += 'ordered-base','ordered-head','repeat-ordered' }
+        $arms = @('base','head')
+        if ($windowsMixed) { $arms += 'repeat','font-base','font-repeat','font-head' }
         foreach ($arm in $arms) {
-            $exe = switch ($arm) { 'repeat' { 'base' } 'repeat-ordered' { 'ordered-base' } default { $arm } }
-            Write-Output "Multilingual software frames, $arm"
+            $exe = $arm -replace 'repeat$', 'base'
             $lines = & "$tmp/$exe.exe" '-test.run' '^TestDanmakuMixedTimeline$' '-test.v'
             if ($LASTEXITCODE) { $lines; throw "Failed mixed timeline $arm" }
             $mixed[$arm] = @($lines | Where-Object { $_ -match 'mixed=' } | ForEach-Object { $_ -replace '^.*mixed=', 'mixed=' })
-            if ($mixed[$arm].Count -ne 420) { throw "Expected 420 frames for $arm" }
+            if ($mixed[$arm].Count -ne 420) { throw "Incomplete mixed timeline $arm" }
         }
-        $mismatch = $false
-        foreach ($arm in $arms[1..($arms.Count-1)]) {
-            $left = if ($arm -in @('ordered-head','repeat-ordered')) { 'ordered-base' } else { 'base' }
-            $bad = 0
-            for ($frame=0; $frame -lt 420; $frame++) {
-                $a = $mixed[$left][$frame]
-                $b = $mixed[$arm][$frame]
-                if ($a -cne $b) {
-                    $bad++
-                    if ($bad -le 10) { Write-Output "$left $a"; Write-Output "$arm $b" }
+        if ($windowsMixed) {
+            # Also check the unmodified glyph order, geometry, texture sizes
+            # and color glyphs. Count native raster differences separately.
+            foreach ($arm in 'repeat','head') {
+                $changed, $sourceDiff, $pixelDiff = 0, 0, 0
+                for ($i = 0; $i -lt 420; $i++) {
+                    $a = $mixed.base[$i]
+                    $b = $mixed[$arm][$i]
+                    if (($a -replace ' texels=.*$', '') -cne ($b -replace ' texels=.*$', '')) {
+                        $a; $b
+                        throw "Different multilingual layout or glyphs in $arm at $i"
+                    }
+                    if (($a -replace ' pixels=.*$', '') -cne ($b -replace ' pixels=.*$', '')) { $sourceDiff++ }
+                    if (($a -replace '^.* pixels=', '') -cne ($b -replace '^.* pixels=', '')) { $pixelDiff++ }
+                    if ($a -cne $b) { $changed++ }
                 }
+                Write-Output "Mixed frames with native mask or pixel differences, $arm $changed/420 source=$sourceDiff pixels=$pixelDiff"
             }
-            Write-Output "Mixed difference between $left and $arm in $bad of 420 frames"
-            if ($bad -gt 0) { $mismatch = $true }
+            if (($mixed['font-base'] -join '|') -cne ($mixed['font-repeat'] -join '|')) {
+                Compare-Object $mixed['font-base'] $mixed['font-repeat'] | Select-Object -First 4
+                throw 'The reference multilingual rendering is not reproducible under fixed grid fitting'
+            }
         }
-        if ($mismatch) { throw 'Different layouts, styles or software pixels across mixed timelines' }
-        Write-Output 'All 420 mixed layout and software pixel hashes match.'
+        $left, $right = if ($windowsMixed) { 'font-base','font-head' } else { 'base','head' }
+        if (($mixed[$left] -join '|') -cne ($mixed[$right] -join '|')) {
+            Compare-Object $mixed[$left] $mixed[$right] | Select-Object -First 4
+            throw 'Different multilingual layouts, source texels or software pixels under fixed conditions'
+        }
+        Write-Output 'All 420 multilingual layouts, source texels and software pixels match under fixed conditions.'
     }
 
     $playback = if ($FullHD) {

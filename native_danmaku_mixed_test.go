@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -19,9 +18,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-var mixedMode = flag.String("mixedmode", "", "")
-var mixedFrames = flag.Int("mixedframes", 84, "")
-
 // The comparison script runs the same seeds with the same fonts on both
 // revisions. Pass raw strings through nativeComments, including its list
 // normalization, before deriving overlay text or applying the NG list.
@@ -32,26 +28,6 @@ func mixedCommentPlayer(t *testing.T, rng *rand.Rand) *nativePlayer {
 		"🌐🦆✨", "🐓\u200d🎓", "العربية هنا", "עברית a 1", "\u200bテスト", "なんだよ    ",
 		"한글とカナ", "  日 月 火 水  ", "Ａ．Ｆ．Ｊ．", "👨‍👩‍👧‍👦", "🎵\n✈️\n（仮）",
 		"横\n\n　\n最後", "身長1.7m　", strings.Repeat("ながっ い", 17),
-	}
-	switch *mixedMode {
-	case "no-arabic":
-		phrases[7] = "בוקר טוב"
-	case "no-rtl":
-		phrases[7] = "caption"
-		phrases[8] = "歌声"
-	case "no-emoji":
-		phrases[5] = "関東地方"
-		phrases[6] = "音色"
-		phrases[14] = "歌声"
-		phrases[15] = "音楽\n歌詞\n（仮）"
-	case "latin":
-		for i := range phrases {
-			phrases[i] = fmt.Sprintf("ABCDE 123 %d", i)
-		}
-	case "han":
-		for i := range phrases {
-			phrases[i] = "音楽"
-		}
 	}
 	pick := func(list []string) string { return list[rng.IntN(len(list))] }
 	input := make([]timedComment, 1130)
@@ -93,6 +69,8 @@ func mixedCommentPlayer(t *testing.T, rng *rand.Rand) *nativePlayer {
 }
 
 func TestDanmakuMixedTimeline(t *testing.T) {
+	// Keep each tester alive until the last seed is complete. The UI
+	// package can otherwise recycle a text system from a previous seed.
 	var views []*ui.Tester
 	defer func() { runtime.KeepAlive(views) }()
 	for seed := 1; seed <= 5; seed++ {
@@ -105,16 +83,10 @@ func TestDanmakuMixedTimeline(t *testing.T) {
 			var ms int64
 			view := ui.NewTesterWith(func(c *ui.Context) { n.danmaku.draw(c, r, n.comments, ms) }, 670, 385, ui.TesterOptions{Now: time.Unix(1, 0)})
 			views = append(views, view)
-			for f := range *mixedFrames {
+			for f := range 84 {
 				if f%13 == 0 {
 					view.SetScale([]float32{1, 1.25, 1.5, 1.75, 2}[rng.IntN(5)])
 					r = ui.Rect{X: 13, Y: 7, W: float32(220 + rng.IntN(412)), H: float32(126 + rng.IntN(240))}
-				}
-				if *mixedMode == "area" {
-					r.H = 240
-				}
-				if *mixedMode == "scale" {
-					view.SetScale(1)
 				}
 				if f%7 == 0 {
 					n.danmaku.setFontSize([]danmakuFontSize{12, 17, 26, 39, 52}[rng.IntN(5)])
@@ -150,7 +122,9 @@ func TestDanmakuMixedTimeline(t *testing.T) {
 						math.Float32bits(q.y), math.Float32bits(q.fontSize), q.style)
 				}
 				frame := view.LastTestScene()
-				geom, texels := sha256.New(), sha256.New()
+				// Keep glyph order and device geometry independent of texture
+				// coordinates. Hash each source before dropping its UV location.
+				geom, texels, colors := sha256.New(), sha256.New(), sha256.New()
 				glyphs := slices.Clone(frame.Glyphs)
 				for i := range glyphs {
 					g := &glyphs[i]
@@ -160,14 +134,20 @@ func TestDanmakuMixedTimeline(t *testing.T) {
 					}
 					for y := 0; y < int(g.VH); y++ {
 						pos := ((int(g.V)+y)*a.W + int(g.U)) * a.BPP
-						texels.Write(a.Pix[pos:][:int(g.UW)*a.BPP])
+						row := a.Pix[pos:][:int(g.UW)*a.BPP]
+						texels.Write(row)
+						if g.Colored {
+							colors.Write(row)
+						}
 					}
 					g.U, g.V = 0, 0
 				}
 				if err := binary.Write(geom, binary.LittleEndian, glyphs); err != nil {
 					t.Fatal(err)
 				}
-				t.Logf("mixed=%d frame=%d at=%d active=%d layout=%x glyphs=%d geom=%x mask=%dx%d color=%dx%d texels=%x pixels=%x", seed, f, ms, len(n.danmaku.active), layout.Sum(nil), len(glyphs), geom.Sum(nil), frame.MaskAtlas.W, frame.MaskAtlas.H, frame.ColorAtlas.W, frame.ColorAtlas.H, texels.Sum(nil), sha256.Sum256(view.Image().Pix))
+				t.Logf("mixed=%d frame=%d at=%d active=%d layout=%x glyphs=%d geom=%x mask=%dx%d color=%dx%d rgb=%x texels=%x pixels=%x",
+					seed, f, ms, len(n.danmaku.active), layout.Sum(nil), len(glyphs), geom.Sum(nil), frame.MaskAtlas.W, frame.MaskAtlas.H,
+					frame.ColorAtlas.W, frame.ColorAtlas.H, colors.Sum(nil), texels.Sum(nil), sha256.Sum256(view.Image().Pix))
 			}
 		})
 	}
