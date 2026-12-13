@@ -65,9 +65,10 @@ func (h *LabelLayout) Extent(content string, font Font, width float32, centered 
 // paint callback. Each glyph has its own color, so the stroke and fill
 // of one label can precede those of the next in a single scene operation.
 type LabelPainter struct {
-	p    *Painter
-	dir  Direction
-	last int
+	p       *Painter
+	dir     Direction
+	last    int
+	scratch [64]text.LabelGlyph // reused within this callback only
 }
 
 // Painter starts a group at the current clip. Use it only in this callback.
@@ -77,7 +78,7 @@ func (labels TextLabels) Painter(p *Painter) LabelPainter {
 
 // ReserveGlyphs leaves room for a batch of labels. The estimate counts
 // the outline and fill separately. Additional glyphs grow as usual.
-func (labels LabelPainter) ReserveGlyphs(n int) {
+func (labels *LabelPainter) ReserveGlyphs(n int) {
 	if n > 0 {
 		labels.p.s.Glyphs = slices.Grow(labels.p.s.Glyphs, n)
 	}
@@ -148,14 +149,14 @@ func (labels *LabelPainter) Draw(held *LabelLayout, r Rect, content string, font
 // Leave wide colors to the usual painter to record their scene indices.
 func (labels *LabelPainter) paintCachedLabel(l *text.Layout, r Rect, fill Color, stroke TextStroke) bool {
 	p := labels.p
-	const capacity = 64
+	const capacity = len(labels.scratch)
 	if l == nil || len(l.Lines) > capacity || stroke.width <= 0 || stroke.color.A == 0 ||
 		fill.wide.ok() || stroke.color.wide.ok() || p.transform.Set ||
 		p.inline != nil && (p.inline.first != nil || p.inline.world.Set) {
 		return false
 	}
 	shade := text.ShadeOf(fill.R, fill.G, fill.B)
-	var scratch [capacity]text.LabelGlyph
+	scratch := &labels.scratch
 	var ends [capacity]uint8
 	var join bool
 	glyphs := scratch[:0]
@@ -173,21 +174,30 @@ func (labels *LabelPainter) paintCachedLabel(l *text.Layout, r Rect, fill Color,
 	}
 	begin := int32(len(p.s.Glyphs))
 	border := stroke.color.Alpha(p.opacity).scene()
+	color := fill.Alpha(p.opacity).scene()
+	// Write to the existing scene storage. Some glyphs have only an
+	// outline at the clip edge, or neither pass for a space.
+	dst := slices.Grow(p.s.Glyphs, 2*len(glyphs))
+	n := len(dst)
+	dst = dst[:n+2*len(glyphs)]
 	for i := range glyphs {
 		g := &glyphs[i]
 		if g.Stroke.OK {
-			p.s.Glyphs = append(p.s.Glyphs, labelGlyph(g, &g.Stroke, border))
+			setLabelGlyph(&dst[n], g, &g.Stroke, border)
+			n++
 		}
 	}
-	color := fill.Alpha(p.opacity).scene()
 	if !join {
 		for i := range glyphs {
 			g := &glyphs[i]
 			if g.Fill.OK {
-				p.s.Glyphs = append(p.s.Glyphs, labelGlyph(g, &g.Fill, color))
+				setLabelGlyph(&dst[n], g, &g.Fill, color)
+				n++
 			}
 		}
-	} else {
+	}
+	p.s.Glyphs = dst[:n]
+	if join {
 		run := &p.rt.glyphRun
 		run.ids, run.pens, run.glyphs = run.ids[:0], run.pens[:0], run.glyphs[:0]
 		run.scale = p.scale
@@ -201,7 +211,8 @@ func (labels *LabelPainter) paintCachedLabel(l *text.Layout, r Rect, fill Color,
 				if !g.Fill.OK {
 					continue
 				}
-				sg := labelGlyph(g, &g.Fill, color)
+				var sg scene.Glyph
+				setLabelGlyph(&sg, g, &g.Fill, color)
 				run.add(p, line.Glyphs[g.Index], g.Fill, g.Pen, sg, shade, g.Baseline)
 			}
 			run.flush(p)
@@ -221,10 +232,15 @@ func (labels *LabelPainter) paintCachedLabel(l *text.Layout, r Rect, fill Color,
 	return true
 }
 
-func labelGlyph(g *text.LabelGlyph, gi *text.GlyphImage, c scene.Color) scene.Glyph {
-	return scene.Glyph{
-		X: float32(math.Floor(float64(g.Pen))) + gi.Left, Y: g.Baseline + gi.Top, W: float32(gi.W), H: float32(gi.H),
-		U: gi.X, V: gi.Y, UW: gi.W, VH: gi.H,
-		Color: c, Colored: gi.Colored, Subpixel: gi.Subpixel, Thin: gi.Thin,
-	}
+// Write every field, including the unused transform and wide color.
+// A different paint operation may have occupied this slot last frame.
+func setLabelGlyph(dst *scene.Glyph, g *text.LabelGlyph, gi *text.GlyphImage, c scene.Color) {
+	dst.Transform = scene.Affine{}
+	dst.Wide = 0
+	dst.X = float32(math.Floor(float64(g.Pen))) + gi.Left
+	dst.Y = g.Baseline + gi.Top
+	dst.W = float32(gi.W)
+	dst.H = float32(gi.H)
+	dst.U, dst.V, dst.UW, dst.VH = gi.X, gi.Y, gi.W, gi.H
+	dst.Color, dst.Colored, dst.Subpixel, dst.Thin = c, gi.Colored, gi.Subpixel, gi.Thin
 }

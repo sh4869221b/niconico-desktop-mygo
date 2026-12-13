@@ -56,9 +56,21 @@ func TestLabelLayoutSurvivesEvictionAndChecksParams(t *testing.T) {
 }
 
 func TestLabelPainterKeepsOrderAcrossClipsAndOtherPaints(t *testing.T) {
+	dirty := false
 	rec := NewRecorder(func(c *Context) {
 		labels := c.TextLabels()
 		Box(c).Fill().Draw(func(p *Painter, r Rect) {
+			if dirty {
+				// The spare capacity may hold any previous scene's data.
+				p.s.Glyphs = slices.Grow(p.s.Glyphs, 16)
+				spare := p.s.Glyphs[len(p.s.Glyphs):][:16]
+				for i := range spare {
+					spare[i] = scene.Glyph{
+						Transform: scene.Affine{Set: true, X: 7, Behind: true},
+						Wide:      33, Colored: true, Subpixel: true, Thin: true,
+					}
+				}
+			}
 			group := labels.Painter(p)
 			draw := func(x float32) {
 				group.Draw(nil, Rect{X: x, W: 30, H: 40}, "A", Font{Family: "Arial", Size: 18},
@@ -102,5 +114,10 @@ func TestLabelPainterKeepsOrderAcrossClipsAndOtherPaints(t *testing.T) {
 		if g.Color.R != uint8(i%2)*255 {
 			t.Fatal("stroke and fill order changed")
 		}
+	}
+	want := slices.Clone(s.Glyphs)
+	dirty = true
+	if got := rec.Frame(2 * time.Second / 60); !slices.Equal(got.Glyphs, want) {
+		t.Fatal("a previous scene affected label glyphs")
 	}
 }
