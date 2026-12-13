@@ -39,6 +39,7 @@ type nativePlayer struct {
 	filteredCues          []danmakuCue
 	commentRows           []int
 	commentList           ui.ListState
+	commentTimes          [16]commentTime
 	manageNG              bool
 	ngNotice              string
 	pendingNG             commentNGEdit

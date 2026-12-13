@@ -281,11 +281,11 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 				c.Invalidate()
 			}
 		}).Children(func() {
-			label := formatPlaybackTime(time.Duration(row.VposMs) * time.Millisecond)
+			label, action := n.commentTime(row.VposMs)
 			if row.VposMs == group {
 				ui.Text(c, "▶").Label("現在のコメント")
 			}
-			if ui.Button(c.Key("comment-time"), label).Label(label + "へ移動").Tooltip("このコメントの時刻へ移動（一時停止は保持）").Disabled(n.stream == nil).Clicked() {
+			if ui.Button(c.Key("comment-time"), label).Label(action).Tooltip("このコメントの時刻へ移動（一時停止は保持）").Disabled(n.stream == nil).Clicked() {
 				n.seek(time.Duration(row.VposMs)*time.Millisecond, "comment")
 			}
 			ui.Text(c, row.Body).Grow(1).MinWidth(0).Wrap()
@@ -309,6 +309,25 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 	if n.focusCommentList && n.commentList.Focus(c) {
 		n.focusCommentList = false
 	}
+}
+
+type commentTime struct {
+	second        int64
+	label, action string
+}
+
+// The visible rows reuse the same time button and accessible label
+// over many frames. Cache only their displayed whole seconds. Seeking
+// always uses the original millisecond position.
+func (n *nativePlayer) commentTime(ms int64) (string, string) {
+	second := max(ms, 0) / 1000
+	item := &n.commentTimes[second%int64(len(n.commentTimes))]
+	if item.second != second || item.label == "" {
+		item.second = second
+		item.label = formatPlaybackTime(time.Duration(second) * time.Second)
+		item.action = item.label + "へ移動"
+	}
+	return item.label, item.action
 }
 
 func reachedCommentGroup(at time.Duration, comments []timedComment, rows []int) int64 {

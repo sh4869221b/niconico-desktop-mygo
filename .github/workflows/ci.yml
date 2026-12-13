@@ -56,7 +56,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'Cannot export reference commit' }
           tar -xf "$tmp/base.tar" -C "$tmp/base"
           if ($LASTEXITCODE) { throw 'Cannot unpack reference commit' }
-          Copy-Item native_danmaku_pipeline_bench_test.go,native_danmaku_clock_windows_test.go "$tmp/base/"
+          Copy-Item native_danmaku_pipeline_bench_test.go "$tmp/base/"
+          Copy-Item native_danmaku_clock_windows_test.go "$tmp/base/"
           Copy-Item dependencies/mygo/internal/gpu/glyph_test.go "$tmp/base/dependencies/mygo/internal/gpu/"
           $env:GOMAXPROCS = '2'
           go version
@@ -72,10 +73,10 @@ jobs:
             if ($LASTEXITCODE) { $lines; throw "Failed rendering $arm" }
             $images[$arm] = @($lines | Where-Object { $_ -match 'image=' } | ForEach-Object { $_ -replace '^.*scale=', 'scale=' })
           }
-          if ($images.base.Count -ne 30 -or ($images.base -join '|') -cne ($images.head -join '|')) {
+          if ($images.base.Count -ne 50 -or ($images.base -join '|') -cne ($images.head -join '|')) {
             $images.base; $images.head; throw 'Different danmaku sequence'
           }
-          Write-Output 'All 30 frame hashes and active counts match.'
+          Write-Output 'All 50 frame hashes and active counts match.'
           foreach ($round in 1..5) {
             $order = if ($round % 2) { 'base','head' } else { 'head','base' }
             foreach ($arm in $order) {

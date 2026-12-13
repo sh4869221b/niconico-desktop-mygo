@@ -265,7 +265,23 @@ func BenchmarkNativeCommentRebuild(b *testing.B) {
 // Check the player's own clock, ordered overlay and rendered output while
 // applying the same actions as the controls. Compare hashes on one host.
 func TestDanmakuPlayerTimeline(t *testing.T) {
-	w := replayCommentRequest(t, commentReplayJSON(340, 50, 32, "Unique"))
+	for _, cfg := range []struct {
+		name               string
+		count, step, burst int
+		variety            string
+	}{
+		{"Mixed", 340, 50, 32, "Unique"},
+		{"OpeningCJK", 540, 40, 112, "CJK"},
+		{"Dense", 1300, 10, 0, "Unique"},
+	} {
+		t.Run(cfg.name, func(t *testing.T) {
+			checkPlayerTimeline(t, commentReplayJSON(cfg.count, cfg.step, cfg.burst, cfg.variety))
+		})
+	}
+}
+
+func checkPlayerTimeline(t *testing.T, data string) {
+	w := replayCommentRequest(t, data)
 	rows, err := nativeComments(t.Context(), w)
 	if err != nil {
 		t.Fatal(err)
