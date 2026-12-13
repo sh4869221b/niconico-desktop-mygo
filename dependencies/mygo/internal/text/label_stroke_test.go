@@ -201,3 +201,46 @@ func BenchmarkLabelStrokeScratch(b *testing.B) {
 		}
 	}
 }
+
+func TestShareIdenticalOutlines(t *testing.T) {
+	for _, x := range []uint8{1, 2, 4, 5} {
+		k := glyphKey{font: &Font{Size: 19}, scale: 256, id: 12, subpixel: true, subX: x, stroke: 48}
+		alt := k
+		if x%3 == 1 {
+			alt.subX++
+		} else {
+			alt.subX--
+		}
+		for _, changed := range []string{"no", "pixel", "scale", "width", "different glyph"} {
+			h := labelCache{mask: phaseCache{burst: true, entries: make(map[glyphKey]savedPhase), pixels: make([]byte, 0, 4096)}}
+			pix := make([]byte, 8*32)
+			for i := range pix {
+				if i%5 == 1 {
+					pix[i] = 255
+				} else if i%3 == 1 {
+					pix[i] = byte(i)
+				}
+			}
+			g := GlyphImage{W: 32, H: 8, OK: true, Left: -9}
+			h.rememberStroke(k, 1, g, pix)
+			n := len(h.mask.pixels)
+			g.Left++
+			scale := float32(1)
+			switch changed {
+			case "pixel":
+				pix[len(pix)-1]++
+			case "scale":
+				scale += .001
+			case "width":
+				g.W, g.H = g.H, g.W
+			case "different glyph":
+				alt.id++
+			}
+			h.rememberStroke(alt, scale, g, pix)
+			saved, ok := h.mask.entries[alt]
+			if !ok || saved.image != g || (saved.offset == 0) != (changed == "no") || (n == len(h.mask.pixels)) != (changed == "no") {
+				t.Fatal(x, changed, n, len(h.mask.pixels), saved)
+			}
+		}
+	}
+}

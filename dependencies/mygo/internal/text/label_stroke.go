@@ -1,6 +1,7 @@
 package text
 
 import (
+	"bytes"
 	"encoding/binary"
 	"math/bits"
 )
@@ -26,7 +27,7 @@ func (h *labelCache) drawStroke(s *System, k glyphKey, scale float32, b bitmap, 
 func (h *labelCache) rememberStroke(k glyphKey, scale float32, g GlyphImage, pix []byte) {
 	c := &h.mask
 	// Even a fully opaque block needs two bits per pixel.
-	if !c.burst || c.entries == nil || len(c.entries) >= 4096 ||
+	if !c.burst || c.entries == nil || len(c.entries) >= phaseEntries ||
 		len(pix) > 256<<10 || len(pix)/4 > cap(c.pixels)-len(c.pixels) {
 		return
 	}
@@ -36,6 +37,25 @@ func (h *labelCache) rememberStroke(k glyphKey, scale float32, g GlyphImage, pix
 	n := packOutline(c.pixels[len(c.pixels):cap(c.pixels)], pix)
 	if n == 0 {
 		return
+	}
+	// At six positions per pixel, neighboring phases 1/2 and 4/5
+	// often have the same outline. Share only verified bytes, keeping
+	// separate metrics and atlas entries for the two positions.
+	if k.subpixel && k.subX < 6 && k.subX%3 != 0 {
+		alt := k
+		if k.subX%3 == 1 {
+			alt.subX++
+		} else {
+			alt.subX--
+		}
+		if other, ok := c.entries[alt]; ok && other.packedStroke && other.scale == scale && other.image.W == g.W && other.image.H == g.H {
+			data := c.pixels[len(c.pixels) : len(c.pixels)+n]
+			old := c.pixels[other.offset:]
+			if len(old) >= n && bytes.Equal(data, old[:n]) {
+				c.entries[k] = savedPhase{image: g, scale: scale, packedStroke: true, offset: other.offset}
+				return
+			}
+		}
 	}
 	c.entries[k] = savedPhase{image: g, scale: scale, offset: uint32(len(c.pixels)), packedStroke: true}
 	c.pixels = c.pixels[:len(c.pixels)+n]

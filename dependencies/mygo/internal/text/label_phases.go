@@ -34,10 +34,13 @@ type retryKey struct {
 // not require another system font call or another outline. A cache hit
 // still allocates in the usual order and uses the normal full-atlas retry.
 type phaseCache struct {
-	frame   uint64
-	entries map[glyphKey]savedPhase
-	pixels  []byte
-	burst   bool
+	frame         uint64
+	entries       map[glyphKey]savedPhase
+	pixels        []byte
+	burst         bool
+	sampledAt     uint64
+	lookups, hits int
+	cold          bool
 }
 
 type savedPhase struct {
@@ -49,7 +52,10 @@ type savedPhase struct {
 	packedStroke bool
 }
 
-const phaseBytes = 4 << 20
+const (
+	phaseBytes   = 4 << 20
+	phaseEntries = 4096
+)
 
 func (h *labelCache) expire(frame uint64) {
 	if h.retryBytes != 0 {
@@ -113,7 +119,7 @@ func (h *labelCache) save(s *System, a *scene.Atlas, color bool) {
 	}
 	// Avoid keeping cold glyphs, duplicating large textures or adding
 	// work to windows that are no longer drawing outlined text.
-	if !outlined || n == 0 || n > 4096 || total*8 < len(a.Pix) {
+	if !outlined || n == 0 || n > phaseEntries || total*8 < len(a.Pix) {
 		*c = phaseCache{}
 		return
 	}
@@ -133,6 +139,9 @@ func (h *labelCache) save(s *System, a *scene.Atlas, color bool) {
 		if c.entries == nil {
 			c.entries = make(map[glyphKey]savedPhase, 512)
 			c.pixels = make([]byte, 0, phaseBytes)
+			c.sampledAt = s.frame
+		} else {
+			c.refreshSample(s.frame)
 		}
 		return
 	}
@@ -170,6 +179,12 @@ func (h *labelCache) restore(s *System, k glyphKey, scale float32) (GlyphImage, 
 		c, a = &h.color, s.ColorAtlas
 	}
 	old, ok := c.entries[k]
+	if c.burst && c.entries != nil {
+		c.lookups++
+		if ok && old.scale == scale {
+			c.hits++
+		}
+	}
 	if !ok || old.scale != scale {
 		return GlyphImage{}, false
 	}
@@ -240,4 +255,21 @@ func (h *labelCache) keep(key glyphKey, scale float32, b bitmap) {
 	b.pix = h.retryPixels[start:len(h.retryPixels):len(h.retryPixels)]
 	h.retry[k] = b
 	h.retryBytes += len(b.pix)
+}
+
+// A steady stream of new text eventually leaves the sample full of
+// glyphs that no longer appear. Check reuse between repacks. Two low
+// intervals and a minimum residence time avoid refilling it on every
+// cold frame. Never change the atlas keys or placement on a miss.
+func (c *phaseCache) refreshSample(frame uint64) {
+	full := len(c.entries) >= phaseEntries*3/4 || len(c.pixels) >= phaseBytes*3/4
+	cold := full && c.lookups >= 64 && 2*c.hits < c.lookups
+	if cold && c.cold && frame-c.sampledAt >= 96 {
+		clear(c.entries)
+		c.pixels = c.pixels[:0]
+		c.sampledAt = frame
+		cold = false
+	}
+	c.cold = cold
+	c.hits, c.lookups = 0, 0
 }

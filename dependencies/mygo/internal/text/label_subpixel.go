@@ -10,7 +10,7 @@ import (
 // immutable until the whole sample is discarded. No links between shifts.
 func (c *phaseCache) record(k glyphKey, scale float32, b bitmap) {
 	if !k.subpixel || k.stroke != 0 || k.shadow != 0 || b.color || !b.subpixel ||
-		b.w <= 0 || b.h <= 0 || b.w > 256 || b.h > 256 || len(b.pix) != 4*b.w*b.h || len(c.entries) >= 4096 {
+		b.w <= 0 || b.h <= 0 || b.w > 256 || b.h > 256 || len(b.pix) != 4*b.w*b.h || len(c.entries) >= phaseEntries {
 		return
 	}
 	if _, ok := c.entries[k]; ok {
