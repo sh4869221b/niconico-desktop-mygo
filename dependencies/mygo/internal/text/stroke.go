@@ -264,9 +264,18 @@ func (k *strokeKernel) outlineWords(pix, cov []byte, w, h, pad, stride int) {
 			r.include(&rows, at, ring[first:])
 			edge := r.ink & r.gap & mask &^ covered &^ near
 			off := y*w + x - radius
-			for covered != 0 {
-				pix[off+bits.TrailingZeros64(covered)] = 255
-				covered &= covered - 1
+			if covered != 0 {
+				span := pix[off+radius:][:n]
+				v := covered >> radius
+				for len(span) >= 8 && v != 0 {
+					binary.LittleEndian.PutUint64(span, strokeBytes(byte(v)))
+					span = span[8:]
+					v >>= 8
+				}
+				for v != 0 {
+					span[bits.TrailingZeros64(v)] = 255
+					v &= v - 1
+				}
 			}
 			for near != 0 {
 				j := bits.TrailingZeros64(near)
@@ -357,4 +366,13 @@ func (k *strokeKernel) prepare(r float32, pad, stride int) {
 			p.b = int32(int(p.x)*stride - int(p.y))
 		}
 	}
+}
+
+// Invert coverageBits for eight fully covered or empty columns.
+// Spread bit i to byte i and extend each nonzero byte to 255.
+func strokeBytes(c byte) uint64 {
+	const lane = 0x0101010101010101
+	const low = 0x7f7f7f7f7f7f7f7f
+	v := uint64(c) * lane & 0x8040201008040201
+	return ((((v & low) + low) | v) >> 7 & lane) * 255
 }

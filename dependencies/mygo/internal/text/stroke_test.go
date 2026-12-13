@@ -271,3 +271,15 @@ func TestStrokeKernelReuse(t *testing.T) {
 		}
 	}
 }
+
+func TestStrokeEightPixels(t *testing.T) {
+	for value := range 256 {
+		row := strokeBytes(byte(value))
+		for j := range 8 {
+			want := byte((value>>j)&1) * 255
+			if byte(row>>(8*j)) != want {
+				t.Fatalf("mask %d at %d", value, j)
+			}
+		}
+	}
+}
