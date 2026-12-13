@@ -67,37 +67,51 @@ try {
     }
     Write-Output 'All 50 frame hashes and active counts match.'
 
-    # Inspect an extreme 1080p opening. Only the test build uses these
-    # switches. Each mode uses a new player and a new process.
-    $src = (Resolve-Path 'native_danmaku_pipeline_bench_test.go').Path
+    # Measure the inner-square shortcut independently of recycled scratch.
+    $revision = 'a2c76c9192e5b8b6ee54f7b77cd29dc133eb276c'
+    git fetch --no-tags --depth=1 origin $revision
+    if ($LASTEXITCODE) { throw "Cannot fetch $revision" }
+    New-Item -ItemType Directory "$tmp/previous" -Force | Out-Null
+    $stroke = 'dependencies/mygo/internal/text/stroke.go'
+    git archive -o "$tmp/previous.tar" $revision $stroke
+    if ($LASTEXITCODE) { throw "Cannot export $revision" }
+    tar -xf "$tmp/previous.tar" -C "$tmp/previous"
+    if ($LASTEXITCODE) { throw "Cannot unpack $revision" }
+    $ov = @{}
+    $ov[(Resolve-Path $stroke).Path] = "$tmp/previous/$stroke"
+    @{Replace=$ov} | ConvertTo-Json | Set-Content "$tmp/previous.json"
+    go test -mod=readonly -buildvcs=false "-overlay=$tmp/previous.json" -tags mygo_danmaku_render -c -o "$tmp/previous.exe" .
+    if ($LASTEXITCODE) { throw 'Cannot compile reference opening' }
+    go test -mod=readonly -buildvcs=false "-overlay=$tmp/previous.json" -c -o "$tmp/text-previous.exe" github.com/egoist/mygo/internal/text
+    if ($LASTEXITCODE) { throw 'Cannot compile reference outlines' }
+    go test -mod=readonly -buildvcs=false -c -o "$tmp/text-head.exe" github.com/egoist/mygo/internal/text
+    if ($LASTEXITCODE) { throw 'Cannot compile outlines' }
+
     $phase = (Resolve-Path 'dependencies/mygo/internal/text/label_phases.go').Path
     $atlas = (Resolve-Path 'dependencies/mygo/internal/scene/atlas.go').Path
-    (Get-Content $src -Raw).Replace('Width: 1280, Height: 720','Width: 1920, Height: 1080') | Set-Content "$tmp/large.go"
     $txt = Get-Content $phase -Raw
     $txt = $txt.Replace('package text', 'package text; import "flag"')
-    $txt = $txt.Replace('total, n, outlined :=', 'var age [6]int; total, n, outlined :=')
-    $txt = $txt.Replace('if recent(k, e) {', 'if e.OK && (color && e.Subpixel || !color && k.stroke!=0) { age[min(5,s.frame-e.used)] += int(e.W)*int(e.H)*a.BPP }; if recent(k, e) {')
-    $txt = $txt.Replace('const maxBytes = 4 << 20', @'
-    if *phaseTest=="trace"{ println("history",s.frame,color,a.W,n,total,age[0],age[1],age[2],age[3],age[4],age[5]) }
-    maxBytes := 4 << 20
-    switch *phaseTest {
-    case "mask":
-      if !color {maxBytes=12<<20}
-    case "color":
-      if color {maxBytes=12<<20}
-    case "both","combined":
-      maxBytes=12<<20
-    case "budget":
-      maxBytes=8<<20
-    }
+    $txt = $txt.Replace('retryBytes  int', 'retryBytes int; retryArena []byte; retryFrame uint64')
+    $txt = $txt.Replace('h.retryBytes = 0', 'h.retryBytes = 0; h.retryArena=h.retryArena[:0]; h.retryFrame=frame }else if frame-h.retryFrame>8 { h.retryArena=nil')
+    $txt = $txt.Replace('*c = phaseCache{}','if *phaseTest=="linger"||*phaseTest=="reuse" { clear(c.entries); c.pixels=c.pixels[:0] }else{*c=phaseCache{}}')
+    $txt = $txt.Replace('b.pix = append([]byte(nil), b.pix...)', @'
+    if *phaseTest=="retry"||*phaseTest=="reuse"{
+       if cap(h.retryArena)-len(h.retryArena)<len(b.pix) {
+          n:=min(4<<20,max(64<<10,len(b.pix),2*cap(h.retryArena)))
+          h.retryArena=make([]byte,0,n)
+       }
+       start:=len(h.retryArena)
+       h.retryArena=append(h.retryArena,b.pix...)
+       b.pix=h.retryArena[start:]
+    }else{b.pix = append([]byte(nil), b.pix...)}
 '@)
-    $txt += 'var phaseTest = flag.String("phaseStudy", "previous", "")'
+    $txt += 'var phaseTest=flag.String("phaseStudy","previous","")'
     $txt | Set-Content "$tmp/phase.go"
     $txt = Get-Content $atlas -Raw
     $txt = $txt.Replace('package scene', 'package scene; import "flag"; import "sync"')
     $txt = $txt.Replace('saved := make([]byte, 0, size)', @'
     var saved []byte
-    if (*storageTest=="pool" || *storageTest=="combined") && size>=65536 && size<=8<<20 {
+    if (*storageTest=="pool" || *storageTest=="reuse") && size>=65536 && size<=8<<20 {
         buf,_:=repackBuffers.Get().(*[]byte)
         if buf==nil {buf=new([]byte)}
         if cap(*buf)<size {*buf=make([]byte,0,min(8<<20,size+size/4))}
@@ -108,27 +122,25 @@ try {
     $txt += 'var storageTest=flag.String("storageStudy","previous",""); var repackBuffers sync.Pool'
     $txt | Set-Content "$tmp/store.go"
     $ov = @{}
-    $ov[$src] = "$tmp/large.go"
     $ov[$phase] = "$tmp/phase.go"
     $ov[$atlas] = "$tmp/store.go"
-    @{Replace=$ov} | ConvertTo-Json | Set-Content "$tmp/large.json"
-    go test -mod=readonly -buildvcs=false "-overlay=$tmp/large.json" -tags mygo_danmaku_render -c -o "$tmp/large.exe" .
-    if ($LASTEXITCODE) { throw 'Cannot compile 1080p study' }
-    Write-Output 'Profile 1080p opening'
-    & "$tmp/large.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentReplay/Opening/CJK$' '-test.benchtime=1x' '-phaseStudy=trace' "-test.cpuprofile=$tmp/large.pprof" "-test.memprofile=$tmp/large.mem"
-    if ($LASTEXITCODE) { throw 'Cannot collect profile' }
-    go tool pprof -top -cum -nodecount=60 "$tmp/large.exe" "$tmp/large.pprof"
-    if ($LASTEXITCODE) { throw 'Cannot inspect profile' }
-    go tool pprof -top -alloc_space -nodecount=20 "$tmp/large.exe" "$tmp/large.mem"
-    if ($LASTEXITCODE) { throw 'Cannot inspect allocations' }
-    $order = @('previous','mask','color','both','budget','pool','combined')
-    foreach ($pair in 1..4) {
+    @{Replace=$ov} | ConvertTo-Json | Set-Content "$tmp/study.json"
+    go test -mod=readonly -buildvcs=false "-overlay=$tmp/study.json" -tags mygo_danmaku_render -c -o "$tmp/study.exe" .
+    if ($LASTEXITCODE) { throw 'Cannot compile scratch tests' }
+    $order = @('previous','head','linger','retry','pool','reuse')
+    foreach ($pair in 1..7) {
         foreach ($arm in $order) {
             Write-Output "Cache $pair, $arm"
-            & "$tmp/large.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentReplay/Opening/CJK$' '-test.benchtime=1x' '-test.benchmem' "-phaseStudy=$arm" "-storageStudy=$arm"
+            if ($arm -eq 'previous' -or $arm -eq 'head') {
+                & "$tmp/text-$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkCommentStrokes$' '-test.benchtime=280ms' '-test.benchmem'
+                if ($LASTEXITCODE) { throw "Failed outline comparison $arm" }
+                & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentReplay/Opening/(Unique|CJK)$' '-test.benchtime=1x' '-test.benchmem'
+            } else {
+                & "$tmp/study.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentReplay/Opening/(Unique|CJK)$' '-test.benchtime=1x' '-test.benchmem' "-phaseStudy=$arm" "-storageStudy=$arm"
+            }
             if ($LASTEXITCODE) { throw "Failed opening comparison $arm" }
         }
-        $order = @($order[3..6]) + @($order[0..2])
+        $order = @($order[1..5]) + @($order[0])
     }
 
     foreach ($round in 1..$Rounds) {
