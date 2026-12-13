@@ -94,8 +94,10 @@ func benchmarkRequest(b *testing.B, variety string) {
 
 // Run with -benchtime=1x -count=5. Each operation builds a new player,
 // installs the response and records 5s at 60 Hz including the comment list
-// and lookahead. The first frame is timed separately. There is no network,
-// media startup, CPU raster of the scene, GPU submission or Present.
+// and lookahead. The first frame is timed separately. Track the source
+// bytes of D3D11's texture updates after each timed frame, including dirty
+// rectangles and full replacements. There is no network, media startup,
+// CPU raster of the scene, GPU submission or Present.
 func BenchmarkNativeCommentReplay(b *testing.B) {
 	for _, cfg := range []struct {
 		name        string
@@ -113,7 +115,7 @@ func BenchmarkNativeCommentReplay(b *testing.B) {
 				now := replayClock(b)
 				var first, load time.Duration
 				var initial, peak, active, glyphs, rebuilds, atlasBytes int
-				var reloadBytes int64
+				var reloadBytes, uploadBytes int64
 				var updates, maskRebuilds, colorRebuilds uint64
 				durations := make([]time.Duration, 0, b.N*300)
 				var live int64
@@ -158,6 +160,12 @@ func BenchmarkNativeCommentReplay(b *testing.B) {
 						peak = max(peak, len(n.danmaku.active))
 						active += len(n.danmaku.active)
 						glyphs += len(scene.Glyphs)
+						rects, full := mask.Changes(mg, mv)
+						uploadBytes += textureUpdateBytes(rects, full, len(mask.Pix), mask.BPP)
+						rects, full = color.Changes(cg, cv)
+						uploadBytes += textureUpdateBytes(rects, full, len(color.Pix), color.BPP)
+						updates += mask.Version() - mv + color.Version() - cv
+						mv, cv = mask.Version(), color.Version()
 						if mask.Generation() != mg || color.Generation() != cg {
 							// Count generation changes visible at frame boundaries.
 							// The renderer replaces that texture in full.
@@ -173,7 +181,6 @@ func BenchmarkNativeCommentReplay(b *testing.B) {
 							mg, cg = mask.Generation(), color.Generation()
 						}
 					}
-					updates += mask.Version() - mv + color.Version() - cv
 					atlasBytes += len(mask.Pix) + len(color.Pix)
 					b.StopTimer()
 					if n.danmaku.last < 4980 || len(n.commentRows) != len(rows) || peak == 0 {
@@ -197,6 +204,7 @@ func BenchmarkNativeCommentReplay(b *testing.B) {
 				b.ReportMetric(float64(maskRebuilds)/float64(b.N), "mask-generations")
 				b.ReportMetric(float64(colorRebuilds)/float64(b.N), "color-generations")
 				b.ReportMetric(float64(reloadBytes)/float64(b.N)/(1<<20), "atlas-reload-MiB")
+				b.ReportMetric(float64(uploadBytes)/float64(b.N)/(1<<20), "atlas-upload-MiB")
 				b.ReportMetric(float64(atlasBytes)/float64(b.N)/(1<<20), "atlas-MiB")
 				b.ReportMetric(float64(initial)/float64(b.N), "first-active")
 				b.ReportMetric(float64(peak), "peak-active")
@@ -205,6 +213,17 @@ func BenchmarkNativeCommentReplay(b *testing.B) {
 			})
 		}
 	}
+}
+
+func textureUpdateBytes(rects []image.Rectangle, full bool, size, bpp int) int64 {
+	if full {
+		return int64(size)
+	}
+	var bytes int64
+	for _, r := range rects {
+		bytes += int64(r.Dx() * r.Dy() * bpp)
+	}
+	return bytes
 }
 
 // Repeat an action while paused, after both states have been shown once.
