@@ -65,7 +65,7 @@ jobs:
             go test -mod=readonly -buildvcs=false -c -o "$tmp/$arm.exe" .
             if ($LASTEXITCODE) { throw "Cannot build $arm" }
             if ($arm -eq 'base') { Pop-Location }
-            $lines = & "$tmp/$arm.exe" -test.run '^TestDanmakuFrameSequence$' -test.v
+            $lines = & "$tmp/$arm.exe" '-test.run' '^TestDanmakuFrameSequence$' '-test.v'
             if ($LASTEXITCODE) { $lines; throw "Failed rendering $arm" }
             $images[$arm] = @($lines | Where-Object { $_ -match 'image=' } | ForEach-Object { $_ -replace '^.*scale=', 'scale=' })
           }
@@ -77,9 +77,9 @@ jobs:
             $order = if ($round % 2) { 'base','head' } else { 'head','base' }
             foreach ($arm in $order) {
               Write-Output "Round $round, $arm"
-              & "$tmp/$arm.exe" -test.run '^$' -test.bench '^BenchmarkNativeCommentReplay$' -test.benchtime=1x -test.benchmem
+              & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentReplay$' '-test.benchtime=1x' '-test.benchmem'
               if ($LASTEXITCODE) { throw "Failed replay $arm" }
-              & "$tmp/$arm.exe" -test.run '^$' -test.bench '^Benchmark(CommentRequest|NativeCommentRebuild)$' -test.benchtime=300ms -test.benchmem
+              & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^Benchmark(CommentRequest|NativeCommentRebuild)$' '-test.benchtime=300ms' '-test.benchmem'
               if ($LASTEXITCODE) { throw "Failed rebuild $arm" }
             }
           }

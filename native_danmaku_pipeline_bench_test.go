@@ -15,7 +15,7 @@ import (
 
 // A synthetic response in thread order. Positions are sorted inside each
 // thread, so the request must merge them before building the overlay.
-func commentReplayJSON(count, step, burst int, unique bool) string {
+func commentReplayJSON(count, step, burst int, variety string) string {
 	var data strings.Builder
 	data.WriteString(`{"meta":{"status":200},"data":{"threads":[`)
 	for thread := range 3 {
@@ -29,8 +29,12 @@ func commentReplayJSON(count, step, burst int, unique bool) string {
 			}
 			ms := max(0, i-max(0, burst-1)) * step
 			id := i % 8
-			if unique {
+			if variety != "Repeated" {
 				id = i
+			}
+			prefix := "弾幕テスト"
+			if variety == "CJK" {
+				prefix = fmt.Sprintf("漢字%c%c例", 0x4e00+i*2, 0x4e01+i*2)
 			}
 			cmd := `["white"]`
 			end := ""
@@ -44,7 +48,7 @@ func commentReplayJSON(count, step, burst int, unique bool) string {
 			case 3:
 				cmd = `["big","#ff80aa"]`
 			}
-			fmt.Fprintf(&data, `{"no":%d,"body":"弾幕テスト %04d！%s","vposMs":%d,"commands":%s,"userId":"%d","isPremium":false}`, i, id, end, ms, cmd, i%53+1)
+			fmt.Fprintf(&data, `{"no":%d,"body":"%s %04d！%s","vposMs":%d,"commands":%s,"userId":"%d","isPremium":false}`, i, prefix, id, end, ms, cmd, i%53+1)
 		}
 		data.WriteString(`]}`)
 	}
@@ -65,7 +69,7 @@ func replayCommentRequest(b *testing.B, data string) watchData {
 }
 
 func BenchmarkCommentRequest(b *testing.B) {
-	w := replayCommentRequest(b, commentReplayJSON(nativeCommentLimit, 10, 112, true))
+	w := replayCommentRequest(b, commentReplayJSON(nativeCommentLimit, 10, 112, "Unique"))
 	b.ReportAllocs()
 	for b.Loop() {
 		rows, err := nativeComments(b.Context(), w)
@@ -86,13 +90,13 @@ func BenchmarkNativeCommentReplay(b *testing.B) {
 	}{
 		{"Normal", 200, 0}, {"Opening", 40, 112}, {"Dense", 10, 0},
 	} {
-		for _, unique := range []bool{false, true} {
-			label := "Repeated"
-			if unique {
-				label = "Unique"
-			}
+		varieties := []string{"Repeated", "Unique"}
+		if cfg.name == "Opening" {
+			varieties = append(varieties, "CJK")
+		}
+		for _, label := range varieties {
 			b.Run(cfg.name+"/"+label, func(b *testing.B) {
-				w := replayCommentRequest(b, commentReplayJSON(1200, cfg.step, cfg.burst, unique))
+				w := replayCommentRequest(b, commentReplayJSON(1200, cfg.step, cfg.burst, label))
 				var first, load time.Duration
 				var initial, peak, active, glyphs int
 				durations := make([]time.Duration, 0, b.N*300)
@@ -167,7 +171,7 @@ func BenchmarkNativeCommentReplay(b *testing.B) {
 func BenchmarkNativeCommentRebuild(b *testing.B) {
 	for _, action := range []string{"Seek", "Font", "NG"} {
 		b.Run(action, func(b *testing.B) {
-			w := replayCommentRequest(b, commentReplayJSON(15000, 25, 112, true))
+			w := replayCommentRequest(b, commentReplayJSON(15000, 25, 112, "Unique"))
 			rows, err := nativeComments(b.Context(), w)
 			if err != nil {
 				b.Fatal(err)
