@@ -67,6 +67,25 @@ try {
     }
     Write-Output 'All 50 frame hashes and active counts match.'
 
+    # Isolate the cost of replaying an evicted bitmap in this job.
+    $raster = (Resolve-Path 'dependencies/mygo/internal/text/raster.go').Path
+    $original = Get-Content $raster -Raw
+    if (!$original.Contains('s.savePhases(a, color)')) { throw 'Missing cache path' }
+    $original.Replace('s.savePhases(a, color)', '') | Set-Content "$tmp/cold.go"
+    $plain = @{}
+    $plain[$raster] = "$tmp/cold.go"
+    @{Replace=$plain} | ConvertTo-Json | Set-Content "$tmp/plain.json"
+    go test -mod=readonly -buildvcs=false "-overlay=$tmp/plain.json" -tags mygo_danmaku_render -c -o "$tmp/plain.exe" .
+    if ($LASTEXITCODE) { throw 'Cannot build control' }
+    foreach ($pair in 1..5) {
+        $order = if ($pair % 2) { 'plain','head' } else { 'head','plain' }
+        foreach ($kind in $order) {
+            Write-Output "Cache $pair, $kind"
+            & "$tmp/$kind.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentReplay$/^(Normal|Opening)$/^(CJK|Unique)$' '-test.benchtime=1x' '-test.benchmem'
+            if ($LASTEXITCODE) { throw 'Failed cache control' }
+        }
+    }
+
     foreach ($round in 1..$Rounds) {
         $order = if ($round % 2) { 'base','head' } else { 'head','base' }
         foreach ($arm in $order) {
