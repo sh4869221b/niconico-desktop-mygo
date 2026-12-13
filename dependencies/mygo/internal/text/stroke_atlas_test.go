@@ -13,15 +13,18 @@ func TestRecentStrokeAtlasPressure(t *testing.T) {
 		count  int
 		used   uint64
 		stroke uint16
+		active bool
 		grow   bool
 	}{
-		{"several phases", 12, 8, 32, true},
-		{"few", 2, 8, 32, false},
-		{"expired", 12, 5, 32, false},
-		{"fill only", 12, 8, 0, false},
+		{"several phases", 12, 8, 32, true, true},
+		{"few", 2, 8, 32, true, false},
+		{"expired", 12, 5, 32, true, false},
+		{"fill only", 12, 8, 0, true, false},
+		{"no more outlines", 12, 8, 32, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &System{MaskAtlas: scene.NewAtlas(1, 64, 64), frame: 10, glyphs: make(map[glyphKey]*atlasEntry)}
+			s.EnableGlyphHints()
 			a := s.MaskAtlas
 			for i := range tc.count {
 				x, y, ok := a.Alloc(9, 9)
@@ -32,9 +35,17 @@ func TestRecentStrokeAtlasPressure(t *testing.T) {
 				pix[0] = byte(i + 1)
 				a.Put(x, y, 9, 9, pix, 9)
 				key := glyphKey{id: uint32(i), subX: 1, stroke: tc.stroke}
-				s.glyphs[key] = &atlasEntry{GlyphImage{OK: true, X: uint16(x), Y: uint16(y), W: 9, H: 9}, tc.used}
+				used := tc.used
+				if tc.active && i == 0 {
+					used = s.frame
+				}
+				s.glyphs[key] = &atlasEntry{GlyphImage{OK: true, X: uint16(x), Y: uint16(y), W: 9, H: 9}, used}
 			}
 			s.makeRoom(false, 100, image.Pt(10, 10), false)
+			wantKept := 0
+			if tc.active {
+				wantKept = 1
+			}
 			if tc.grow {
 				if a.W != 64 || a.H != 128 || len(s.glyphs) != tc.count {
 					t.Fatalf("unexpected growth: %dx%d, %d glyphs", a.W, a.H, len(s.glyphs))
@@ -44,7 +55,7 @@ func TestRecentStrokeAtlasPressure(t *testing.T) {
 						t.Fatal("lost atlas pixels")
 					}
 				}
-			} else if a.W != 64 || a.H != 64 || len(s.glyphs) != 0 {
+			} else if a.W != 64 || a.H != 64 || len(s.glyphs) != wantKept {
 				t.Fatal("changed ordinary eviction")
 			}
 		})
@@ -54,6 +65,7 @@ func TestRecentStrokeAtlasPressure(t *testing.T) {
 func TestSubpixelAtlasGrowthNeedsOutlinedText(t *testing.T) {
 	for _, outlined := range []bool{false, true} {
 		s := &System{ColorAtlas: scene.NewAtlas(4, 64, 64), frame: 6, glyphs: make(map[glyphKey]*atlasEntry)}
+		s.EnableGlyphHints()
 		a := s.ColorAtlas
 		for i := range 12 {
 			x, y, ok := a.Alloc(9, 9)

@@ -234,12 +234,12 @@ func (s *System) makeRoom(color bool, want int, size image.Point, grow bool) {
 	// Only make room for recent phases when they already occupy a
 	// fifth of the atlas. Grow the much larger four-channel texture
 	// vertically only, and only when drawing outlined subpixel text.
-	if !grow && (a.H < scene.MaxAtlasSize || !color && a.W < scene.MaxAtlasSize) &&
+	if s.glyphHints != nil && !grow && (a.H < scene.MaxAtlasSize || !color && a.W < scene.MaxAtlasSize) &&
 		size.X <= a.W && size.Y <= a.H && want*2 < a.W*a.H {
-		recent, outlined := 0, !color
+		recent, outlined := 0, false
 		for k, e := range s.glyphs {
 			if e.used == s.frame {
-				if k.stroke != 0 && k.subpixel && e.OK {
+				if k.stroke != 0 && (!color || k.subpixel) && e.OK {
 					outlined = true
 				}
 			} else if e.OK && s.frame-e.used <= 4 && (color && e.Subpixel || !color && k.stroke != 0) {
