@@ -50,3 +50,25 @@ func TestRecentStrokeAtlasPressure(t *testing.T) {
 		})
 	}
 }
+
+func TestSubpixelAtlasGrowthNeedsOutlinedText(t *testing.T) {
+	for _, outlined := range []bool{false, true} {
+		s := &System{ColorAtlas: scene.NewAtlas(4, 64, 64), frame: 6, glyphs: make(map[glyphKey]*atlasEntry)}
+		a := s.ColorAtlas
+		for i := range 12 {
+			x, y, ok := a.Alloc(9, 9)
+			if !ok {
+				t.Fatal("fixture does not fit")
+			}
+			s.glyphs[glyphKey{id: uint32(i), subpixel: true, subX: 1}] = &atlasEntry{GlyphImage{OK: true, Subpixel: true, X: uint16(x), Y: uint16(y), W: 9, H: 9}, 5}
+		}
+		if outlined {
+			s.glyphs[glyphKey{id: 1, subpixel: true, stroke: 32}] = &atlasEntry{GlyphImage{OK: true, W: 9, H: 9}, 6}
+		}
+		s.transient = map[uint64]GlyphImage{1: {OK: true}}
+		s.makeRoom(true, 100, image.Pt(10, 10), false)
+		if (a.H == 128) != outlined || a.W != 64 || !s.transient[1].OK {
+			t.Fatal("incorrect color atlas growth or lost mask", outlined)
+		}
+	}
+}

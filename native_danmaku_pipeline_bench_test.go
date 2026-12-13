@@ -112,6 +112,7 @@ func BenchmarkNativeCommentReplay(b *testing.B) {
 				w := replayCommentRequest(b, commentReplayJSON(1200, cfg.step, cfg.burst, label))
 				var first, load time.Duration
 				var initial, peak, active, glyphs, rebuilds, atlasBytes int
+				var reloadBytes int64
 				var updates, maskRebuilds, colorRebuilds uint64
 				durations := make([]time.Duration, 0, b.N*300)
 				var live int64
@@ -157,6 +158,14 @@ func BenchmarkNativeCommentReplay(b *testing.B) {
 						active += len(n.danmaku.active)
 						glyphs += len(scene.Glyphs)
 						if mask.Generation() != mg || color.Generation() != cg {
+							// Count generation changes visible at frame boundaries.
+							// The renderer replaces that texture in full.
+							if mask.Generation() != mg {
+								reloadBytes += int64(len(mask.Pix))
+							}
+							if color.Generation() != cg {
+								reloadBytes += int64(len(color.Pix))
+							}
 							rebuilds++
 							maskRebuilds += mask.Generation() - mg
 							colorRebuilds += color.Generation() - cg
@@ -186,6 +195,7 @@ func BenchmarkNativeCommentReplay(b *testing.B) {
 				b.ReportMetric(float64(updates)/float64(b.N), "atlas-changes")
 				b.ReportMetric(float64(maskRebuilds)/float64(b.N), "mask-generations")
 				b.ReportMetric(float64(colorRebuilds)/float64(b.N), "color-generations")
+				b.ReportMetric(float64(reloadBytes)/float64(b.N)/(1<<20), "atlas-reload-MiB")
 				b.ReportMetric(float64(atlasBytes)/float64(b.N)/(1<<20), "atlas-MiB")
 				b.ReportMetric(float64(initial)/float64(b.N), "first-active")
 				b.ReportMetric(float64(peak), "peak-active")

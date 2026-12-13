@@ -192,18 +192,25 @@ func (s *System) makeRoom(color bool, want int, size image.Point, grow bool) {
 	// Moving outlined labels use several subpixel positions of a glyph
 	// in quick succession. Repacking only the current position would
 	// discard the others and rasterize them again a few frames later.
-	// Keep the ordinary eviction policy unless recently displaced
-	// strokes alone occupy at least a fifth of the mask atlas.
-	if !color && !grow && (a.W < scene.MaxAtlasSize || a.H < scene.MaxAtlasSize) &&
+	// Only make room for recent phases when they already occupy a
+	// fifth of the atlas. Grow the much larger four-channel texture
+	// vertically only, and only when drawing outlined subpixel text.
+	if !grow && (a.H < scene.MaxAtlasSize || !color && a.W < scene.MaxAtlasSize) &&
 		size.X <= a.W && size.Y <= a.H && want*2 < a.W*a.H {
-		recent := 0
+		recent, outlined := 0, !color
 		for k, e := range s.glyphs {
-			if k.stroke != 0 && e.OK && e.used != s.frame && s.frame-e.used <= 4 {
+			if e.used == s.frame {
+				if k.stroke != 0 && k.subpixel && e.OK {
+					outlined = true
+				}
+			} else if e.OK && s.frame-e.used <= 4 && (color && e.Subpixel || !color && k.stroke != 0) {
 				recent += (int(e.W) + 1) * (int(e.H) + 1)
 			}
 		}
-		if recent*5 >= a.W*a.H && (a.GrowRows() || a.Grow()) {
-			clear(s.transient)
+		if outlined && recent*5 >= a.W*a.H && (a.GrowRows() || !color && a.Grow()) {
+			if !color {
+				clear(s.transient)
+			}
 			return
 		}
 	}
