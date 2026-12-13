@@ -476,6 +476,7 @@ type System struct {
 	made, gen uint64
 
 	glyphs       map[glyphKey]*atlasEntry
+	glyphHints   *[1024]glyphHint
 	places       map[placeKey]placement
 	lastPlaceKey placeKey
 	lastPlace    placement
@@ -624,7 +625,7 @@ func (s *System) Reuse() {
 	}
 	s.frame += liveLayoutFrames
 	s.MaskAtlas, s.ColorAtlas = newAtlases()
-	clear(s.glyphs)
+	s.clearGlyphs()
 	clear(s.runs)
 	clear(s.masks)
 	clear(s.transient)
@@ -825,7 +826,7 @@ func (s *System) SetFontRendering(antialias, hinting, subpixels string) {
 		clear(s.fonts)
 		s.clearLayouts()
 		clear(s.marks)
-		clear(s.glyphs)
+		s.clearGlyphs()
 		clear(s.places)
 		s.lastPlaceKey = placeKey{}
 		clear(s.runs)
@@ -1024,7 +1025,7 @@ func (s *System) forgetAll(f fontForgetter) {
 	s.clearLayouts()
 	clear(s.marks)
 	clear(s.fonts)
-	clear(s.glyphs)
+	s.clearGlyphs()
 	clear(s.places)
 	s.lastPlaceKey = placeKey{}
 	clear(s.runs)

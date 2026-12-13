@@ -78,6 +78,45 @@ type glyphKey struct {
 	shadow uint16
 }
 
+// A short direct-mapped lookup table for views painting many labels.
+// Each hint points to the atlas entry itself so a hit updates its normal
+// frame stamp. Only cache map hits, never a glyph left out of a full atlas.
+type glyphHint struct {
+	key   glyphKey
+	entry *atlasEntry
+}
+
+func (s *System) EnableGlyphHints() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.glyphHints == nil {
+		s.glyphHints = new([1024]glyphHint)
+	}
+}
+
+func (s *System) clearGlyphs() {
+	clear(s.glyphs)
+	s.glyphHints = nil
+}
+
+func (s *System) lookupGlyph(key glyphKey) *atlasEntry {
+	if s.glyphHints == nil {
+		return s.glyphs[key]
+	}
+	// Mix the fields that vary most in a label. A collision always
+	// falls back to the full map, including font, scale and rendering.
+	h := key.id*37 + uint32(key.subX)*137 + uint32(key.stroke)*17 + (math.Float32bits(key.font.Size) >> 15)
+	hint := &s.glyphHints[h%uint32(len(s.glyphHints))]
+	if hint.key == key {
+		return hint.entry
+	}
+	e := s.glyphs[key]
+	if e != nil {
+		*hint = glyphHint{key, e}
+	}
+	return e
+}
+
 // placement is how the system's text stack places glyphs of a font at a
 // scale horizontally: at n positions within a pixel, the nearest to their
 // pen if round, else the one left of it.
@@ -214,6 +253,10 @@ func (s *System) makeRoom(color bool, want int, size image.Point, grow bool) {
 			return
 		}
 	}
+	// Repacking can evict entries and move their atlas rectangles.
+	if s.glyphHints != nil {
+		clear(s.glyphHints[:])
+	}
 	var keep []*atlasEntry
 	need := want
 	if !color {
@@ -329,8 +372,8 @@ func (s *System) glyph(f *Font, id uint32, scale, x float32, shade Shade, opaque
 	subpixel := opaque && s.subpixel
 	q, n, carry := s.place(f, scale, subpixel, x)
 	key := glyphKey{font: f, id: id, scale: uint32(scale*256 + 0.5), subX: uint8(q), shade: shade, subpixel: subpixel, stroke: stroke, shadow: shadow}
-	e, ok := s.glyphs[key]
-	if !ok {
+	e := s.lookupGlyph(key)
+	if e == nil {
 		if _, out := s.outGlyphs[key]; out {
 			return GlyphImage{}
 		}

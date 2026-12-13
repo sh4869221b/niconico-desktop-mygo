@@ -72,3 +72,30 @@ func TestSubpixelAtlasGrowthNeedsOutlinedText(t *testing.T) {
 		}
 	}
 }
+
+func TestGlyphHintsRespectCollisionsAndEviction(t *testing.T) {
+	s := newSystem()
+	s.EnableGlyphHints()
+	f := &Font{Size: 24}
+	k := glyphKey{font: f, id: 42, scale: 256, stroke: 32}
+	other := k
+	other.shade = Thick
+	s.glyphs[k] = &atlasEntry{GlyphImage: GlyphImage{OK: true, W: 5, H: 5}}
+	s.glyphs[other] = &atlasEntry{GlyphImage: GlyphImage{OK: true, W: 6, H: 6}}
+	for _, key := range []glyphKey{k, k, other, other, k} {
+		if s.lookupGlyph(key) != s.glyphs[key] {
+			t.Fatal("reused a different rendering")
+		}
+	}
+	s.frame = 10
+	s.makeRoom(false, 0, image.Point{}, false)
+	if s.lookupGlyph(k) != nil {
+		t.Fatal("stale hint after atlas eviction")
+	}
+	s.glyphs[k] = &atlasEntry{}
+	s.lookupGlyph(k)
+	s.Reuse()
+	if s.lookupGlyph(k) != nil {
+		t.Fatal("stale hint after text system reuse")
+	}
+}

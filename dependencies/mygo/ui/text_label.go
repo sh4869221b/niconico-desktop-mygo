@@ -17,6 +17,7 @@ func (c *Context) TextLabels() TextLabels {
 	if c.build() == nil {
 		return TextLabels{}
 	}
+	c.rt.text.EnableGlyphHints()
 	return TextLabels{system: c.rt.text, dir: c.Direction()}
 }
 
