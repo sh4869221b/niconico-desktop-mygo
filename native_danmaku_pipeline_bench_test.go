@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"image"
 	"net/http"
@@ -146,6 +147,7 @@ func benchmarkNativeCommentReplay(b *testing.B, width, height int) {
 				durations := make([]time.Duration, 0, b.N*300)
 				var live int64
 				const frames = 300
+				var counts [frames + 1][2]uint32
 				b.ReportAllocs()
 				b.ResetTimer()
 				for range b.N {
@@ -175,6 +177,7 @@ func benchmarkNativeCommentReplay(b *testing.B, width, height int) {
 					load += t1 - t0
 					frame := rec.Frame(0)
 					first += now() - t1
+					counts[0] = [2]uint32{uint32(len(n.danmaku.active)), uint32(len(frame.Glyphs))}
 					mask, color := frame.MaskAtlas, frame.ColorAtlas
 					mg, cg := mask.Generation(), color.Generation()
 					mv, cv := mask.Version(), color.Version()
@@ -183,6 +186,7 @@ func benchmarkNativeCommentReplay(b *testing.B, width, height int) {
 						start := now()
 						scene := rec.Frame(time.Duration(i) * time.Second / 60)
 						durations = append(durations, now()-start)
+						counts[i] = [2]uint32{uint32(len(n.danmaku.active)), uint32(len(scene.Glyphs))}
 						peak = max(peak, len(n.danmaku.active))
 						active += len(n.danmaku.active)
 						glyphs += len(scene.Glyphs)
@@ -224,6 +228,13 @@ func benchmarkNativeCommentReplay(b *testing.B, width, height int) {
 				if initial != b.N*cfg.initial || peak != cfg.peak || active != b.N*cfg.total {
 					b.Fatalf("unexpected comment workload: first=%d peak=%d total=%d for %d replays", initial, peak, active, b.N)
 				}
+				// Compare each frame in the paired runs, including the glyphs
+				// clipped at the edges. Exclude hashing from the timers.
+				sum := sha256.New()
+				if err := binary.Write(sum, binary.LittleEndian, counts); err != nil {
+					b.Fatal(err)
+				}
+				b.Logf("frame-counts=%s %x", b.Name(), sum.Sum(nil))
 				slices.Sort(durations)
 				b.ReportMetric(float64(load)/1e6/float64(b.N), "load-ms")
 				b.ReportMetric(float64(first)/1e6/float64(b.N), "first-ms")
@@ -568,6 +579,7 @@ func BenchmarkNativeCommentLimit(b *testing.B) {
 					b.Fatal("incomplete simultaneous burst", a, len(n.danmaku.active), len(n.commentRows), n.danmaku.last)
 				}
 				glyphs += g + len(frame.Glyphs)
+				secondGlyphs := len(frame.Glyphs)
 				// Report overlapping seeks and NG edits separately from
 				// the timed first two frames and their allocations.
 				stream.Pause()
@@ -599,6 +611,7 @@ func BenchmarkNativeCommentLimit(b *testing.B) {
 				runtime.ReadMemStats(&after)
 				live += int64(after.HeapAlloc) - int64(before.HeapAlloc)
 				digest.Reset()
+				fmt.Fprintln(digest, g, secondGlyphs)
 				for i, c := range cues {
 					got := n.danmaku.active[i]
 					if got.body != c.body || got.style != c.style || got.start != c.start || got.end != c.end {
@@ -618,6 +631,58 @@ func BenchmarkNativeCommentLimit(b *testing.B) {
 			b.ReportMetric(float64(filter)/1e6/float64(b.N), "filter-ms")
 			b.ReportMetric(float64(restore)/1e6/float64(b.N), "restore-ms")
 			b.ReportMetric(float64(glyphs)/float64(b.N*2), "glyphs/frame")
+		})
+	}
+}
+
+// Measure the first layout and paint of different fixed comments.
+// BenchmarkDanmakuLyrics reuses the same labels on subsequent frames.
+func BenchmarkDanmakuSubtitles(b *testing.B) {
+	for _, kind := range []string{"Single", "Multiline"} {
+		b.Run(kind, func(b *testing.B) {
+			rows := make([]timedComment, 256)
+			for i := range rows {
+				body := fmt.Sprintf("字幕 %04d　星空の下で", i)
+				if kind == "Multiline" {
+					body += "\n次の行　ひとつずつ"
+				}
+				rows[i] = timedComment{Body: body, Commands: []string{"ue", "red"}}
+				if i%3 == 0 {
+					rows[i].Commands = []string{"shita", "big", "yellow"}
+				}
+			}
+			cues := makeDanmakuCues(rows)
+			r := ui.Rect{W: 960, H: 540}
+			glyphs := 0
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				b.StopTimer()
+				var d danmakuOverlay
+				rec := ui.NewRecorder(func(c *ui.Context) { d.draw(c, r, cues, 0) }, ui.RecorderOptions{Width: 960, Height: 540})
+				b.StartTimer()
+				frame := rec.Frame(0)
+				b.StopTimer()
+				if len(d.active) != len(rows) {
+					b.Fatalf("active=%d", len(d.active))
+				}
+				glyphs += len(frame.Glyphs)
+				if b.N == 1 {
+					// Equal-size atlas entries can swap positions on a repack.
+					// Check every ordered glyph at its final screen coordinates.
+					ordered := slices.Clone(frame.Glyphs)
+					for i := range ordered {
+						ordered[i].U, ordered[i].V = 0, 0
+					}
+					sum := sha256.New()
+					if err := binary.Write(sum, binary.LittleEndian, ordered); err != nil {
+						b.Fatal(err)
+					}
+					b.Logf("subtitle-layout=%s %x", kind, sum.Sum(nil))
+				}
+				rec.Close()
+			}
+			b.ReportMetric(float64(glyphs)/float64(b.N), "glyphs/frame")
 		})
 	}
 }
