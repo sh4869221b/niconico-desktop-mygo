@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -38,6 +39,10 @@ func commentReplayJSON(count, step, burst int, variety string) string {
 				prefix = fmt.Sprintf("漢字%c%c例", 0x4e00+i*2, 0x4e01+i*2)
 			}
 			cmd := `["white"]`
+			author := strconv.Itoa(i%53 + 1)
+			if variety == "Anonymous" {
+				author, cmd = fmt.Sprintf("nvc:%027d", i%53+1), `["184"]`
+			}
 			end := ""
 			switch i % 13 {
 			case 0:
@@ -49,7 +54,7 @@ func commentReplayJSON(count, step, burst int, variety string) string {
 			case 3:
 				cmd = `["big","#ff80aa"]`
 			}
-			fmt.Fprintf(&data, `{"no":%d,"body":"%s %04d！%s","vposMs":%d,"commands":%s,"userId":"%d","isPremium":false}`, i, prefix, id, end, ms, cmd, i%53+1)
+			fmt.Fprintf(&data, `{"no":%d,"body":"%s %04d！%s","vposMs":%d,"commands":%s,"userId":"%s","isPremium":false}`, i, prefix, id, end, ms, cmd, author)
 		}
 		data.WriteString(`]}`)
 	}
@@ -69,14 +74,20 @@ func replayCommentRequest(b testing.TB, data string) watchData {
 	return w
 }
 
-func BenchmarkCommentRequest(b *testing.B) {
+func BenchmarkCommentRequest(b *testing.B)          { benchmarkRequest(b, "Unique") }
+func BenchmarkAnonymousCommentRequest(b *testing.B) { benchmarkRequest(b, "Anonymous") }
+
+func benchmarkRequest(b *testing.B, variety string) {
 	const step, burst = 10, 112
-	w := replayCommentRequest(b, commentReplayJSON(nativeCommentLimit, step, burst, "Unique"))
+	w := replayCommentRequest(b, commentReplayJSON(nativeCommentLimit, step, burst, variety))
 	b.ReportAllocs()
 	for b.Loop() {
 		rows, err := nativeComments(b.Context(), w)
 		if err != nil || len(rows) != nativeCommentLimit || rows[1].VposMs != 0 || rows[len(rows)-1].VposMs != (nativeCommentLimit-burst)*step {
 			b.Fatal("invalid response", err)
+		}
+		if (rows[0].author.Video == w.Video.ID) != (variety == "Anonymous") {
+			b.Fatal("wrong author scope")
 		}
 	}
 }

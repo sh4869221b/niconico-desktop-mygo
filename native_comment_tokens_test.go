@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"io"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -31,7 +32,8 @@ func FuzzNativeCommentRowTokens(f *testing.F) {
 		for _, keep := range []bool{false, true} {
 			d := jsontext.NewDecoder(bytes.NewBuffer(input), json.DefaultOptionsV1())
 			var row timedComment
-			err := readCommentRow(d, &row, keep, "sm9")
+			threads := commentThreads{scope: scopeForVideo("sm9")}
+			err := threads.readCommentRow(d, &row, keep)
 			_, end := d.ReadToken()
 			if (err == nil && end == io.EOF) != (wantErr == nil) {
 				t.Fatalf("keep=%v: ordinary=%v tokens=%v end=%v", keep, wantErr, err, end)
@@ -41,4 +43,37 @@ func FuzzNativeCommentRowTokens(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestCommandBlocksPreserveRowsAndRepeatedFields(t *testing.T) {
+	cases := []string{
+		`"commands":["184"]`, `"commands":["red","ue","big","184"]`,
+		`"commands":["1","2","3","4","5","6"]`, `"commands":[null]`,
+		`"commands":[]`, `"commands":null`, `"other":42`,
+		`"commands":["red","ue"],"COMMANDS":[null],"commands":[null,null]`,
+		`"commands":["a","b"],"commands":null,"commands":[null,"c"]`,
+		`"commands":["1","2","3"],"commands":[null,null,null,"4","5"]`,
+	}
+	var data strings.Builder
+	data.WriteString(`[{"comments":[`)
+	for i := range 600 {
+		if i > 0 {
+			data.WriteByte(',')
+		}
+		data.WriteString(`{"body":"text","userId":"42",` + cases[i%len(cases)] + "}")
+	}
+	data.WriteString(`]}]`)
+	raw := largeCommentResponse(data.String(), 200)
+	got, err := streamCommentRows(raw, "sm9")
+	want, refErr := bulkCommentRows(raw, "sm9")
+	if err != nil || refErr != nil || !reflect.DeepEqual(got, want) {
+		t.Fatal("commands changed across blocks or repeated fields", err, refErr)
+	}
+	for i := range got {
+		got[i].Commands = append(got[i].Commands, "new")
+		want[i].Commands = append(want[i].Commands, "new")
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatal("appending to one row changed another")
+	}
 }

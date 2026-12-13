@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -17,19 +16,47 @@ import (
 const maxCommentNGEntries = 2048
 const maxCommentNGBytes = 4 << 20
 
-var anonymousCommentID = regexp.MustCompile(`^[A-Za-z0-9_-]{27}$`)
+// Both anonymous formats use exactly 27 ASCII letters, digits, underscores
+// or hyphens. Only the newer form includes the nvc: prefix.
+func validAnonymousID(id string) bool {
+	id = strings.TrimPrefix(id, "nvc:")
+	if len(id) != 27 {
+		return false
+	}
+	for i := range len(id) {
+		c := id[i]
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
 
 type commentAuthor struct {
 	ID    string `json:"id"`
 	Video string `json:"video,omitempty"`
 }
 
+// Validate the common video once per response. A missing or invalid scope
+// disables anonymous matching while leaving public account IDs usable.
+type commentScope string
+
+func scopeForVideo(video string) commentScope {
+	if nicourl.IsVideoID(video) && watchSegment.MatchString(video) {
+		return commentScope(video)
+	}
+	return ""
+}
+
+func validPublicID(id string) bool {
+	return numeric(id, 20) && id[0] != '0'
+}
+
 func (a commentAuthor) valid() bool {
 	if a.Video == "" {
-		return numeric(a.ID, 20) && a.ID[0] != '0'
+		return validPublicID(a.ID)
 	}
-	return nicourl.IsVideoID(a.Video) && watchSegment.MatchString(a.Video) &&
-		anonymousCommentID.MatchString(strings.TrimPrefix(a.ID, "nvc:"))
+	return scopeForVideo(a.Video) != "" && validAnonymousID(a.ID)
 }
 
 func authorForComment(video string, raw json.RawMessage, commands []string) commentAuthor {
@@ -38,26 +65,19 @@ func authorForComment(video string, raw json.RawMessage, commands []string) comm
 	if json.Unmarshal(raw, &id) != nil {
 		return commentAuthor{}
 	}
-	return commentAuthorForID(video, id, commands)
+	return scopeForVideo(video).author(id, commands)
 }
 
-func commentAuthorForID(video, id string, commands []string) commentAuthor {
-	if id == "" {
-		return commentAuthor{}
-	}
-	a := commentAuthor{ID: id}
-	// The current API supplies decimal public IDs and two forms of opaque
-	// 184 IDs. Store the exact opaque token with its video's canonical ID.
+func (scope commentScope) author(id string, commands []string) commentAuthor {
+	// Keep the exact token and the canonical video ID for 184 comments.
 	if strings.HasPrefix(id, "nvc:") || slices.Contains(commands, "184") {
-		if video == "" {
-			return commentAuthor{}
+		if scope != "" && validAnonymousID(id) {
+			return commentAuthor{ID: id, Video: string(scope)}
 		}
-		a.Video = video
+	} else if validPublicID(id) {
+		return commentAuthor{ID: id}
 	}
-	if !a.valid() {
-		return commentAuthor{}
-	}
-	return a
+	return commentAuthor{}
 }
 
 type commentNG struct {

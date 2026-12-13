@@ -82,7 +82,7 @@ jobs:
               Write-Output "Round $round, $arm"
               & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^Benchmark(NativeCommentReplay|DanmakuPreparedStart)$' '-test.benchtime=1x' '-test.benchmem'
               if ($LASTEXITCODE) { throw "Failed replay $arm" }
-              & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^Benchmark(CommentRequest|NativeCommentRebuild)$' '-test.benchtime=300ms' '-test.benchmem'
+              & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^Benchmark(CommentRequest|AnonymousCommentRequest|NativeCommentRebuild)$' '-test.benchtime=300ms' '-test.benchmem'
               if ($LASTEXITCODE) { throw "Failed rebuild $arm" }
               & "$tmp/gpu-$arm.exe" '-test.run' '^TestGlyphRun' '-test.bench' '^BenchmarkClippedGlyphRuns$' '-test.benchtime=300ms' '-test.benchmem'
               if ($LASTEXITCODE) { throw "Failed glyph instance check $arm" }

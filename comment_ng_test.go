@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -58,5 +59,31 @@ func TestCommentNGPersistsChanges(t *testing.T) {
 	reloaded, err = loadCommentNG(path)
 	if err != nil || reloaded.blocked[a] || !reloaded.blocked[b] {
 		t.Fatalf("NG removal did not persist independently: %v", err)
+	}
+}
+
+func TestAnonymousIDAlphabetAndScope(t *testing.T) {
+	legacy := regexp.MustCompile(`^[A-Za-z0-9_-]{27}$`)
+	for _, prefix := range []string{"", "nvc:"} {
+		for i := range 256 {
+			token := strings.Repeat("A", 13) + string([]byte{byte(i)}) + strings.Repeat("z", 13)
+			if validAnonymousID(prefix+token) != legacy.MatchString(token) {
+				t.Fatalf("anonymous alphabet changed for byte %d", i)
+			}
+		}
+		for _, n := range []int{0, 26, 28, 54} {
+			if validAnonymousID(prefix + strings.Repeat("_", n)) {
+				t.Fatalf("accepted %d bytes", n)
+			}
+		}
+	}
+	for _, video := range []string{"", "123", "sm0", "nm42", "so1", "SM12", "sm123456789012345678901"} {
+		scope := scopeForVideo(video)
+		if (scope != "") != (video == "sm0" || video == "nm42" || video == "so1") {
+			t.Fatal("changed scope", video)
+		}
+		if scope.author("42", nil) != (commentAuthor{ID: "42"}) {
+			t.Fatal("public ID depends on video")
+		}
 	}
 }

@@ -15,7 +15,7 @@ import (
 func streamCommentRows(data []byte, videoID string) ([]timedComment, error) {
 	var envelope streamEnvelope[struct{ Threads commentThreads }]
 	threads := &envelope.Data.Threads
-	threads.videoID = videoID
+	threads.scope = scopeForVideo(videoID)
 	// A brace count is only a capacity hint. Bound it for deeply nested
 	// metadata and strings containing braces. The decoder enforces the cap.
 	hint := min(nativeCommentLimit, len(data)/32, bytes.Count(data, []byte("}")))
@@ -36,9 +36,10 @@ func streamCommentRows(data []byte, videoID string) ([]timedComment, error) {
 }
 
 type commentThreads struct {
-	videoID string
-	rows    []timedComment
-	seen    bool
+	scope    commentScope
+	commands []string
+	rows     []timedComment
+	seen     bool
 }
 
 type boundedThreadRows struct {
@@ -91,17 +92,17 @@ func (comments *boundedThreadRows) UnmarshalJSONFrom(d *jsontext.Decoder) error 
 	return commentArray(d, &comments.seen, func() error {
 		keep := len(parent.rows) < nativeCommentLimit
 		row = timedComment{}
-		if err := readCommentRow(d, &row, keep, parent.videoID); err != nil {
+		if err := parent.readCommentRow(d, &row, keep); err != nil {
 			return err
 		}
 		if keep {
-			parent.rows = appendNativeComment(parent.rows, row, parent.videoID)
+			parent.rows = appendNativeComment(parent.rows, row, string(parent.scope))
 		}
 		return nil
 	})
 }
 
-func readCommentRow(d *jsontext.Decoder, row *timedComment, keep bool, videoID string) error {
+func (threads *commentThreads) readCommentRow(d *jsontext.Decoder, row *timedComment, keep bool) error {
 	var authorID string
 	err := commentContainer(d, '{', '}', func() error {
 		t, err := d.ReadToken()
@@ -140,7 +141,7 @@ func readCommentRow(d *jsontext.Decoder, row *timedComment, keep bool, videoID s
 			}
 		case "commands":
 			if keep {
-				err = jsonv2.UnmarshalDecode(d, &row.Commands)
+				err = threads.readCommands(d, &row.Commands)
 			} else {
 				err = skipCommentCommands(d)
 			}
@@ -161,7 +162,7 @@ func readCommentRow(d *jsontext.Decoder, row *timedComment, keep bool, videoID s
 		return err
 	})
 	if err == nil && authorID != "" {
-		row.author = commentAuthorForID(videoID, authorID, row.Commands)
+		row.author = threads.scope.author(authorID, row.Commands)
 	}
 	return err
 }
@@ -187,4 +188,30 @@ func commentField(key string) string {
 		}
 	}
 	return ""
+}
+
+// Decode the first array directly into a small shared block. Clip each
+// result to its length so appending to one row can never affect another.
+// A repeated commands field must merge into the row under the usual v1
+// rules, including null elements that leave earlier values in place.
+func (threads *commentThreads) readCommands(d *jsontext.Decoder, dst *[]string) error {
+	if *dst != nil || d.PeekKind() != '[' {
+		return jsonv2.UnmarshalDecode(d, dst)
+	}
+	const common = 4
+	if len(threads.commands) < common {
+		threads.commands = make([]string, 128)
+	}
+	*dst = threads.commands[:0:common]
+	if err := jsonv2.UnmarshalDecode(d, dst); err != nil {
+		return err
+	}
+	if n := len(*dst); n <= common {
+		threads.commands = threads.commands[n:]
+		*dst = (*dst)[:n:n]
+	} else {
+		// The decoder grew a separate slice for a longer array.
+		clear(threads.commands[:common])
+	}
+	return nil
 }
