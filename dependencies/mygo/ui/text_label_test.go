@@ -1,13 +1,14 @@
 package ui
 
 import (
-	"github.com/egoist/mygo/style"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/style"
 )
 
 func TestLabelLayoutSurvivesEvictionAndChecksParams(t *testing.T) {
@@ -143,5 +144,26 @@ func TestLabelPainterKeepsOrderAcrossClipsAndOtherPaints(t *testing.T) {
 	dirty = true
 	if got := rec.Frame(2*time.Second/60, func() { layer.Repaint() }); !slices.Equal(got.Glyphs, want) {
 		t.Fatal("a previous scene affected label glyphs")
+	}
+}
+
+func TestLabelPainterClipsColdAndCachedRuns(t *testing.T) {
+	var layer Element
+	content := strings.Repeat("ABC", 120)
+	rec := NewRecorder(func() {
+		layer = Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Draw(func(p *Painter, r Rect) {
+			p.ClipLabels(Rect{X: 200, W: 60, H: 48}, func() {
+				group := p.TextLabels().Painter(p)
+				group.Draw(nil, Rect{X: -200, W: 5000, H: 48}, content, Font{Family: "Arial", Size: 18},
+					style.RGB(255, 0, 0), NewTextStroke(2, style.RGB(0, 0, 0)), false)
+			})
+		})
+	}, RecorderOptions{Width: 960, Height: 48})
+	defer rec.Close()
+	for i := range 2 {
+		frame := rec.Frame(time.Duration(i)*time.Second/60, layer.Repaint)
+		if n := len(frame.Glyphs); n == 0 || n > 64 {
+			t.Fatalf("frame %d retained %d glyphs in a 60 DIP clip", i, n)
+		}
 	}
 }

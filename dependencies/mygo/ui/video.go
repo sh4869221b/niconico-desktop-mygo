@@ -371,11 +371,38 @@ func (p *VideoPlayer) detach(e *engine) {
 	p.drive(false)
 }
 
+// Keep presentation and paused seek handling behind the players mounted
+// in a window. Neither a redraw nor a key press should link the decoder
+// into an application that never uses Video.
+type videoHooks interface {
+	starting() videoStart
+	refreshPaused(*engine)
+}
+
+type videoStart interface {
+	startImageID() uint64
+	presentedStart()
+	presentSoftwareStart(*scene.Scene)
+}
+
+type attachedVideos []*VideoPlayer
+
+func (vs attachedVideos) starting() videoStart {
+	for _, player := range vs {
+		if player.startImage != nil {
+			return player
+		}
+	}
+	return nil
+}
+
+func (p *VideoPlayer) startImageID() uint64 { return p.startImage.ID() }
+
 // videosOf returns the players the elements of e's window show.
-func videosOf(e *engine) *[]*VideoPlayer {
-	vs, _ := e.videos.(*[]*VideoPlayer)
+func videosOf(e *engine) *attachedVideos {
+	vs, _ := e.videos.(*attachedVideos)
 	if vs == nil {
-		vs = new([]*VideoPlayer)
+		vs = new(attachedVideos)
 		e.videos = vs
 		e.afterFrame(func() {
 			for _, v := range *vs {
@@ -486,11 +513,13 @@ func (p *VideoPlayer) tick() {
 // refreshPausedVideos checks only an unresolved paused seek on an explicit
 // redraw or keyboard action. An idle window need not poll a silent engine.
 func (e *engine) refreshPausedVideos() {
-	videos, _ := e.videos.(*[]*VideoPlayer)
-	if videos == nil {
-		return
+	if e.videos != nil {
+		e.videos.refreshPaused(e)
 	}
-	for _, player := range *videos {
+}
+
+func (vs attachedVideos) refreshPaused(e *engine) {
+	for _, player := range vs {
 		if player.e == e && !player.closed && player.eng != nil && player.paused &&
 			!player.sought && player.err == nil && e.clock().Before(player.seekLast) {
 			player.schedule(0)

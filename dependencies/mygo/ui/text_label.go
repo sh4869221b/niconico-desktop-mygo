@@ -1,13 +1,13 @@
 package ui
 
 import (
-	"github.com/egoist/mygo/style"
 	"math"
 	"slices"
 	"unicode"
 
 	"github.com/egoist/mygo/internal/scene"
 	"github.com/egoist/mygo/internal/text"
+	"github.com/egoist/mygo/style"
 )
 
 // TextLabels shares a view's bounded layout cache between measuring and
@@ -87,6 +87,18 @@ type LabelPainter struct {
 	gen     uint64
 	last    int
 	scratch [64]text.LabelGlyph // reused within this callback only
+	clipped text.Layout
+}
+
+// ClipLabels also limits glyph lookups to the viewport. Painter.Clip
+// clips the scene but does not narrow the painter's text visibility bounds.
+func (p *Painter) ClipLabels(r Rect, fn func()) {
+	saved := p.clip
+	if !p.xf.Set {
+		p.clip = p.clip.Intersect(r)
+	}
+	p.Clip(r, 0, fn)
+	p.clip = saved
 }
 
 // Painter starts a group at the current clip. Use it only in this callback.
@@ -162,20 +174,49 @@ func (labels *LabelPainter) Draw(held *LabelLayout, r Rect, content string, font
 	}
 	fill = p.e.theme.Resolve(fill)
 	stroke.color = p.e.theme.Resolve(stroke.color)
-	saved := p.opaque
+	saved, clip := p.opaque, p.clip
 	if !p.xf.Set {
 		p.opaque = p.covered(r.Intersect(p.clip))
+		// A glyph may overhang its pen to the left. Keep one em past
+		// the right edge, just as CachedLabel does at the left edge.
+		// The scene clip still cuts at the exact viewport.
+		p.clip.W += font.Size
 	}
 	if !labels.paintCachedLabel(l, r, fill, stroke) {
 		labels.last = 0
-		p.styledText(l, r.X, r.Y, &textStyle{color: fill, stroke: stroke})
+		p.styledText(labels.visibleLayout(l, r, stroke.width), r.X, r.Y, &textStyle{color: fill, stroke: stroke})
 	}
-	p.opaque = saved
+	p.opaque, p.clip = saved, clip
+}
+
+// visibleLayout trims long runs on a cache miss as well. Keep the same
+// stroke margin as CachedLabel and let the scene clip the remaining edge
+// pixels. Only slice copies of the lines, never the shared layout.
+func (labels *LabelPainter) visibleLayout(l *text.Layout, r Rect, stroke float32) *text.Layout {
+	p := labels.p
+	left, right := p.clip.X, p.clip.X+p.clip.W
+	if p.xf.Set || r.X >= left && r.X+r.W <= right {
+		return l
+	}
+	lines := append(labels.clipped.Lines[:0], l.Lines...)
+	labels.clipped = *l
+	labels.clipped.Lines = lines
+	for i := range lines {
+		glyphs := lines[i].Glyphs
+		for len(glyphs) > 0 && r.X+glyphs[0].X+glyphs[0].Advance+glyphs[0].Size+stroke < left {
+			glyphs = glyphs[1:]
+		}
+		for len(glyphs) > 0 && r.X+glyphs[len(glyphs)-1].X > right+stroke {
+			glyphs = glyphs[:len(glyphs)-1]
+		}
+		lines[i].Glyphs = glyphs
+	}
+	return &labels.clipped
 }
 
 // paintCachedLabel looks up both images under one lock per line. Collect
 // the whole label before drawing so all strokes precede all fills, even on
-// a cache miss or when we run out of scratch and use textForeground.
+// a cache miss or when we run out of scratch and use styledText.
 // Leave wide colors to the usual painter to record their scene indices.
 func (labels *LabelPainter) paintCachedLabel(l *text.Layout, r Rect, fill style.Color, stroke textStroke) bool {
 	p := labels.p

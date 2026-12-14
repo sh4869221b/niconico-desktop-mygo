@@ -404,11 +404,11 @@ type engine struct {
 	langInBody bool
 	// reduceChanged runs as the desktop asks for less motion, or no
 	// more: videos (video.go) set it; videos are the players the
-	// window's elements show, a *[]*VideoPlayer: a field of that type
+	// window's elements show. A field of type *[]*VideoPlayer
 	// would link the players' methods into every app, as the engine's
 	// type goes in interfaces.
 	reduceChanged func()
-	videos        any
+	videos        videoHooks
 	// prefs are the desktop's other settings (Preferences), and again
 	// the nodes whose drawings asked to paint in the next frame
 	// (Painter.RepaintNext).

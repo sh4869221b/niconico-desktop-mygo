@@ -714,14 +714,9 @@ func (h *windowHost) present(s *scene.Scene) {
 	}
 	h.presents++
 	h.deferred = false
-	var startup *VideoPlayer
-	if !h.occluded() {
-		for _, p := range *videosOf(h.e) {
-			if p.startImage != nil {
-				startup = p
-				break
-			}
-		}
+	var startup videoStart
+	if h.e.videos != nil && !h.occluded() {
+		startup = h.e.videos.starting()
 	}
 	if h.render(s, startup) {
 		if h.soft.Image.Pix != nil {
@@ -860,7 +855,7 @@ func screenWide(h *windowHost) bool {
 // that fails too, frames are drawn in memory until a later try. A frame
 // the GPU did not finish in time is the exception: the driver is wedged,
 // so it is drawn in memory and the GPU left alone until the wait is over.
-func (h *windowHost) render(s *scene.Scene, startup *VideoPlayer) bool {
+func (h *windowHost) render(s *scene.Scene, startup videoStart) bool {
 	for try := 0; h.gpu != nil; try++ {
 		g := h.gpu
 		var err error
@@ -868,7 +863,7 @@ func (h *windowHost) render(s *scene.Scene, startup *VideoPlayer) bool {
 			RenderStart(*scene.Scene, uint64) (bool, error)
 		}); ok && startup != nil {
 			var shown bool
-			shown, err = renderer.RenderStart(s, startup.startImage.ID())
+			shown, err = renderer.RenderStart(s, startup.startImageID())
 			if shown && err == nil {
 				startup.presentedStart()
 			}

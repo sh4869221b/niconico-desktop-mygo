@@ -264,13 +264,13 @@ func benchmarkNativeCommentReplay(b *testing.B, width, height int, sustained boo
 					if err != nil || len(rows) != count {
 						b.Fatal(len(rows), err)
 					}
-					n.stagedComments = &nativeCommentData{rows: rows, cues: makeDanmakuCues(rows)}
+					data := &nativeCommentData{rows: rows, cues: makeDanmakuCues(rows)}
 					for i := range rows {
 						rows[i].Commands = nil
 					}
 					t1 := now()
 					load += t1 - t0
-					frame := rec.Frame(0, nil)
+					frame := rec.Frame(0, func() { n.acceptCommentData(data, nil) })
 					first += now() - t1
 					counts[0] = replayFrameCounts(&n.danmaku, len(frame.Glyphs))
 					firstLabels += int(counts[0][1])

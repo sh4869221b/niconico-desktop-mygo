@@ -400,7 +400,7 @@ func (d *danmakuOverlay) paintWithStart(p *ui.Painter, r ui.Rect, comments []dan
 	if len(d.active) == 0 {
 		return
 	}
-	p.Clip(r, 0, func() { d.paintLabels(p, r) })
+	p.ClipLabels(r, func() { d.paintLabels(p, r) })
 }
 
 // Shared text cache eviction can otherwise reshape a whole large burst

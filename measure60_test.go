@@ -64,7 +64,7 @@ func observeLibrary60(stage string, action func() error) error {
 	return err
 }
 
-func drawMeasurement60(pins []entry, delay int, probe *string, resave, reset func(), observe func(ui.InputEvent), drawSaveStatus func()) {
+func drawMeasurement60(pins []entry, delay int, resave, reset func(), observe func(ui.InputEvent), onScroll func(ui.ScrollEvent), drawSaveStatus func()) {
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(8), style.Gap(8)).ObserveInput(observe).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.NoShrink(true), style.Gap(8)).Children(func() {
 			ui.Textf("隔離プロファイル: %d 件 / 合成 Sync 遅延: %d ms", len(pins), delay)
@@ -75,7 +75,7 @@ func drawMeasurement60(pins []entry, delay int, probe *string, resave, reset fun
 				ui.Button("500件に戻して保存").OnClick(func() {
 					reset()
 				})
-				ui.TextInput(probe).Label("入力応答プローブ")
+				ui.TextInput(ui.NewSignal("")).Label("入力応答プローブ")
 			})
 			if drawSaveStatus != nil {
 				drawSaveStatus()
@@ -83,13 +83,11 @@ func drawMeasurement60(pins []entry, delay int, probe *string, resave, reset fun
 			ui.Text("保存と同時に Tab で移動し、下の登録一覧をスクロールしてください。")
 		})
 		scroll := ui.ScrollView().Key("measurement-library").Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0))
-		// TODO(mygo 1.0): HandleInput is gone: use OnPointer, OnPointerMove, OnKey, OnScroll and OnTouch
-		scroll.HandleInput(func(ev ui.InputEvent) bool {
-			// TODO(mygo 1.0): this ui.InputKind is gone: use OnPointer (ui.PointerEvent), OnPointerMove, OnKey (ui.KeyEvent), OnScroll, OnPinch and OnTouch
-			if ev.Kind == ui.InputScroll {
-				observe(ev)
+		scroll.OnScroll(func(ev ui.ScrollEvent) bool {
+			if onScroll != nil {
+				onScroll(ev)
 			}
-			return false // the actual scroll container still receives the wheel
+			return false // let the scroll container handle the wheel
 		})
 		scroll.Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
@@ -109,19 +107,16 @@ func TestMeasurement60ControlsAreAboveTheFixtureList(t *testing.T) {
 	}
 	for _, size := range [][2]int{{1000, 750}, {720, 480}} {
 		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
-			var probe string
 			var saves, resets, tabs, scrolls int
 			v := ui.NewTester(func() {
-				drawMeasurement60(pins, 250, &probe, func() { saves++ }, func() { resets++ }, func(ev ui.InputEvent) {
+				drawMeasurement60(pins, 250, func() { saves++ }, func() { resets++ }, func(ev ui.InputEvent) {
 					if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyTab {
 						tabs++
 					}
-					// TODO(mygo 1.0): this ui.InputKind is gone: use OnPointer (ui.PointerEvent), OnPointerMove, OnKey (ui.KeyEvent), OnScroll, OnPinch and OnTouch
-					if ev.Kind == ui.InputScroll {
-						scrolls++
-					}
+				}, func(ui.ScrollEvent) {
+					scrolls++
 				}, nil)
-			}, size[0], size[1])
+			}, float32(size[0]), float32(size[1]))
 			click := func(label string) {
 				t.Helper()
 				if err := v.Click(label); err != nil {
@@ -155,9 +150,8 @@ func TestMeasurement60ShowsAnErrorAndAllowsRetry(t *testing.T) {
 	q := &librarySaveQueue{retry: make(chan struct{}, 1)}
 	s := &librarySaveSession{queue: q, pending: 1}
 	s.receive(librarySaveResult{err: os.ErrPermission})
-	var probe string
 	v := ui.NewTester(func() {
-		drawMeasurement60(nil, 0, &probe, func() {}, func() {}, func(ui.InputEvent) {}, func() { drawStorageStatus60(s) })
+		drawMeasurement60(nil, 0, func() {}, func() {}, func(ui.InputEvent) {}, nil, func() { drawStorageStatus60(s) })
 	}, 1000, 750)
 	status, ok := v.AccessNamed(s.message)
 	if !ok || status.Role != ui.RoleStatus || status.Offscreen || s.pending != 1 || !v.HasText("保存できませんでした") {
@@ -184,10 +178,9 @@ func TestMeasurement60AcceptsInputWhileAQueuedWriteIsBusy(t *testing.T) {
 	for i := range pins {
 		pins[i] = entry{URL: fmt.Sprint(i), Title: fmt.Sprintf("測定動画 %03d", i+1)}
 	}
-	var probe string
 	var tabs, scrolls int
 	v := ui.NewTester(func() {
-		drawMeasurement60(pins, 0, &probe, func() {
+		drawMeasurement60(pins, 0, func() {
 			if !s.submit(librarySaveRequest{edit: func(*library) bool {
 				close(started)
 				<-release
@@ -199,10 +192,8 @@ func TestMeasurement60AcceptsInputWhileAQueuedWriteIsBusy(t *testing.T) {
 			if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyTab {
 				tabs++
 			}
-			// TODO(mygo 1.0): this ui.InputKind is gone: use OnPointer (ui.PointerEvent), OnPointerMove, OnKey (ui.KeyEvent), OnScroll, OnPinch and OnTouch
-			if ev.Kind == ui.InputScroll {
-				scrolls++
-			}
+		}, func(ui.ScrollEvent) {
+			scrolls++
 		}, func() { drawStorageStatus60(s) })
 	}, 1000, 750)
 	if err := v.Click("500件を再保存"); err != nil {
@@ -312,33 +303,20 @@ func TestMeasure60(t *testing.T) {
 		}
 	}
 	// UI probes start after the seed has been durably written.
-	probe := ""
 	var previous time.Time
 	mygo.App.SetName("MyGo Issue 60 measurement")
 	mygo.App.WhenReady(func() {
 		b.win = mygo.NewWindow(mygo.WindowOptions{Title: "Issue 60 / isolated 500 pins / close to finish", Width: 1000, Height: 750, Content: ui.View(func() {
-			c := ui.Current()
-			now := time.Now()
-			if !previous.IsZero() {
-				event60("frame", map[string]any{"gap_ns": now.Sub(previous).Nanoseconds()})
-			} else {
-				event60("ui-ready", map[string]any{})
-			}
-			previous = now
+			event60("ui-ready", map[string]any{})
+			previous = time.Now()
 			ui.Shortcut(0, ui.KeyF8, func() {
 				event60("probe-handled", map[string]any{})
 			})
-			var drawSaveStatus func()
+			var drawSaveStatus, refreshStatus func()
 			if async != nil {
-				b.data = collectStorageResults60(async, b.data)
-				if async.finishClose(now) {
-					go mygo.RunOnMain(func() { b.win.Close() })
-				}
-				drawSaveStatus = func() {
-					drawStorageStatus60(async)
-				}
+				drawSaveStatus = func() { refreshStatus = drawStorageStatus60(async) }
 			}
-			drawMeasurement60(b.data.Pins, ms, &probe, func() {
+			drawMeasurement60(b.data.Pins, ms, func() {
 				save("resave", func(*library) bool { return true })
 			}, func() {
 				save("reset", func(data *library) bool {
@@ -346,23 +324,30 @@ func TestMeasure60(t *testing.T) {
 					return true
 				})
 			}, func(ev ui.InputEvent) {
-				// TODO(mygo 1.0): this ui.InputKind is gone: use OnPointer (ui.PointerEvent), OnPointerMove, OnKey (ui.KeyEvent), OnScroll, OnPinch and OnTouch
-				switch {
-				case ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyTab:
+				if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyTab {
 					event60("tab-delivered", map[string]any{"repeat": ev.Repeat})
-				case ev.Kind == ui.InputScroll:
-					event60("scroll-delivered", map[string]any{"dx": ev.DX, "dy": ev.DY})
 				}
+			}, func(ev ui.ScrollEvent) {
+				event60("scroll-delivered", map[string]any{"dx": ev.DX, "dy": ev.DY})
 			}, drawSaveStatus)
-			// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-			c.After(16 * time.Millisecond)
+			ui.OnFrame(func(ui.Frame) bool {
+				now := time.Now()
+				event60("frame", map[string]any{"gap_ns": now.Sub(previous).Nanoseconds()})
+				previous = now
+				if async != nil {
+					b.data = collectStorageResults60(async, b.data)
+					if async.finishClose(now) {
+						go mygo.RunOnMain(func() { b.win.Close() })
+					}
+					refreshStatus()
+				}
+				return !b.closed
+			})
 		})})
 		if async != nil {
 			b.win.OnClose(func(event *mygo.CloseEvent) {
 				if !async.requestClose(time.Now()) {
 					event.PreventDefault()
-					// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
-					b.win.Invalidate()
 				}
 			})
 		}
@@ -417,14 +402,21 @@ func collectStorageResults60(s *librarySaveSession, data library) library {
 	}
 }
 
-func drawStorageStatus60(s *librarySaveSession) {
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if s.message != "" {
-		ui.Text(s.message).Role(ui.RoleStatus)
+func drawStorageStatus60(s *librarySaveSession) func() {
+	message := ui.NewSignal(s.message)
+	failed := ui.NewSignal(s.failed)
+	refresh := func() {
+		message.Set(s.message)
+		failed.Set(s.failed)
 	}
-	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if s.failed && ui.Button("保存を再試行").Clicked() {
-		s.retry()
-	}
+	ui.Show(func() bool { return message.Get() != "" }, func() {
+		ui.Text(message).Role(ui.RoleStatus)
+	})
+	ui.Show(failed.Get, func() {
+		ui.Button("保存を再試行").OnClick(func() {
+			s.retry()
+			refresh()
+		})
+	})
+	return refresh
 }
