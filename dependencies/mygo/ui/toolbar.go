@@ -50,9 +50,10 @@ func toolbarLooksOf() *toolbarLooks {
 //
 // Controls that do not fit go, from the last, into a menu at its end,
 // where choosing one clicks it: a toggle's item is checked while it is
-// on, a menu button's opens its menu as a submenu, and a split button
-// has its two, the action and its menu; a group of controls, as a
-// ToggleGroup, is set apart by separators.
+// on, a menu button's opens its menu as a submenu, a MenuBase's opens
+// the app's menu below the overflow button, and a split button has its
+// two, the action and its menu; a group of controls, as a ToggleGroup,
+// is set apart by separators.
 //
 //	ui.Toolbar(func() {
 //		ui.Button("Bold").OnClick(app.bold)
@@ -67,61 +68,22 @@ func Toolbar(fn func()) Element {
 	// control: the groups inside it are part of it.
 	el := c.add(kindBox).baseStyle(l.toolbarStyle).Role(RoleToolbar).FocusGroup(Horizontal)
 	id := el.id
-	tb := &toolbar{e: e, id: id}
+	tb := &toolbar{c: c, e: e, id: id}
+	// Before fn, whose ToolbarOverflow finds it.
+	e.x(id).widget = tb
 	el.Children(func() {
 		fn()
 		tb.more = buttonBase(c).baseStyle(buttonStyle.get(), l.more).Label(l10n.More).Menu(tb.menu)
 		tb.more.Children(func() { chevrons(c) })
 		e.n(tb.more.id).flags |= flagHidden
 	})
-	e.x(id).widget = tb
-	// The buttons fn made lose their face, under what the app styled.
-	var split uint32
-	if splitLooksMade != nil {
-		split = e.styles.styleID(splitLooksMade.group)
+	// The buttons fn made lose their face, under what the app styled,
+	// those hidden too, which may show later, and those a Show, For or
+	// Dynamic in it makes later.
+	tb.flatten(id)
+	if e.madeIn == nil {
+		e.madeIn = toolbarMadeIn(e)
 	}
-	e.eachShown(id, func(n nodeID) {
-		nd := e.n(n)
-		var flat style.Attr
-		switch x := e.ext[n]; {
-		case split != 0 && nd.base == split:
-			flat = l.splitFlat
-			// Its line shows with its face, and its segments, without the
-			// group's border, round as a button and a shade darker under
-			// the pointer; the action is as narrow as a toolbar's buttons.
-			Element{c: c, id: n, gen: nd.gen}.Group()
-			lead, trail := segmentCorners(e, n, 6)
-			for s := nd.first; s != 0; s = e.n(s).next {
-				sn := e.n(s)
-				look := l.splitLine
-				if sx := e.ext[s]; sx != nil && sx.role == RoleButton {
-					look = style.Of(l.splitSegment, trail)
-					if s == nd.first {
-						look = style.Of(l.splitSegment, lead, l.toolbarPad)
-					}
-				}
-				sn.base = e.styles.with(sn.base, look)
-				// The app's style over the toolbar's look.
-				e.setStyle(s, e.composeStyle(s))
-			}
-		case x == nil || x.role != RoleButton && x.role != RoleMenuButton || e.styles.get(nd.base).Background != style.Palette.Surface:
-			return
-		default:
-			flat = l.toolbarFlat
-			if p := e.styles.get(nd.base).Padding; p.Top == buttonPadY && p.Bottom == buttonPadY && p.Left == buttonPadX && p.Right == buttonPadX {
-				flat = style.Of(flat, l.toolbarPad)
-			}
-		}
-		f := e.styles.with(nd.base, flat)
-		styled := nd.style != nd.base
-		nd.base = f
-		if styled {
-			// The app's style over the toolbar's look.
-			e.setStyle(n, e.composeStyle(n))
-		} else {
-			e.setStyle(n, f)
-		}
-	})
 	el.OnKey(func(k KeyEvent) bool {
 		if k.Key == KeyTab && k.Mods&^Shift == 0 {
 			e.focusPast(id, k.Mods&Shift != 0)
@@ -165,13 +127,110 @@ func Toolbar(fn func()) Element {
 	return el
 }
 
-// toolbar is what a Toolbar keeps: its overflow button, more, and the
-// controls it hid, over, as they did not fit.
+// toolbar is what a Toolbar keeps: its overflow button, more, the
+// controls it hid, over, as they did not fit, and what ToolbarOverflow
+// adds to its menu, extra.
 type toolbar struct {
-	e    *engine
-	id   nodeID
-	more Element
-	over []hid
+	c     *Context
+	e     *engine
+	id    nodeID
+	more  Element
+	over  []hid
+	extra []func(m *Menu)
+}
+
+// ToolbarOverflow adds rows to the overflow menu of the Toolbar it is
+// made in: commands that belong in that menu rather than on the bar, as a
+// toolbar's secondary ones. build makes them as the menu opens, after the
+// controls that did not fit, set apart by a separator, and their OnClick
+// runs as they are chosen. The overflow button then shows even where
+// every control fits, taking its room on the bar.
+//
+//	ui.Toolbar(func() {
+//		ui.Button("Bold").OnClick(app.bold)
+//		ui.ToolbarOverflow(func(m *ui.Menu) {
+//			m.Item("Reset layout").OnClick(app.resetLayout)
+//		})
+//	})
+func ToolbarOverflow(build func(m *Menu)) {
+	c := cur()
+	e := c.e
+	for id := c.parent; id != 0; id = e.n(id).parent {
+		if x := e.ext[id]; x != nil {
+			if tb, ok := x.widget.(*toolbar); ok {
+				tb.extra = append(tb.extra, build)
+				return
+			}
+		}
+	}
+	panic("ui: ToolbarOverflow is made outside a Toolbar")
+}
+
+// toolbarMadeIn returns what flattens the buttons a Show, For or Dynamic
+// makes anew in a toolbar (engine.madeIn).
+func toolbarMadeIn(e *engine) func(nodeID) {
+	return func(group nodeID) {
+		for p := e.n(group).parent; p != 0; p = e.n(p).parent {
+			if x := e.ext[p]; x != nil {
+				if tb, ok := x.widget.(*toolbar); ok {
+					tb.flatten(group)
+					return
+				}
+			}
+		}
+	}
+}
+
+// flatten takes the face off the buttons and split buttons in top, as
+// the toolbar's look, under what the app styled.
+func (tb *toolbar) flatten(top nodeID) {
+	c, e, l := tb.c, tb.e, toolbarLooksOf()
+	var split uint32
+	if splitLooksMade != nil {
+		split = e.styles.styleID(splitLooksMade.group)
+	}
+	e.eachIn(top, func(n nodeID) {
+		nd := e.n(n)
+		var flat style.Attr
+		switch x := e.ext[n]; {
+		case split != 0 && nd.base == split:
+			flat = l.splitFlat
+			// Its line shows with its face, and its segments, without the
+			// group's border, round as a button and a shade darker under
+			// the pointer; the action is as narrow as a toolbar's buttons.
+			Element{c: c, id: n, gen: nd.gen}.Group()
+			lead, trail := segmentCorners(e, n, 6)
+			for s := nd.first; s != 0; s = e.n(s).next {
+				sn := e.n(s)
+				look := l.splitLine
+				if sx := e.ext[s]; sx != nil && (sx.role == RoleButton || sx.role == RoleMenuButton) {
+					look = style.Of(l.splitSegment, trail)
+					if s == nd.first {
+						look = style.Of(l.splitSegment, lead, l.toolbarPad)
+					}
+				}
+				sn.base = e.styles.with(sn.base, look)
+				// The app's style over the toolbar's look.
+				e.setStyle(s, e.composeStyle(s))
+			}
+		case x == nil || x.role != RoleButton && x.role != RoleMenuButton || e.styles.get(nd.base).Background != style.Palette.Surface:
+			return
+		default:
+			flat = l.toolbarFlat
+			if p := e.styles.get(nd.base).Padding; p.Top == buttonPadY && p.Bottom == buttonPadY && p.Left == buttonPadX && p.Right == buttonPadX {
+				flat = style.Of(flat, l.toolbarPad)
+			}
+		}
+		f := e.styles.with(nd.base, flat)
+		styled := nd.style != nd.base
+		nd.base = f
+		if styled {
+			// The app's style over the toolbar's look.
+			e.setStyle(n, e.composeStyle(n))
+		} else {
+			e.setStyle(n, f)
+		}
+	})
 }
 
 // hid is a control a toolbar hid: its node and the node's generation.
@@ -183,6 +242,34 @@ type hid struct {
 // hides reports whether the toolbar still hides h.
 func (tb *toolbar) hides(h hid) bool {
 	return tb.e.alive(h.id, h.gen) && tb.e.overHidden(h.id)
+}
+
+// overflowOf returns the overflow button of the toolbar that hid id, or
+// the control id is in, as it did not fit, while the button shows: 0 when
+// id is not in such a control, or is hidden besides.
+func (e *engine) overflowOf(id nodeID) nodeID {
+	for ; id != 0; id = e.n(id).parent {
+		n := e.n(id)
+		if n.flags&flagHidden == 0 {
+			continue
+		}
+		if !e.overHidden(id) {
+			return 0
+		}
+		for t := n.parent; t != 0; t = e.n(t).parent {
+			if x := e.ext[t]; x != nil {
+				if tb, ok := x.widget.(*toolbar); ok {
+					m := tb.more.node()
+					if m != 0 && e.shown(m) && slices.Contains(tb.over, hid{id, n.gen}) {
+						return m
+					}
+					return 0
+				}
+			}
+		}
+		return 0
+	}
+	return 0
 }
 
 // show shows again the controls the toolbar hid, and hides its overflow
@@ -225,6 +312,13 @@ func (tb *toolbar) measureContent(maxW, maxH float32) (float32, float32) {
 		if tb.hides(h) {
 			add(h.id)
 		}
+	}
+	if len(tb.extra) > 0 && more != 0 {
+		// The overflow button shows whatever fits.
+		cw, ch := e.measure(more, inf, maxH)
+		w += cw
+		h = max(h, ch)
+		n++
 	}
 	if n > 1 {
 		w += s.Gap * float32(n-1)
@@ -270,7 +364,7 @@ func (tb *toolbar) fit(iw, ih float32) {
 		total += w
 		kids, widths = append(kids, c), append(widths, w)
 	}
-	if total <= iw+0.5 {
+	if total <= iw+0.5 && len(tb.extra) == 0 {
 		return
 	}
 	mw, _ := e.measure(more, inf, ih)
@@ -325,6 +419,14 @@ func (tb *toolbar) menu(m *Menu) {
 			m.items = append(m.items[:n], append([]*MenuItem{{kind: platform.MenuItemSeparator}}, m.items[n:]...)...)
 		}
 		group = g
+	}
+	for _, build := range tb.extra {
+		n := len(m.items)
+		build(m)
+		if len(m.items) > n && n > 0 && m.items[n].kind != platform.MenuItemSeparator && m.items[n-1].kind != platform.MenuItemSeparator {
+			// The app's set apart from the controls.
+			m.items = append(m.items[:n], append([]*MenuItem{{kind: platform.MenuItemSeparator}}, m.items[n:]...)...)
+		}
 	}
 }
 

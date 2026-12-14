@@ -37,7 +37,7 @@ func TestExpandedLibraryRevealsToolbarDestinations(t *testing.T) {
 			if err := v.Click(tc.label); err != nil {
 				t.Fatal(err)
 			}
-			if b.libraryExpanded || b.navigation[b.index].kind != tc.want || b.loginHelp != (tc.label == "ログイン") {
+			if b.libraryExpanded != (tc.label == "ログイン") || b.navigation[b.index].kind != tc.want || b.loginHelp {
 				t.Fatalf("destination was hidden: expanded=%v route=%v login=%v", b.libraryExpanded, b.navigation[b.index], b.loginHelp)
 			}
 		})
@@ -104,5 +104,17 @@ func TestLibraryFiltersWithoutChangingSavedOrder(t *testing.T) {
 	}
 	if b.libraryExpanded {
 		t.Fatal("cannot leave wide view")
+	}
+}
+
+func TestLibraryFilterKeepsSnapshotAndSeparator(t *testing.T) {
+	items := []entry{{Title: "CAT", URL: home + "watch/sm9"}}
+	if got := filterLibrary(items, "cat\nhttps", ""); len(got) != 1 {
+		t.Fatal("lost multiline search across fields")
+	}
+	visible := filterLibrary(items, "", "")
+	items[0].Title = "edited"
+	if len(visible) != 1 || visible[0].Title != "CAT" {
+		t.Fatal("library callbacks changed the list snapshot")
 	}
 }

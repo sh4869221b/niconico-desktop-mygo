@@ -47,10 +47,10 @@ import (
 // Route.View shows: the layout stays, keeping its state, as they change
 // inside it.
 //
-// A page keeps its elements while it is near the one shown in the
-// history (ten pages either way), hidden: going back to one finds it
-// scrolled where it was, with what was typed, and the keyboard focus
-// where it was. Going to a page moves the focus into it, unless the focus
+// A page keeps its elements, hidden, while it is among the ten pages
+// nearest the one shown in the history, on both sides: going back to one
+// finds it scrolled where it was, with what was typed, and the keyboard
+// focus where it was. Going to a page moves the focus into it, unless the focus
 // is outside the router, as in a sidebar choosing the pages, where it
 // stays. Showing a page lays out and paints only the router's box.
 //
@@ -113,6 +113,10 @@ type Router struct {
 	// itself; keyed counts the keys of entries in it.
 	stacked, stackMoves bool
 	keyed               uint64
+	// step is the way the latest navigation went in the history, which
+	// PageSlide slides by: forward (Push, Forward, ReplaceForward) above 0,
+	// back below, and 0 in place (Replace).
+	step int
 }
 
 // PageTransition is how a Router's pages replace each other.
@@ -134,14 +138,32 @@ const (
 	// a photo of a grid growing into the photo's own page. Only elements
 	// the page makes as it comes match: a page kept in the history fades.
 	PageMatch
+	// PageSlide slides a page in from the right going forward in the
+	// history, whatever the paths, as from "/explore" to "/item/42", and
+	// out to the right going back, as a navigation stack does; a page
+	// replacing another fades in, unless ReplaceForward replaced it, which
+	// slides it in as Push does. Where the desktop asks for less motion,
+	// they all fade.
+	PageSlide
+	// PageSlideFade goes as PageSlide, but as Android's own activities
+	// do: the page in front comes in from 96 DIPs away as it fades in, the
+	// page under it moving 96 DIPs the other way, and goes back out the
+	// same way. A gesture going back slides as PageSlide, following the
+	// finger; Android's back key goes back with the fade.
+	PageSlideFade
 )
 
 // How long pages take to slide, to fade in, and to fade into each other.
 const (
-	slideTime = 250 * time.Millisecond
-	fadeTime  = 150 * time.Millisecond
-	matchTime = 300 * time.Millisecond
+	slideTime     = 250 * time.Millisecond
+	slideFadeTime = 450 * time.Millisecond
+	fadeTime      = 150 * time.Millisecond
+	matchTime     = 300 * time.Millisecond
 )
+
+// slideFadeDistance is how far PageSlideFade moves pages, in DIPs, as
+// Android's activity_open_enter and activity_close_exit do.
+const slideFadeDistance = 96
 
 // routeEntry is an entry of the history: a location of a page.
 type routeEntry struct {
@@ -289,6 +311,7 @@ func (r *Router) Push(target string) {
 		r.base += n
 	}
 	r.at = len(r.entries) - 1
+	r.step = 1
 	r.changed()
 	if browserHistory != nil {
 		browserHistory.pushed(r)
@@ -299,7 +322,15 @@ func (r *Router) Push(target string) {
 // entry of the history, as after a page moved: Back does not return to
 // the page replaced. The same path with another query is the same page,
 // keeping its elements, as a search page following what is typed.
-func (r *Router) Replace(target string) {
+func (r *Router) Replace(target string) { r.replace(target, 0) }
+
+// ReplaceForward is Replace that a PageSlide router slides in from the
+// right, as Push does, with the page replaced sliding away under it: a
+// page the history should not return from, as the first page after a
+// splash or a sign-in. Other transitions show it as Replace does.
+func (r *Router) ReplaceForward(target string) { r.replace(target, 1) }
+
+func (r *Router) replace(target string, step int) {
 	loc, p, ok := r.resolve(target)
 	if !ok || len(r.entries) > 0 && r.entries[r.at].loc == loc {
 		return
@@ -311,6 +342,7 @@ func (r *Router) Replace(target string) {
 		e.pages = r.shared(r.entries[r.at], p)
 		r.entries[r.at] = e
 	}
+	r.step = step
 	r.changed()
 	if browserHistory != nil {
 		browserHistory.replaced(r)
@@ -329,6 +361,7 @@ func (r *Router) Go(n int) {
 	r.current()
 	at := max(0, min(r.at+n, len(r.entries)-1))
 	if at != r.at {
+		r.step = at - r.at
 		if browserHistory != nil {
 			browserHistory.went(r, at-r.at)
 		}
@@ -579,6 +612,9 @@ type routeView struct {
 	// away first, and settle when it ends.
 	moving [2]*routePage
 	settle func()
+	// watch settles a transition when its animation is turned off while it
+	// runs; it stops when the transition does.
+	watch *FrameLoop
 	// gone is the page going away that no entry keeps, as one Replace
 	// replaced: dropped as its transition ends.
 	gone *routePage
@@ -739,6 +775,8 @@ func (v *routeView) update() {
 		old.frame.Hidden(true)
 		if swiped >= 0 {
 			// Shown at once: what the gesture posed stands as before.
+			e.setSlideLayer(old.frame.id, false, false)
+			e.setSlideLayer(pg.frame.id, false, false)
 			old.frame.baseStyle(pageStyle())
 			pg.frame.baseStyle(pageStyle())
 			v.stage.baseStyle(pageStyle())
@@ -815,18 +853,28 @@ func (v *routeView) transition(old, pg *routePage, from, to string, swiped float
 	dir := 0
 	if swiped >= 0 {
 		dir = -1
-	} else if r.Transition == PageAuto && !e.reduceMotion {
-		offset := 0
-		if v.parent != nil {
-			offset = v.parent.offset + v.parent.rest
-		}
-		a, b := segmentsOf(from), segmentsOf(to)
-		a, b = a[min(offset, len(a)):], b[min(offset, len(b)):]
-		switch {
-		case len(b) > len(a) && slices.Equal(b[:len(a)], a):
-			dir = 1
-		case len(a) > len(b) && slices.Equal(a[:len(b)], b):
-			dir = -1
+	} else if !e.reduceMotion {
+		switch r.Transition {
+		case PageAuto:
+			offset := 0
+			if v.parent != nil {
+				offset = v.parent.offset + v.parent.rest
+			}
+			a, b := segmentsOf(from), segmentsOf(to)
+			a, b = a[min(offset, len(a)):], b[min(offset, len(b)):]
+			switch {
+			case len(b) > len(a) && slices.Equal(b[:len(a)], a):
+				dir = 1
+			case len(a) > len(b) && slices.Equal(a[:len(b)], b):
+				dir = -1
+			}
+		case PageSlide, PageSlideFade:
+			switch {
+			case r.step > 0:
+				dir = 1
+			case r.step < 0:
+				dir = -1
+			}
 		}
 	}
 	if e.motion == nil {
@@ -847,6 +895,7 @@ func (v *routeView) transition(old, pg *routePage, from, to string, swiped float
 		e.animateWith(pg.frame.id, &from, &to, tr, anim)
 	}
 	fade := func(s cstyle) cstyle { s.Opacity = style.Frac(0); s.mark(sa.UOpacity); return s }
+	pages := [2]*routePage{old, pg}
 	switch {
 	case r.Transition == PageMatch && swiped < 0:
 		// The page going away fades out under the one coming, whose
@@ -859,32 +908,86 @@ func (v *routeView) transition(old, pg *routePage, from, to string, swiped float
 	case dir == 0:
 		// Across, the page fades in in place of the other, which goes at
 		// once: the two would blur into each other.
+		old.frame.Hidden(true)
 		move(pg, fade(pageSt), pageSt)
-		return false
+		pages[0] = nil
 	default:
 		// The page going away and the one coming: the one in front in
-		// the history slides over the other, which moves less.
+		// the history slides over the other, which moves less. Cache
+		// each page in a temporary GPU layer while it translates so
+		// rounded clip masks inside are not re-rasterized every frame.
 		upper, lower, at := v.slide()
+		e.setSlideLayer(old.frame.id, true, true)
+		e.setSlideLayer(pg.frame.id, true, false)
+		// How far the page in front and the one under it go, in percent
+		// of their width; out of sight, the one in front fades.
+		far, under, out := float32(100), float32(-30), func(s cstyle) cstyle { return s }
+		if r.Transition == PageSlideFade && swiped <= 0 {
+			// In DIPs, as Android's activities. Its back key comes as a
+			// gesture that never moved: it fades too.
+			side := float32(1)
+			if e.rtlAt(v.stage.id) {
+				side = -1
+			}
+			at = func(s cstyle, x float32) cstyle { s.Pose.X = x * side; s.mark(sa.UPoseX); return s }
+			far, under, out = slideFadeDistance, -slideFadeDistance, fade
+		}
 		if dir > 0 {
 			front(pg)
-			move(old, lower, at(lower, -30))
-			move(pg, at(upper, 100), upper)
+			move(old, lower, at(lower, under))
+			move(pg, out(at(upper, far)), upper)
 		} else {
 			front(old)
 			// From where a gesture left them.
 			s := max(swiped, 0)
-			move(old, at(upper, 100*s), at(upper, 100))
-			move(pg, at(lower, -30*(1-s)), lower)
+			move(old, at(upper, far*s), out(at(upper, far)))
+			move(pg, at(lower, under*(1-s)), lower)
 		}
 	}
-	v.moving = [2]*routePage{old, pg}
-	e.inertRoots = append(e.inertRoots, old.frame.id)
+	v.moving = pages
+	if pages[0] != nil {
+		e.inertRoots = append(e.inertRoots, old.frame.id)
+	}
 	d := anim.Duration
 	if d <= 0 {
 		d = anim.Spring.SettleTime()
 	}
-	v.settle = e.schedule(d+anim.Delay, v.done)
+	v.settle = e.settleAfter(d+anim.Delay, v.done)
+	v.watch = newFrameLoop(e, func(Frame) bool {
+		if v.settle == nil {
+			return false
+		}
+		if r.Transition == PageNone || e.instant || e.reduceMotion && dir != 0 {
+			v.done()
+			return false
+		}
+		return true
+	})
+	v.watch.Start()
 	return true
+}
+
+// settleAfter runs done once d has passed, the time of a transition the
+// caller just started, and returns a function cancelling it. Started
+// outside a frame, its tracks advance at most a frame in the first one
+// (track.latchStart), which can come later: the time moves with them.
+func (e *engine) settleAfter(d time.Duration, done func()) (cancel func()) {
+	fired := false
+	run := func() { fired = true; done() }
+	stop := e.schedule(d, run)
+	if e.inFrame {
+		return stop
+	}
+	start, first := e.clock(), e.frameInterval()
+	watch := newFrameLoop(e, func(f Frame) bool {
+		if excess := f.Now.Sub(start) - first; excess > 0 && !fired {
+			stop()
+			stop = e.schedule(start.Add(excess+d).Sub(e.clock()), run)
+		}
+		return false
+	})
+	watch.Start()
+	return func() { stop(); watch.Stop() }
 }
 
 // slide readies the stage for a page sliding over another, and returns
@@ -908,6 +1011,10 @@ func (v *routeView) slide() (upper, lower cstyle, at func(cstyle, float32) cstyl
 // done ends the transition going on, if any: the page going away hides,
 // and the one shown stands in the stage as it did before.
 func (v *routeView) done() {
+	if v.watch != nil {
+		v.watch.Stop()
+		v.watch = nil
+	}
 	if v.settle != nil {
 		v.settle()
 		v.settle = nil
@@ -926,6 +1033,7 @@ func (v *routeView) done() {
 		if e.n(pg.frame.id).flags&flagMoving != 0 {
 			e.stopMotion(pg.frame.id)
 		}
+		e.setSlideLayer(pg.frame.id, false, false)
 		pg.frame.baseStyle(pageStyle())
 		if i == 0 && pg.id != v.shown {
 			pg.frame.Hidden(true)
@@ -953,6 +1061,11 @@ func (r *Router) animation(dir int) Animation {
 	}
 	if dir == 0 {
 		return Animation{Duration: fadeTime, Ease: EaseOut}
+	}
+	if r.Transition == PageSlideFade {
+		// Material 3's emphasized easing, as Jetpack Compose draws
+		// Android's fast_out_extra_slow_in.
+		return Animation{Duration: slideFadeTime, Ease: CubicBezier(0.2, 0, 0, 1)}
 	}
 	return Animation{Duration: slideTime, Ease: EaseOut}
 }
@@ -1018,6 +1131,7 @@ func (v *routeView) drop(pg *routePage) {
 	pg.owner.Dispose()
 	if pg.frame.Valid() {
 		e := v.c.e
+		e.setSlideLayer(pg.frame.id, false, false)
 		// Inert while it went, its id is another's once it is gone.
 		e.inertRoots = slices.DeleteFunc(e.inertRoots, func(id nodeID) bool { return id == pg.frame.id })
 		e.remove(pg.frame.id)

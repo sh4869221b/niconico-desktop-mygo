@@ -450,7 +450,7 @@ func (b *docBase) resolveConflict(path string) error {
 		_, err := b.write(path, writeOverwrite)
 		return err
 	case revertAt:
-		return b.reload(path)
+		return b.reload()
 	}
 	return ErrCanceled
 }
@@ -539,8 +539,16 @@ func (b *docBase) rename(name string) error {
 			return fmt.Errorf("mygo: invalid file name %q", name)
 		}
 		target = filepath.Join(filepath.Dir(path), name)
-		if _, err := os.Lstat(target); err == nil {
-			return fmt.Errorf("mygo: %s already exists", target)
+		if target == path {
+			return nil
+		}
+		// A name that differs only in case finds the document's own file
+		// on a disk that ignores case (macOS's, Windows'): renaming to it
+		// changes the case.
+		if st, err := os.Lstat(target); err == nil {
+			if cur, err := os.Lstat(path); err != nil || !os.SameFile(st, cur) {
+				return fmt.Errorf("mygo: %s already exists", target)
+			}
 		}
 	}
 	return b.relocate(target)
@@ -642,7 +650,7 @@ func (b *docBase) revert() error {
 	if err != nil || r.Button != 0 {
 		return ErrCanceled
 	}
-	return b.reload(s.Path)
+	return b.reload()
 }
 
 // showDocumentError tells the user what went wrong.

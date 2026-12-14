@@ -183,6 +183,10 @@ func TestNativeCommentDemandKeepsExplicitRetryAndRejectsReplacedAttempts(t *test
 }
 
 func nativeCommentDemandFixture(t *testing.T, dir string) (*browser, *playerWindow, *nativePlayer, func(), func() int) {
+	return nativeCommentDemandWithData(t, dir, `{"meta":{"status":200},"data":{"threads":[{"comments":[{"body":"Synthetic","vposMs":12000}]}]}}`)
+}
+
+func nativeCommentDemandWithData(t *testing.T, dir, data string) (*browser, *playerWindow, *nativePlayer, func(), func() int) {
 	t.Helper()
 	s, err := testNativePlaybackStream()
 	if err != nil {
@@ -199,7 +203,7 @@ func nativeCommentDemandFixture(t *testing.T, dir string) (*browser, *playerWind
 			return nil, fmt.Errorf("unexpected fixture request")
 		}
 		requests++
-		return testResponse(200, `{"meta":{"status":200},"data":{"threads":[{"comments":[{"body":"Synthetic","vposMs":12000}]}]}}`), nil
+		return testResponse(200, data), nil
 	})
 	queue := make(chan func(), 4)
 	r := routeFor(home + "watch/sm9")
@@ -222,4 +226,57 @@ func nativeCommentDemandFixture(t *testing.T, dir string) (*browser, *playerWind
 			}
 		}
 	}, func() int { return requests }
+}
+
+func TestNativeCommentBurstFromPlayerToggle(t *testing.T) {
+	dir := t.TempDir()
+	data := commentReplayJSON(nativeCommentLimit+3, 40, 112, "Unique")
+	tagBackSynctest(t, func(t *testing.T) {
+		b, p, n, pump, requests := nativeCommentDemandWithData(t, dir, data)
+		n.metadataWatch.Video.ID = "sm9"
+		b.nativeDisplay = nativeDisplayPreferences{Danmaku: "hide", HideComments: true}
+		n.stream.Pause()
+		view := ui.NewTester(func() { b.drawPlayer(p) }, 1280, 720)
+		pump()
+		if requests() != 0 {
+			t.Fatal("loaded hidden comments")
+		}
+		for _, toggle := range []string{"弾幕を表示", "コメント一覧"} {
+			if err := view.Click(toggle); err != nil {
+				t.Fatal(err)
+			}
+			pump()
+			view.Frame()
+			if requests() != 1 || !n.stream.Paused() || n.stream.Position() != 0 ||
+				len(n.commentRows) != nativeCommentLimit || len(n.comments) != nativeCommentLimit ||
+				len(n.danmaku.active) != 133 {
+				t.Fatalf("%s: requests=%d rows=%d cues=%d active=%d at %v", toggle, requests(),
+					len(n.commentRows), len(n.comments), len(n.danmaku.active), n.stream.Position())
+			}
+		}
+		if n.allComments[0].Commands != nil || n.allComments[0].Body != "弾幕テスト 0000！\n　歌詞" ||
+			n.allComments[1].Body != "弾幕テスト 0003！" || n.allComments[0].author.ID != "1" {
+			t.Fatal("the player lost the original tie order, body or author")
+		}
+		for _, visible := range []bool{false, true} {
+			if err := view.Click("弾幕を表示"); err != nil {
+				t.Fatal(err)
+			}
+			pump()
+			view.Frame()
+			if n.showComments != visible || !n.stream.Paused() || n.stream.Position() != 0 ||
+				requests() != 1 || len(n.danmaku.active) != 133 || len(n.danmaku.layouts) != 133 {
+				t.Fatal("toggling the overlay disturbed paused playback or reloaded comments")
+			}
+			for i, layout := range n.danmaku.layouts {
+				item := n.danmaku.active[i]
+				// A moving cue exactly at its start is still to the
+				// right of the viewport and needs no painted layout.
+				painted := visible && (item.style.position != scrollComment || item.start < 0)
+				if !visible && layout != (ui.LabelLayout{}) || painted && layout == (ui.LabelLayout{}) {
+					t.Fatalf("unexpected layout at index %d, visible=%t, start=%d", i, visible, item.start)
+				}
+			}
+		}
+	})
 }

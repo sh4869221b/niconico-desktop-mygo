@@ -22,11 +22,13 @@ import (
 // WebKitWebView.
 
 func (w *window) LoadURL(url string) {
+	w.tlsRetry = ""
 	w.programmatic = true
 	webkitWebViewLoadURI(w.web, cs(url))
 }
 
 func (w *window) LoadHTML(html, baseURL string) {
+	w.tlsRetry = ""
 	w.programmatic = true
 	webkitWebViewLoadHTML(w.web, cs(html), optCS(baseURL))
 }
@@ -338,6 +340,15 @@ func (w *window) IsAudioMuted() bool {
 	return webkitWebViewGetIsMuted != nil && webkitWebViewGetIsMuted(w.web)
 }
 
+// SetMemoryTarget does nothing: WebKitGTK's memory pressure settings are
+// its web contexts', set as they are made, not a page's.
+func (w *window) SetMemoryTarget(platform.MemoryTarget) {}
+
+// Suspend can't: WebKitGTK has no API to suspend a page.
+func (w *window) Suspend(cb func(error)) { cb(platform.ErrUnsupported) }
+func (w *window) Resume()                {}
+func (w *window) IsSuspended() bool      { return false }
+
 // captureProperties are the web view's properties of its capture, by
 // platform.CaptureKind (WebKitGTK 2.34+). Their values are
 // WebKitMediaCaptureState's, none, active and muted, as
@@ -449,7 +460,7 @@ func (w *window) decideResponse(decision ptr) bool {
 		return false
 	}
 	scheme, _, _ := strings.Cut(uri, ":")
-	if w.b.schemes[strings.ToLower(scheme)] {
+	if w.schemesFor()[strings.ToLower(scheme)] {
 		webkitPolicyDecisionIgnore(decision)
 		w.h.SchemeDownload(uri)
 		return true
@@ -585,6 +596,7 @@ func initWebCallbacks() {
 		case 0: // WEBKIT_LOAD_STARTED
 			w.h.NavigationStarted(w.URL())
 		case 2: // WEBKIT_LOAD_COMMITTED
+			w.canceledLoads = 0
 			w.h.NavigationCommitted(w.URL())
 		case 3: // WEBKIT_LOAD_FINISHED
 			w.h.LoadFinished()
@@ -600,6 +612,10 @@ func initWebCallbacks() {
 		// are not failures.
 		if code == 302 || code == 102 {
 			return false
+		}
+		if w.canceledWithPreconnect(goStr(uri), field[uint32](gerr, 0), code) {
+			w.loadAgain(goStr(uri))
+			return true
 		}
 		w.h.LoadFailed(goStr(uri), int(code), goStr(field[ptr](gerr, 8)))
 		return false

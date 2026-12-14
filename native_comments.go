@@ -41,31 +41,69 @@ func (f *commentFollow) row(at time.Duration, comments []timedComment, rows []in
 
 // Rebuild both views only when the comment response or the local NG list changes.
 func (n *nativePlayer) applyCommentNG(blocked map[commentAuthor]bool) {
-	n.commentRows = n.commentRows[:0]
-	for i, row := range n.allComments {
-		if !blocked[row.author] {
-			n.commentRows = append(n.commentRows, i)
+	n.cancelStartMetrics()
+	n.filterCommentNG(blocked)
+}
+
+func (n *nativePlayer) filterCommentNG(blocked map[commentAuthor]bool) {
+	// A single NG entry can be compared directly.
+	var single commentAuthor
+	var enabled bool
+	if len(blocked) == 1 {
+		for author, on := range blocked {
+			single, enabled = author, on
+		}
+	}
+	isBlocked := func(a commentAuthor) bool {
+		if len(blocked) == 1 {
+			return enabled && a == single
+		}
+		return blocked[a]
+	}
+	// The list and the overlay have different orders. Mark the hidden
+	// rows once so the overlay never hashes an author a second time.
+	var hidden [(nativeCommentLimit + 63) / 64]uint64
+	n.commentRows = slices.Grow(n.commentRows[:0], len(n.allComments))
+	if len(blocked) == 0 {
+		n.commentRows = n.commentRows[:len(n.allComments)]
+		for i := range n.commentRows {
+			n.commentRows[i] = i
+		}
+	} else {
+		for i := range n.allComments {
+			if !isBlocked(n.allComments[i].author) {
+				n.commentRows = append(n.commentRows, i)
+			} else {
+				hidden[i/64] |= 1 << (i % 64)
+			}
 		}
 	}
 	// The overlay reads the source cues directly when nothing is blocked.
 	// Only the separate buffer can be overwritten by a later NG edit.
-	if len(blocked) == 0 {
+	if len(n.commentRows) == len(n.allComments) {
 		n.filteredCues = nil
 		n.comments = n.allCues
 	} else {
-		filtered := n.filteredCues[:0]
-		for _, cue := range n.allCues {
-			if !blocked[cue.author] {
-				filtered = append(filtered, cue)
+		filtered := slices.Grow(n.filteredCues[:0], len(n.commentRows))
+		// Copy whole surviving runs between blocked authors.
+		start := 0
+		for i := range n.allCues {
+			if j := n.allCues[i].row; hidden[j/64]&(1<<(j%64)) != 0 {
+				filtered = append(filtered, n.allCues[start:i]...)
+				start = i + 1
 			}
 		}
+		filtered = append(filtered, n.allCues[start:]...)
 		if len(filtered) < len(n.filteredCues) {
 			clear(n.filteredCues[len(filtered):])
 		}
 		n.filteredCues, n.comments = filtered, filtered
 	}
-	n.danmaku.prewarm.reset()
-	n.danmaku.cuesChanged = true
+	if !n.showComments || len(n.comments) == 0 {
+		n.danmaku.invalidateLayout()
+	} else {
+		n.danmaku.rebuildLanes()
+	}
 	if n.danmakuRevision != nil {
 		n.danmakuRevision.Set(n.danmakuRevision.Peek() + 1)
 	}
@@ -281,11 +319,11 @@ func (b *browser) drawCommentPanel(n *nativePlayer, position func() time.Duratio
 				b.submitCommentNGEdit(n, commentNGEdit{row.author, true})
 			})
 		}).Children(func() {
-			label := formatPlaybackTime(time.Duration(row.VposMs) * time.Millisecond)
+			label, action := n.commentTime(row.VposMs)
 			ui.Show(func() bool { return row.VposMs == group.Get() }, func() {
 				ui.Text("▶").Label("現在のコメント")
 			})
-			ui.Button(label).Key("comment-time").Label(label + "へ移動").Tooltip("このコメントの時刻へ移動（一時停止は保持）").Disabled(n.stream == nil).OnClick(func() {
+			ui.Button(label).Key("comment-time").Label(action).Tooltip("このコメントの時刻へ移動（一時停止は保持）").Disabled(n.stream == nil).OnClick(func() {
 				n.seek(time.Duration(row.VposMs)*time.Millisecond, "comment")
 			})
 			ui.Text(row.Body).Style(s.Grow(1), s.MinWidth(0))
@@ -368,7 +406,25 @@ func (n *nativePlayer) setManualCommentFollow(manual bool) {
 	if n.commentManual != nil {
 		n.commentManual.Set(manual)
 	}
+}
 
+type commentTime struct {
+	second        int64
+	label, action string
+}
+
+// The visible rows reuse the same time button and accessible label
+// over many frames. Cache only their displayed whole seconds. Seeking
+// always uses the original millisecond position.
+func (n *nativePlayer) commentTime(ms int64) (string, string) {
+	second := max(ms, 0) / 1000
+	item := &n.commentTimes[second%int64(len(n.commentTimes))]
+	if item.second != second || item.label == "" {
+		item.second = second
+		item.label = formatPlaybackTime(time.Duration(second) * time.Second)
+		item.action = item.label + "へ移動"
+	}
+	return item.label, item.action
 }
 
 func reachedCommentGroup(at time.Duration, comments []timedComment, rows []int) int64 {

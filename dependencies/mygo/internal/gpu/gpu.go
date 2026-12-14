@@ -287,6 +287,10 @@ type Builder struct {
 	GeneralFill, NoClipSkip bool
 	// ClipSkip enables the clip-coverage flag understood by the Metal shader.
 	ClipSkip bool
+	// NoShareClips keeps each clip's scissor rectangle for the batches of
+	// what it holds, where sharedScissor would give them the frame's, for
+	// tests and measurements that compare the two.
+	NoShareClips bool
 	// NoJoin keeps the batches of each class apart, however small (see
 	// joinLast), for tests and measurements that compare the two.
 	NoJoin bool
@@ -332,7 +336,9 @@ type Builder struct {
 	corners      scene.ClipCorners
 	pushes       []int
 	clipShapes   []scene.ClipShape
+	maskShapes   []scene.ClipShape
 	maskSlots    []clipMaskSlot
+	sharedMasks  bool
 	maskUsed     int
 	frame        uint64
 	imageTexture func(*scene.Image) uintptr
@@ -448,6 +454,15 @@ type clip struct {
 	// maskArea are the frame pixels the clip's mask covers, with
 	// maskTexture.
 	maskArea image.Rectangle
+	// A rectangular axial gradient may use a one-dimensional texture.
+	gradientTexture uintptr
+	gradientArea    [4]float32
+	gradientTried   bool
+	// scaled and scaledRect are the transform and rectangle a clip was
+	// pushed with when its shape folds a scale into its rectangle
+	// (scene.MovedClipOp): drawing under the same transform shares them.
+	scaled     scene.Affine
+	scaledRect scene.Rect
 }
 
 // pushed returns the clip that op (an OpPushClip) of s makes within top,
@@ -461,7 +476,12 @@ func (b *Builder) pushed(s *scene.Scene, top *clip, op *scene.Op, i int) clip {
 	// and those inside it, with a mask of the clips, as a clip reaching
 	// into the rounded corners of one around it, which is then masked too
 	// (markEnclosing).
-	c := clip{rect: rect, radii: scene.Corners(rect, op.Radii, op.Continuous), bounds: bounds, shape: shape, maskSlot: -1}
+	c := clip{rect: rect, radii: scene.Corners(rect, shape.Radii, shape.Continuous), bounds: bounds, shape: shape, maskSlot: -1}
+	if !transform.Set && op.Transform.Set {
+		if _, _, moved := op.Transform.Translation(); !moved {
+			c.scaled, c.scaledRect = op.Transform, op.Rect
+		}
+	}
 	c.moved = top.moved || transform.Set
 	c.masks = top.masks || shape.Masks()
 	c.masked = c.moved || c.masks || b.cuts[i] || b.encloses[i] && (top.masked || c.radii != [4]float32{})
@@ -487,7 +507,9 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 	b.markEnclosing(s)
 	b.imageTexture = image
 	b.maskUsed = 0
-	b.frame++
+	if !b.sharedMasks {
+		b.frame++
+	}
 	b.clipShapes = b.clipShapes[:0]
 	b.startReplay(s)
 	b.Replayed = 0
@@ -500,8 +522,13 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 	everything := scene.Rect{X: -1e6, Y: -1e6, W: 2e6, H: 2e6}
 	b.stack = append(b.stack[:0], clip{rect: everything, bounds: scene.Rect{W: float32(s.Width), H: float32(s.Height)},
 		scissor: Scissor{0, 0, int32(s.Width), int32(s.Height)}})
-	b.planCull(s)
-	b.OpStart = b.OpStart[:0]
+	// On a sudden burst avoid repeatedly growing and copying a buffer
+	// of large instances. Leave room for other ops, at most a quarter
+	// extra. A missed estimate only grows the slice in the usual way.
+	if n := b.planCull(s); n > max(256, cap(b.Instances)) && (s.MaskAtlas != nil || s.ColorAtlas != nil) {
+		b.Instances = make([]Instance, 0, n+min(n/4, len(s.Ops)))
+	}
+	b.OpStart = slices.Grow(b.OpStart[:0], len(s.Ops)+1)
 	for i := 0; i < len(s.Ops); i++ {
 		if b.rp.valid {
 			// A run of ops as they were, replayed at once.
@@ -662,7 +689,7 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 				in.Clip, in.ClipRadii = plain.Clip, plain.ClipRadii
 				b.preparedMask = plainMask
 				class, continuous := b.classOf(in)
-				b.batchLast(0, plainScissor, class, continuous)
+				b.batchLast(0, b.sharedScissor(in, op.Transform, plainScissor), class, continuous)
 			}
 		case scene.OpEffect:
 			if !op.Rect.Empty() && int(op.Start) < len(s.Effects) && s.Effects[op.Start].Effect != nil {
@@ -730,7 +757,9 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 	b.OpStart = append(b.OpStart, int32(len(b.Instances)))
 	b.endReplay()
 	b.joinLast()
-	b.dropIdleMasks(idleMaskBytes)
+	if !b.sharedMasks {
+		b.dropIdleMasks(idleMaskBytes)
+	}
 	b.imageTexture = nil
 	return s
 }
@@ -896,6 +925,22 @@ func (b *Builder) markEnclosing(s *scene.Scene) {
 // Release frees the retained clipping resources and instance buffers.
 func (b *Builder) Release() { *b = Builder{} }
 
+// ShareMasks borrows from's clip mask cache for an offscreen Build pass on the
+// same frame so canvas layers reuse clip masks already rasterized by the main
+// scene (and vice versa). Call ReturnMasks after Build completes.
+func (b *Builder) ShareMasks(from *Builder) {
+	b.maskSlots = from.maskSlots
+	b.frame = from.frame + 1
+	b.sharedMasks = true
+}
+
+// ReturnMasks returns the borrowed clip mask cache to to after Build.
+func (b *Builder) ReturnMasks(to *Builder) {
+	to.maskSlots = b.maskSlots
+	b.maskSlots = nil
+	b.sharedMasks = false
+}
+
 // add appends an instance within the current clip, starting a batch when
 // the scissor rectangle or the image changes, or after an effect's.
 func (b *Builder) add(in Instance, image uintptr, m scene.Affine) {
@@ -907,8 +952,9 @@ func (b *Builder) add(in Instance, image uintptr, m scene.Affine) {
 		b.markFill(&in, m, cur)
 	}
 	class, continuous := b.classOf(&in)
+	sc := b.sharedScissor(&in, m, b.batchScissor(cur))
 	b.Instances = append(b.Instances, in)
-	b.batchLast(image, b.batchScissor(cur), class, continuous)
+	b.batchLast(image, sc, class, continuous)
 }
 
 // batchLast puts the last instance of b.Instances, prepared within the
@@ -1089,6 +1135,61 @@ func (b *Builder) batchScissor(cur *clip) Scissor {
 		return b.splitScissor
 	}
 	return cur.scissor
+}
+
+// shareMax is the most pixels, in the frame, that an instance's quad may
+// reach beyond its clip's scissor rectangle for sharedScissor to draw it
+// with the frame's: as shadowSplitMin, about what a draw call costs.
+const shareMax = shadowSplitMin
+
+// sharedScissor returns the scissor rectangle of the batch of in, an
+// instance prepared within the current clip under m: sc, its clip's, or
+// the frame's, when sc would cut nothing that the shader doesn't. A batch
+// ends where its scissor rectangle changes,
+// and each clip's is its own, so nested clips (a cell, its caption and its
+// value, in each of the cells of a card) would draw a call each, and
+// interleaved with what lies between them, a call per op (#3404). The
+// shaders cut the clip they are given, in.Clip, and the scissor rectangle
+// the clips around it; a clip that is not masked and lies within those
+// around it, as an inner clip usually does, leaves its scissor rectangle
+// nothing to cut. In the frame's scissor rectangle the pixels are then the
+// same: a square or circular corner (as a rectangle, sdRoundRect) covers
+// nothing of a pixel beyond its rectangle's, which the clip's scissor
+// rectangle holds, while continuous ones (contCoverage) antialias by a
+// gradient that reaches a little farther. A mask (Transform1.w 1 or 2) cuts
+// by its texture, within its area. The frame's rectangle has the GPU
+// shade the fragments of the quad beyond the clip's too, at no coverage:
+// only where they are few (shareMax), as a label's within its row, not a
+// list's content scrolled in its viewport.
+func (b *Builder) sharedScissor(in *Instance, m scene.Affine, sc Scissor) Scissor {
+	frame := b.stack[0].scissor
+	if sc == frame || b.split || b.NoShareClips || b.preparedMask != 0 || in.Transform1[3] == 1 || in.Transform1[3] == 2 ||
+		continuous(in.ClipRadii) {
+		return sc
+	}
+	c := in.Clip
+	if c[2] <= 0 || c[3] <= 0 || float64(c[0]) < float64(sc.Left) || float64(c[1]) < float64(sc.Top) ||
+		float64(c[0])+float64(c[2]) > float64(sc.Right) || float64(c[1])+float64(c[3]) > float64(sc.Bottom) {
+		return sc
+	}
+	// The pixels of the quad, as the vertex shader grows it, and those a
+	// transform's pixel of reach adds.
+	e := float32(0)
+	if k := in.Params[0]; k < 0.5 || k > 5.5 {
+		e = 1
+	} else if k < 1.5 {
+		e = 3*in.Params[2] + 1
+	}
+	r := m.Bounds(scene.Rect{X: in.Rect[0] - e, Y: in.Rect[1] - e, W: in.Rect[2] + 2*e, H: in.Rect[3] + 2*e})
+	if m.Set {
+		r = scene.Rect{X: r.X - 2, Y: r.Y - 2, W: r.W + 4, H: r.H + 4}
+	}
+	quad := Scissor{int32(math.Floor(float64(max(r.X, -1e6)))), int32(math.Floor(float64(max(r.Y, -1e6)))),
+		int32(math.Ceil(float64(min(r.X+r.W, 1e6)))), int32(math.Ceil(float64(min(r.Y+r.H, 1e6))))}.intersect(frame)
+	if quad.area()-quad.intersect(sc).area() > shareMax {
+		return sc
+	}
+	return frame
 }
 
 // opaqueMin is the area, in pixels, below which a fill is not drawn as an

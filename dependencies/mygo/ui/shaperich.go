@@ -8,6 +8,35 @@ import (
 	"github.com/egoist/mygo/style"
 )
 
+// TextLayout is text laid out by ShapeText, ShapeRichText and
+// ShapeRichTextWith, which Painter.Text, TextColored and TextSpans paint:
+// a control that paints its own text keeps one in a field from draw to
+// draw, shaping anew only when its text, style or width changes. Its
+// fields are Runes, Lines (each with its box, baseline and glyphs), the
+// Width of its longest line, its Height, and Truncated, set when the
+// lines were cut. Layouts are cached and shared: read one, never change
+// it.
+//
+// Its methods (go doc github.com/egoist/mygo/internal/text.Layout tells
+// more), whose rectangles have the fields X, Y, W and H:
+//
+//	Caret(index) (x, y, h)              the caret before rune index: its x, its line's top and height
+//	CaretAt(p) (x, y, h)                the caret at a TextCaretPosition, at the edge it says
+//	CaretLine(p) int                    the line the caret at p shows on
+//	LineAt(index) int                   the line holding rune index
+//	IndexAt(x, y) int                   the rune index of the caret nearest (x, y)
+//	PositionAt(x, y) TextCaretPosition  the caret nearest (x, y), with its edge
+//	MoveCaret(p, direction)             the caret a grapheme left (negative) or right of p
+//	PreviousBoundary(index) int         the grapheme boundary before rune index
+//	NextBoundary(index) int             the grapheme boundary after rune index
+//	Selection(start, end)               the rectangles of the runes from start to end
+//	SelectionOn(start, end, on)         Selection, with the newline after the text when on
+//	SelectionVisual(start, end, on)     SelectionOn, a rectangle per visual run of bidi text
+//	AppendSelection(dst, start, end, on) SelectionVisual, appended to dst
+//	SelectionRanges(a, b) []RuneRange   the ranges a selection between two carets holds
+//	EnablePaddedCarets()                for MyGo's own layouts, not those ShapeText returns
+type TextLayout = text.Layout
+
 // The geometry of text laid out by ShapeText and ShapeRichText, for a
 // control with text of its own (TextInputClient): offsets count runes.
 
@@ -67,6 +96,9 @@ type TextShape struct {
 	NoBreakWords bool
 	// Balance and Pretty wrap lines as s.Balance and s.Pretty do.
 	Balance, Pretty bool
+	// BreakAll breaks lines between any two graphemes, within words too, as
+	// s.BreakAll does.
+	BreakAll bool
 }
 
 // ShapeRichText lays spans out as ShapeText lays a string, wrapping at
@@ -75,7 +107,7 @@ type TextShape struct {
 // paints rich text of its own: a rich text editor's paragraphs. Paint it
 // with Painter.TextSpans, with its spans' colors and decorations, or
 // Painter.TextColored, with colors by rune.
-func ShapeRichText(spans []Span, st style.Attr, width float32) *text.Layout {
+func ShapeRichText(spans []Span, st style.Attr, width float32) *TextLayout {
 	return ShapeRichTextWith(spans, st, TextShape{Width: width})
 }
 
@@ -84,7 +116,18 @@ func ShapeRichText(spans []Span, st style.Attr, width float32) *text.Layout {
 //
 //	l := ui.ShapeRichTextWith(spans, s.Of(s.FontSize(17), s.LineHeight(1.5)),
 //		ui.TextShape{Width: column, Justify: true, Indent: 17 * 1.2})
-func ShapeRichTextWith(spans []Span, st style.Attr, shape TextShape) *text.Layout {
+func ShapeRichTextWith(spans []Span, st style.Attr, shape TextShape) *TextLayout {
+	look := resolved(st)
+	ts := text.Style{Lang: shape.Language, Family: look.Font, Size: look.FontSize, Weight: int(look.FontWeight), Italic: look.Italic,
+		LineHeight: look.LineHeight, LetterSpacing: look.LetterSpacing, Features: look.FontFeatures}
+	if ts.Size == 0 {
+		ts.Size = defaultFontSize()
+	}
+	return shapeRich(text.Shared(), spans, ts, shape)
+}
+
+// shapeRich lays spans out in sys, over the text style ts, as shape says.
+func shapeRich(sys *text.System, spans []Span, ts text.Style, shape TextShape) *text.Layout {
 	var b strings.Builder
 	var runs []text.Span
 	end := 0
@@ -100,21 +143,17 @@ func ShapeRichTextWith(spans []Span, st style.Attr, shape TextShape) *text.Layou
 			runs = append(runs, run)
 		}
 	}
-	look := resolved(st)
-	ts := text.Style{Lang: shape.Language, Family: look.Font, Size: look.FontSize, Weight: int(look.FontWeight), Italic: look.Italic,
-		LineHeight: look.LineHeight, LetterSpacing: look.LetterSpacing, Features: look.FontFeatures}
-	if ts.Size == 0 {
-		ts.Size = defaultFontSize()
-	}
-	sys := text.Shared()
 	if shape.Justify {
 		sys.UseJustify()
 	}
 	if shape.Pretty {
 		sys.UsePretty()
 	}
+	if shape.BreakAll {
+		sys.UseBreakAll()
+	}
 	p := text.Params{Text: b.String(), Style: ts, Width: shape.Width, KeepSpaces: true, RTL: shape.RTL,
-		Justify: shape.Justify, Indent: shape.Indent, NoBreakWords: shape.NoBreakWords, Balance: shape.Balance, Pretty: shape.Pretty}
+		Justify: shape.Justify, Indent: shape.Indent, NoBreakWords: shape.NoBreakWords, Balance: shape.Balance, Pretty: shape.Pretty, BreakAll: shape.BreakAll}
 	if len(runs) > 1 || len(runs) == 1 && !sameFont(runs[0], text.Span{End: runs[0].End}) {
 		p.Spans = text.EncodeSpans(runs)
 	}

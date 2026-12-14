@@ -35,6 +35,8 @@ type browser struct {
 	surface             *ui.Signal[browseSurface]
 	settingsOpen        *ui.Signal[bool]
 
+	loginWindowPending            bool
+	loginWindow                   *loginWindow
 	themeCache                    appThemeCache
 	win                           *mygo.Window
 	web                           *mygo.WebView
@@ -123,6 +125,8 @@ type browser struct {
 	announcedResultEpoch         uint64
 	nativeDisplay                nativeDisplayPreferences
 	nativeDisplayNotice          string
+	danmakuFontSize              danmakuFontSize
+	danmakuFontNotice            string
 	nativeMuted                  bool
 	nativeAudioNotice            string
 	nativeAudioSaves             *nativeAudioSaver
@@ -140,19 +144,29 @@ type browser struct {
 
 func main() {
 	mygo.App.SetName(appName)
-	b := &browser{index: -1, showLibrary: true}
+	// Read local files while MyGo initializes its platform backend. Only
+	// the UI thread owns the browser after receiving it from the worker.
+	ready := make(chan *browser, 1)
+	go func() {
+		b := &browser{index: -1, showLibrary: true}
+		b.loadStartupSettings()
+		ready <- b
+	}()
 	initial := home
 	if len(os.Args) > 1 && nicourl.ParseNavigation(os.Args[1]) != nil {
 		initial = os.Args[1]
 	}
-	mygo.App.WhenReady(func() { b.start(initial) })
+	mygo.App.WhenReady(func() {
+		b := <-ready
+		b.start(initial)
+	})
 	if err := mygo.App.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func (b *browser) start(initial string) {
+func (b *browser) loadStartupSettings() {
 	b.playMode = webPlayback
 	b.nativeVolume = defaultNativeVolume
 	if dir, err := os.UserConfigDir(); err == nil {
@@ -178,6 +192,7 @@ func (b *browser) start(initial string) {
 		b.searchDefault = loadSearchSort(b.searchSortPath)
 		if prefs, err := loadPlayback(b.playbackPath); err == nil {
 			b.playMode, b.nativeQuality = prefs.Player, prefs.streamQuality()
+			b.danmakuFontSize = prefs.DanmakuFontSize
 		} else {
 			b.playbackNotice = "再生設定を読み込めませんでした。既定の公式プレーヤーを使います。"
 			b.playbackBlocked = true
@@ -195,6 +210,9 @@ func (b *browser) start(initial string) {
 	} else {
 		b.storeWarning = "保存先を取得できません。"
 	}
+}
+
+func (b *browser) start(initial string) {
 	b.win = mygo.NewWindow(mygo.WindowOptions{
 		StateKey: "main", Title: appName + " " + version, Width: 1260, Height: 850, MinWidth: 640, MinHeight: 520,
 		Content: ui.View(b.draw), Page: mygo.PageOptions{DevTools: mygo.DevToolsDisabled},
@@ -228,6 +246,9 @@ func (b *browser) start(initial string) {
 	b.thumbnails = newThumbnails(nil)
 	b.win.OnClosed(func() {
 		b.closed = true
+		if w := b.loginWindow; w != nil {
+			w.win.Close()
+		}
 		removeQuitListener()
 		if b.loginCancel != nil {
 			b.loginCancel()
@@ -294,7 +315,7 @@ func (b *browser) attachOfficial() {
 				b.updateBrowseSurface()
 			}
 			b.reportStatus(message)
-		} else if b.playOfficialLink(view, e.URL, false) {
+		} else if b.routeOfficialSignIn(e.URL) || b.playOfficialLink(view, e.URL, false) {
 			e.PreventDefault()
 		} else {
 			b.trackOfficialLogin(&b.officialLogin, e.URL)
@@ -309,7 +330,7 @@ func (b *browser) attachOfficial() {
 		u := nicourl.ParseNavigation(req.URL)
 		if u != nil && (req.UserInitiated || strings.EqualFold(u.Hostname(), "account.nicovideo.jp")) {
 			target := u.String()
-			if b.playOfficialLink(view, target, false) {
+			if b.routeOfficialSignIn(target) || b.playOfficialLink(view, target, false) {
 				return nil
 			}
 			// Do not re-enter the WebView2 callback to navigate.
@@ -1115,7 +1136,7 @@ func (b *browser) drawLoginHelp(retry bool) {
 		ui.PrimaryButton(label).OnClick(func() {
 			b.loginHelp = false
 			b.updateBrowseSurface()
-			b.openOfficial(login)
+			go mygo.RunOnMain(b.requestLoginWindow)
 		})
 		ui.Button("検索へ戻る").OnClick(func() {
 			b.loginHelp = false

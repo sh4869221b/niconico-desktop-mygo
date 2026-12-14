@@ -205,6 +205,16 @@ func (e *engine) eachShown(id nodeID, fn func(nodeID)) {
 	}
 }
 
+// eachIn calls fn with id and the elements inside it, in tree order,
+// those hidden too: what a widget restyles as it is made, as a toolbar
+// its buttons, which may show later.
+func (e *engine) eachIn(id nodeID, fn func(nodeID)) {
+	fn(id)
+	for c := e.n(id).first; c != 0; c = e.n(c).next {
+		e.eachIn(c, fn)
+	}
+}
+
 // disabledIn reports whether id or an ancestor up to top is disabled.
 func (e *engine) disabledIn(id, top nodeID) bool {
 	for ; id != 0; id = e.n(id).parent {
@@ -216,6 +226,20 @@ func (e *engine) disabledIn(id, top nodeID) bool {
 		}
 	}
 	return false
+}
+
+// aroundDisabled returns id, or the element around the outermost
+// disabled one of id and its ancestors: where scrolls, pans and
+// pinches over a disabled element go, as they pass to what is around
+// it rather than stop there as presses do.
+func (e *engine) aroundDisabled(id nodeID) nodeID {
+	at := id
+	for ; id != 0; id = e.n(id).parent {
+		if e.n(id).flags&flagDisabled != 0 {
+			at = e.n(id).parent
+		}
+	}
+	return at
 }
 
 // widgetOf returns the widget of the nearest of id and its ancestors

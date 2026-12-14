@@ -6,7 +6,6 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -65,7 +64,20 @@ type screenRoute struct {
 	officialBrowse  bool   // recognized browse page whose conditions require the official UI
 }
 
+// Catalog rows and saved history normally contain an exact desktop watch
+// URL. All other forms, including query strings, use the full URL parser.
+func desktopWatchRoute(raw string) (screenRoute, bool) {
+	id, ok := strings.CutPrefix(raw, home+"watch/")
+	if !ok || !watchSegment.MatchString(id) {
+		return screenRoute{}, false
+	}
+	return screenRoute{kind: screenVideo, key: id, link: raw, target: raw}, true
+}
+
 func routeFor(raw string) screenRoute {
+	if r, ok := desktopWatchRoute(raw); ok {
+		return r
+	}
 	input := nicourl.ParseNavigation(raw)
 	link, kind := canonicalNavigation(input)
 	return routeForNavigation(raw, input, link, kind)
@@ -240,6 +252,9 @@ func (r screenRoute) startTime() time.Duration {
 }
 
 func (r screenRoute) explicitStartTime() (time.Duration, bool) {
+	if !strings.Contains(r.target, "?") {
+		return 0, false
+	}
 	u, _ := url.Parse(r.target)
 	seconds, err := strconv.ParseUint(u.Query().Get("from"), 10, 64)
 	if err != nil || seconds > uint64((1<<63-1)/time.Second) {
@@ -365,7 +380,7 @@ func (c catalog) request(ctx context.Context, host, path string, q url.Values, p
 		}
 		return nil, catalogHTTPStatus(res.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(res.Body, responseLimit+1))
+	data, err := readBounded(res.Body, res.ContentLength, responseLimit)
 	if err != nil || len(data) > responseLimit {
 		return nil, safeCatalogRequestError(ctx, err, errCatalogBody, catalogBodyTimeout)
 	}
@@ -500,11 +515,11 @@ func (c catalog) publicSearch(ctx context.Context, r screenRoute) (catalogPage, 
 	}
 	p.total, p.rawCount = result.Meta.TotalCount, len(result.Data)
 	p.more = r.page < p.lastSearchPage() && (p.total != nil || p.rawCount == searchPageSize)
+	p.items = make([]card, 0, len(result.Data))
 	for _, item := range result.Data {
 		if v, ok := makeOptionalVideo(item.ContentID, item.Title, item.LengthSeconds, item.ViewCounter, item.CommentCounter); ok {
-			v.details.posted = videoPostedDate(item.StartTime)
 			v.thumbnail = normalizeThumbnailURL(item.ThumbnailURL)
-			v.sortMetrics = searchMetrics(item.StartTime, item.LastCommentTime, item.LikeCounter, item.MylistCounter)
+			v.setSearchMetrics(item.StartTime, item.LastCommentTime, item.LikeCounter, item.MylistCounter)
 			v.tags, v.tagsKnown = searchVideoTags(item.Tags)
 			v.owner = (publisherMetadata{ID: item.ChannelID}).publisher("channel").videos
 			if v.owner == "" {
@@ -532,9 +547,9 @@ type apiVideo struct {
 	RequireSensitiveMasking       bool
 }
 
-func (v apiVideo) thumbnailURL() string {
+func (v *apiVideo) thumbnailURL() string {
 	if !v.RequireSensitiveMasking {
-		for _, raw := range []string{v.Thumbnail.ListingURL, v.Thumbnail.MiddleURL, v.Thumbnail.URL} {
+		for _, raw := range [...]string{v.Thumbnail.ListingURL, v.Thumbnail.MiddleURL, v.Thumbnail.URL} {
 			if target := normalizeThumbnailURL(raw); target != "" {
 				return target
 			}
@@ -543,11 +558,13 @@ func (v apiVideo) thumbnailURL() string {
 	return ""
 }
 
-func (v apiVideo) card() (card, bool) {
+func (v *apiVideo) card() (card, bool) {
 	x, ok := makeOptionalVideo(strings.ToLower(v.ID), v.Title, v.Duration, v.Count.View, v.Count.Comment)
-	x.details.posted = videoPostedDate(v.RegisteredAt)
+	if !ok {
+		return card{}, false
+	}
 	x.thumbnail = v.thumbnailURL()
-	x.sortMetrics = searchMetrics(v.RegisteredAt, v.LastCommentTime, v.Count.Like, v.Count.Mylist)
+	x.setSearchMetrics(v.RegisteredAt, v.LastCommentTime, v.Count.Like, v.Count.Mylist)
 	x.masked = v.RequireSensitiveMasking
 	p := v.Owner.publisher(v.Owner.OwnerType)
 	x.owner, x.ownerName = p.videos, p.name
@@ -681,6 +698,7 @@ func (c catalog) list(ctx context.Context, r screenRoute) (catalogPage, error) {
 			return p, listContentsMissing
 		}
 		p.more = hasMoreTotal(result.HasNext, r.page, result.TotalCount, limit)
+		p.items = make([]card, 0, len(result.Mylists))
 		for _, list := range result.Mylists {
 			id := strconv.FormatInt(list.ID, 10)
 			if !numeric(id, 12) || !private && !list.IsPublic {
@@ -724,10 +742,12 @@ func (c catalog) list(ctx context.Context, r screenRoute) (catalogPage, error) {
 	p.collectionPaginationKnown = hasNext != nil || p.total != nil
 	p.more = hasMoreTotal(hasNext, r.page, p.total, limit)
 	p.rawCount = len(rows)
-	for _, item := range rows {
-		v := item.Video
+	p.items = make([]card, 0, len(rows))
+	for i := range rows {
+		item := &rows[i]
+		v := &item.Video
 		if r.kind == screenUser {
-			v = item.Essential
+			v = &item.Essential
 		}
 		if v.ID == "" && v.Title != "" {
 			v.ID = item.WatchID
@@ -863,7 +883,7 @@ func makeOptionalVideo(id, title string, duration, views, comments *int) (card, 
 	}
 	length := ""
 	if duration != nil && *duration >= 0 {
-		length = fmt.Sprintf("%d:%02d", *duration/60, *duration%60)
+		length = formatMinutes(*duration)
 	}
 	item.details = videoDetails{duration: length, views: count(views), comments: count(comments)}
 	shown := func(value string) string {

@@ -61,6 +61,9 @@ func TestListAndOverlayShortText(t *testing.T) {
 			if overlay := Overlay(list); overlay != tc.overlay {
 				t.Errorf("overlay = %q, want %q", overlay, tc.overlay)
 			}
+			if overlay := OverlayForList(list); overlay != tc.overlay {
+				t.Errorf("overlay for list = %q, want %q", overlay, tc.overlay)
+			}
 		})
 	}
 }
@@ -75,4 +78,17 @@ func TestShortTextReusesStorageAndTruncationDropsOriginal(t *testing.T) {
 	if got := Overlay(large); len(got) != 240*3 || unsafe.StringData(got) == unsafe.StringData(large) {
 		t.Fatal("truncation retained the large original storage")
 	}
+}
+
+func FuzzFormatMatchesRewrite(f *testing.F) {
+	for _, s := range []string{strings.Repeat("界", 241), strings.Repeat("あ", 4096) + "\x00", strings.Repeat("行\n", 64), "\t\r\n\n\r", "\xff\x00  \n", "　歌詞　🎵"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		list := List(s)
+		if list != rewrite(s, 4096, 64, true) || Overlay(s) != rewrite(s, 240, 12, false) ||
+			OverlayForList(list) != Overlay(list) {
+			t.Fatal("fast path changed formatted text")
+		}
+	})
 }

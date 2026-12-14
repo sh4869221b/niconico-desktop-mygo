@@ -52,7 +52,14 @@ func (el Element) IgnoreInput[V BoolValue](v V) Element {
 			if on && e.focused != 0 && e.within(e.focused, id) {
 				e.setFocus(0, false)
 			}
-			e.rehover()
+			if e.n(id).laid {
+				e.rehover()
+			} else {
+				// One made ignoring input is under the pointer only once
+				// it laid out: mounting it is no hit test of its own
+				// (#3302); the frame rehovers once for them all.
+				e.moved++
+			}
 		})
 	}
 	return el
@@ -170,6 +177,24 @@ func (e *engine) inert(id nodeID) bool {
 	for ; id != 0; id = e.n(id).parent {
 		if x := e.ext[id]; x != nil && x.ignore {
 			return true
+		}
+	}
+	return false
+}
+
+// inertTree reports whether id is inert as HTML's inert makes it: it, or
+// an element around it, ignores input (IgnoreInput), and it, or an
+// element around it, is hidden from assistive technology (AccessHidden),
+// as a popover an app still draws as it closes. A tooltip, which ignores
+// input alone to let the pointer through, is not.
+func (e *engine) inertTree(id nodeID) bool {
+	ignores, hidden := false, false
+	for ; id != 0; id = e.n(id).parent {
+		if x := e.ext[id]; x != nil {
+			ignores, hidden = ignores || x.ignore, hidden || x.accessHidden
+			if ignores && hidden {
+				return true
+			}
 		}
 	}
 	return false
@@ -306,7 +331,7 @@ func sameKey(a, b any) bool {
 // through groups, has the key k.
 func (e *engine) siblingKeyed(id nodeID, k any) bool {
 	p := e.n(id).parent
-	for p != 0 && e.n(p).kind == kindGroup && e.ext[p] == nil {
+	for p != 0 && e.n(p).kind == kindGroup && e.ext[p] == nil && e.nodeKey(p) == nil {
 		p = e.n(p).parent
 	}
 	found := false
@@ -319,11 +344,11 @@ func (e *engine) siblingKeyed(id nodeID, k any) bool {
 			if e.replacing != 0 && e.n(c).parent == e.replacing && c != e.building {
 				continue // what a Dynamic making its elements anew replaces
 			}
-			if x := e.ext[c]; x != nil && sameKey(x.key, k) {
+			if ck := e.nodeKey(c); ck != nil && sameKey(ck, k) {
 				found = true
 				return
 			}
-			if e.n(c).kind == kindGroup && e.ext[c] == nil {
+			if e.n(c).kind == kindGroup && e.ext[c] == nil && e.nodeKey(c) == nil {
 				walk(e.n(c).first)
 			}
 		}

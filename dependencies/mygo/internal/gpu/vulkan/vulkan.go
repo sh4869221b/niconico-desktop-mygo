@@ -134,10 +134,13 @@ type formatState struct {
 	effects map[*scene.Effect]*effectPipe
 }
 
-// effectPipe is the pipeline of an effect, or why it has none.
+// effectPipe is the module of an effect and its pipelines, made as first
+// drawn, one for each variant its batches need (effectVariant), or why it
+// has none.
 type effectPipe struct {
-	pipe, module uintptr
-	err          error
+	module uintptr
+	pipes  [numEffectVariants]uintptr
+	err    error
 }
 
 // Renderer draws scenes with Vulkan. Its methods run on one goroutine at
@@ -534,7 +537,7 @@ func (r *Renderer) syncAtlas(t *atlasImage, a *scene.Atlas, format uint32) error
 // imageTexture returns the view of an image's image, uploading it when
 // new or changed, or 0.
 func (r *Renderer) imageTexture(img *scene.Image) uintptr {
-	if img.W > r.d.maxImage || img.H > r.d.maxImage || img.W <= 0 || img.H <= 0 {
+	if img.W <= 0 || img.H <= 0 {
 		return 0
 	}
 	if img.Scene != nil {
@@ -545,10 +548,15 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
 		return 0
 	}
 	if s := img.Surface; s != nil && s.Format == scene.SurfaceNV12 && s.Planes[1].Pix != nil {
+		if img.W > r.d.maxImage || img.H > r.d.maxImage {
+			return 0 // a frame of video larger than images can be
+		}
 		return r.planesTexture(img, s)
 	}
+	// An image larger than images can be goes to a smaller one.
+	w, h := gpu.TextureSize(img.W, img.H, r.d.maxImage)
 	t := r.images[img.ID()]
-	if t != nil && (t.chroma != nil || t.im.w != img.W || t.im.h != img.H) {
+	if t != nil && (t.chroma != nil || t.im.w != w || t.im.h != h) {
 		// It showed a frame of video in planes, and no longer does, or
 		// its size changed.
 		r.drop(t.im)
@@ -557,7 +565,7 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
 		t = nil
 	}
 	if t == nil || t.ver != img.Version() {
-		pix := img.Pixels()
+		pix := gpu.TexturePixels(img, w, h)
 		if pix == nil {
 			if t != nil {
 				t.lastFrame = r.frame
@@ -566,7 +574,7 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
 			return 0
 		}
 		if t == nil {
-			im, err := r.newImage(img.W, img.H, formatR8G8B8A8Unorm, imageUsageSampled|imageUsageTransferDst)
+			im, err := r.newImage(w, h, formatR8G8B8A8Unorm, imageUsageSampled|imageUsageTransferDst)
 			if err != nil {
 				r.buildErr = err
 				return 0
@@ -574,7 +582,7 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
 			t = &texture{im: im}
 			r.images[img.ID()] = t
 		}
-		if err := r.uploadImage(t.im, pix, img.W*4, 4, []rectXYWH{{w: img.W, h: img.H}}); err != nil {
+		if err := r.uploadImage(t.im, pix, w*4, 4, []rectXYWH{{w: w, h: h}}); err != nil {
 			r.buildErr = err
 			return 0
 		}
@@ -666,6 +674,9 @@ func (r *Renderer) prepare(s *scene.Scene) (*scene.Scene, error) {
 // drawCanvas draws a canvas into its image, unless it holds its version
 // already.
 func (r *Renderer) drawCanvas(c *scene.Image) error {
+	if c.W > r.d.maxImage || c.H > r.d.maxImage {
+		return nil // larger than images can be: it shows nothing
+	}
 	t := r.canvases[c.ID()]
 	if t == nil {
 		t = &canvasTexture{canvas: weak.Make(c)}
@@ -774,7 +785,7 @@ func (r *Renderer) build(s *scene.Scene, d *drawState) (*scene.Scene, error) {
 	for _, b := range d.b.Batches {
 		var pipe uintptr
 		if b.Count > 0 && !frameScissor(b.Scissor, s).Empty() {
-			if pipe, err = r.batchPipe(b); err != nil {
+			if pipe, err = r.batchPipe(b, d.b.Instances); err != nil {
 				return nil, err
 			}
 		}
@@ -806,10 +817,11 @@ func frameScissor(sc gpu.Scissor, s *scene.Scene) gpu.Scissor {
 	return sc
 }
 
-// batchPipe returns the pipeline batch b draws with, or 0 for none.
-func (r *Renderer) batchPipe(b gpu.Batch) (uintptr, error) {
+// batchPipe returns the pipeline batch b, of the instances inst, draws
+// with, or 0 for none.
+func (r *Renderer) batchPipe(b gpu.Batch, inst []gpu.Instance) (uintptr, error) {
 	if b.Effect != nil {
-		return r.effectPipeline(b.Effect)
+		return r.effectPipeline(b.Effect, effectVariantOf(inst[b.Start : b.Start+b.Count]))
 	}
 	mode := blendOver
 	switch {
@@ -832,36 +844,44 @@ type errEffect struct{ err error }
 func (e *errEffect) Error() string { return e.err.Error() }
 func (e *errEffect) Unwrap() error { return e.err }
 
-// effectPipeline returns the pipeline of e in the frame's format, from its
-// SPIR-V module, made the first time. An effect without a module of this
-// renderer's sources fails the frame (see the package's comment): the
-// window then draws on the CPU, with the effect's twin.
-func (r *Renderer) effectPipeline(e *scene.Effect) (uintptr, error) {
+// effectPipeline returns the pipeline of e specialized as v says in the
+// frame's format, from its SPIR-V module, made the first time. An effect
+// without a module of this renderer's sources fails the frame (see the
+// package's comment): the window then draws on the CPU, with the effect's
+// twin.
+func (r *Renderer) effectPipeline(e *scene.Effect, v effectVariant) (uintptr, error) {
 	f := r.cur
-	if p := f.effects[e]; p != nil {
-		return p.pipe, p.err
-	}
-	p := &effectPipe{}
-	if f.effects == nil {
-		f.effects = map[*scene.Effect]*effectPipe{}
-	}
-	f.effects[e] = p
-	code := e.SPIRV.Compiled
-	switch {
-	case len(code) == 0 || len(code)%4 != 0:
-		p.err = fmt.Errorf("vulkan: the effect %s has no SPIR-V module", e.Name)
-	case e.Shader == nil && e.SPIRV.Sum != gpu.SourceSum(EffectSource(e.SPIRV.Source)):
-		p.err = fmt.Errorf("vulkan: the effect %s was compiled from other sources than the renderer's (go generate its package)", e.Name)
-	}
-	if p.err == nil {
-		if p.module, p.err = r.d.shaderModule(words(code)); p.err == nil {
-			p.pipe, p.err = r.d.newEffectPipeline(p.module, f.format)
+	p := f.effects[e]
+	if p == nil {
+		p = &effectPipe{}
+		if f.effects == nil {
+			f.effects = map[*scene.Effect]*effectPipe{}
+		}
+		f.effects[e] = p
+		code := e.SPIRV.Compiled
+		switch {
+		case len(code) == 0 || len(code)%4 != 0:
+			p.err = fmt.Errorf("vulkan: the effect %s has no SPIR-V module", e.Name)
+		case e.Shader == nil && e.SPIRV.Sum != gpu.SourceSum(EffectSource(e.SPIRV.Source)):
+			p.err = fmt.Errorf("vulkan: the effect %s was compiled from other sources than the renderer's (go generate its package)", e.Name)
+		}
+		if p.err == nil {
+			p.module, p.err = r.d.shaderModule(words(code))
+		}
+		if p.err != nil {
+			p.err = &errEffect{p.err}
 		}
 	}
-	if p.err != nil {
-		p.err = &errEffect{p.err}
+	if p.err != nil || p.pipes[v] != 0 {
+		return p.pipes[v], p.err
 	}
-	return p.pipe, p.err
+	pipe, err := r.d.newEffectPipeline(p.module, f.format, v)
+	if err != nil {
+		p.err = &errEffect{err}
+		return 0, p.err
+	}
+	p.pipes[v] = pipe
+	return pipe, nil
 }
 
 // redrawn is how much of a frame was drawn.
@@ -1153,6 +1173,9 @@ func (r *Renderer) pass(blur bool, format uint32, src, dst *vkImage, w, h int, p
 // (gpu.Builder.BlurredImage) into an image of the frame's own, in BGRA8
 // whatever the frame's format, and returns its view, or 0.
 func (r *Renderer) blurImage(img *scene.Image, bk scene.Backdrop) uintptr {
+	if img.W > r.d.maxImage || img.H > r.d.maxImage {
+		return 0 // its image is smaller than bk's pixels say
+	}
 	src := r.imageTexture(img)
 	w, h := bk.Size()
 	if src == 0 || w <= 0 || h <= 0 {
@@ -1441,6 +1464,7 @@ func (r *Renderer) Idle() {
 	r.releaseImages()
 	r.ages.Reset()
 	r.diff.Release()
+	trimHeapIdle()
 }
 
 // Release frees the renderer's GPU objects.
@@ -1463,8 +1487,10 @@ func (r *Renderer) Release() {
 	r.empty = nil
 	for i := range r.formats {
 		for _, p := range r.formats[i].effects {
-			if p.pipe != 0 {
-				call(r.d.vk.destroyPipeline, r.d.dev, p.pipe, 0)
+			for _, pipe := range p.pipes {
+				if pipe != 0 {
+					call(r.d.vk.destroyPipeline, r.d.dev, pipe, 0)
+				}
 			}
 			if p.module != 0 {
 				call(r.d.vk.destroyShaderModule, r.d.dev, p.module, 0)

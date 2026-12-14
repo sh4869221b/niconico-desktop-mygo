@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -60,15 +59,26 @@ func streamClient(jar http.CookieJar) *http.Client {
 }
 
 func streamJSON[T any](ctx context.Context, h *http.Client, target string, payload any, mime string, headers map[string]string, session *http.Cookie) (T, error) {
-	data, signedWatch, err := readStreamResponse(ctx, h, target, payload, mime, headers, session)
+	res, signedWatch, err := openStreamResponse(ctx, h, target, payload, mime, headers, session)
 	if err != nil {
 		var zero T
 		return zero, err
 	}
+	data, err := readBounded(res.Body, res.ContentLength, streamResponseLimit)
+	res.Body.Close()
+	if err != nil || len(data) > streamResponseLimit {
+		var zero T
+		return zero, errStreamRead
+	}
 	return decodeStreamJSON[T](data, signedWatch)
 }
 
-func readStreamResponse(ctx context.Context, h *http.Client, target string, payload any, mime string, headers map[string]string, session *http.Cookie) ([]byte, bool, error) {
+const streamResponseLimit = 8 << 20
+
+var errStreamRead = errors.New("再生情報を読み取れませんでした")
+
+// The caller reads and closes the body on success.
+func openStreamResponse(ctx context.Context, h *http.Client, target string, payload any, mime string, headers map[string]string, session *http.Cookie) (*http.Response, bool, error) {
 	method := http.MethodGet
 	var body io.Reader
 	if payload != nil {
@@ -110,19 +120,14 @@ func readStreamResponse(ctx context.Context, h *http.Client, target string, payl
 	if err != nil {
 		return nil, false, errors.New("ニコニコと通信できませんでした")
 	}
-	defer res.Body.Close()
-	if signedWatch && res.StatusCode == http.StatusUnauthorized {
-		return nil, false, errSignIn
-	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		res.Body.Close()
+		if signedWatch && res.StatusCode == http.StatusUnauthorized {
+			return nil, false, errSignIn
+		}
 		return nil, false, fmt.Errorf("ニコニコがリクエストを拒否しました (HTTP %d)", res.StatusCode)
 	}
-	const limit = 8 << 20
-	data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
-	if err != nil || len(data) > limit {
-		return nil, false, errors.New("再生情報を読み取れませんでした")
-	}
-	return data, signedWatch, nil
+	return res, signedWatch, nil
 }
 
 var errInvalidStreamJSON = errors.New("ニコニコから有効な再生情報が得られませんでした")
@@ -230,18 +235,26 @@ func nativeComments(ctx context.Context, w watchData) ([]timedComment, error) {
 	params["language"] = json.RawMessage(`"ja-jp"`)
 	u.Path = "/v1/threads"
 	payload := map[string]any{"params": params, "threadKey": n.ThreadKey, "additionals": map[string]any{}}
-	response, _, err := readStreamResponse(ctx, streamClient(nil), u.String(), payload,
+	res, _, err := openStreamResponse(ctx, streamClient(nil), u.String(), payload,
 		"text/plain;charset=UTF-8", map[string]string{"X-Client-Os-Type": "others"}, nil)
+	if err != nil {
+		return nil, err
+	}
+	response, err := readCommentBlocks(res.Body, res.ContentLength)
+	res.Body.Close()
 	if err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	out, err := decodeNativeCommentRows(response, w.Video.ID)
+	out, err := response.decode(w.Video.ID)
 	if err != nil {
 		return nil, err
 	}
-	slices.SortStableFunc(out, func(a, b timedComment) int { return int(a.VposMs - b.VposMs) })
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	sortCommentRows(out)
 	return out, nil
 }

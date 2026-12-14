@@ -44,13 +44,11 @@ func (b *browser) navigate(link string) {
 	if nicourl.ParseNavigation(link) == nil {
 		return
 	}
-	b.libraryExpanded = false
-	b.updateSidebar()
-	if link == login {
-		b.loginHelp = true
-		b.updateBrowseSurface()
+	if b.routeOfficialSignIn(link) {
 		return
 	}
+	b.libraryExpanded = false
+	b.updateSidebar()
 	b.loginHelp = false
 	b.updateBrowseSurface()
 	r := routeFor(link)
@@ -312,6 +310,9 @@ func (b *browser) playOfficialLink(view *mygo.WebView, raw string, alreadyNaviga
 }
 
 func (b *browser) openOfficial(target string) {
+	if b.routeOfficialSignIn(target) {
+		return
+	}
 	b.libraryExpanded = false
 	b.updateSidebar()
 	b.loginHelp = false
@@ -924,7 +925,7 @@ func (b *browser) drawThumbnail(item card) {
 					return preview{bitmap: bitmap}
 				}
 			}
-			symbol, note := thumbnailFallback(item, b.thumbnails)
+			symbol, note := thumbnailPlaceholder(item, b.thumbnails, r.kind)
 			return preview{symbol: symbol, note: note}
 		}, func(value preview) {
 			if value.bitmap != nil {

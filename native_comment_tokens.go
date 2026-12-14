@@ -1,23 +1,45 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
-	"slices"
+	"io"
 	"strconv"
 	"strings"
 )
 
 // Leave the envelope and thread metadata to encoding/json. Their two arrays
 // share a retention budget, even when a thread has many filtered rows.
-func streamCommentRows(data []byte, videoID string) ([]timedComment, error) {
+func streamCommentRows(parts commentBlocks, videoID string) ([]timedComment, error) {
 	var envelope streamEnvelope[struct{ Threads commentThreads }]
 	threads := &envelope.Data.Threads
-	threads.videoID = videoID
-	threads.rows = make([]timedComment, 0, 1024)
-	if err := json.Unmarshal(data, &envelope); err != nil {
+	threads.scope = scopeForVideo(videoID)
+	// A brace count is only a capacity hint. Bound it for deeply nested
+	// metadata and strings containing braces. The decoder enforces the cap.
+	var n, braces int
+	for _, data := range parts {
+		n += len(data)
+		braces += bytes.Count(data, []byte("}"))
+	}
+	hint := min(nativeCommentLimit, n/32, braces)
+	threads.rows = make([]timedComment, 0, hint)
+	// We discard the entire result on error. Validate as we consume it
+	// instead of pre-scanning the document and each nested array solely
+	// to report a v1 syntax error before any type error.
+	var err error
+	if len(parts) == 1 {
+		err = jsonv2.Unmarshal(parts[0], &envelope, json.DefaultOptionsV1(), json.ReportErrorsWithLegacySemantics(false))
+	} else {
+		readers := make([]io.Reader, len(parts))
+		for i, part := range parts {
+			readers[i] = bytes.NewReader(part)
+		}
+		err = jsonv2.UnmarshalRead(io.MultiReader(readers...), &envelope, json.DefaultOptionsV1(), json.ReportErrorsWithLegacySemantics(false))
+	}
+	if err != nil {
 		if errors.Is(err, errRepeatedCommentArray) {
 			return nil, errRepeatedCommentArray
 		}
@@ -30,9 +52,10 @@ func streamCommentRows(data []byte, videoID string) ([]timedComment, error) {
 }
 
 type commentThreads struct {
-	videoID string
-	rows    []timedComment
-	seen    bool
+	scope    commentScope
+	commands []string
+	rows     []timedComment
+	seen     bool
 }
 
 type boundedThreadRows struct {
@@ -85,59 +108,66 @@ func (comments *boundedThreadRows) UnmarshalJSONFrom(d *jsontext.Decoder) error 
 	return commentArray(d, &comments.seen, func() error {
 		keep := len(parent.rows) < nativeCommentLimit
 		row = timedComment{}
-		if err := readCommentRow(d, &row, keep, parent.videoID); err != nil {
+		if err := parent.readCommentRow(d, &row, keep); err != nil {
 			return err
 		}
 		if keep {
-			if len(parent.rows) == cap(parent.rows) {
-				parent.rows = slices.Grow(parent.rows, nativeCommentLimit-len(parent.rows))
-			}
-			parent.rows = appendNativeComment(parent.rows, row, parent.videoID)
+			parent.rows = appendNativeComment(parent.rows, row, string(parent.scope))
 		}
 		return nil
 	})
 }
 
-func readCommentRow(d *jsontext.Decoder, row *timedComment, keep bool, videoID string) error {
+func (threads *commentThreads) readCommentRow(d *jsontext.Decoder, row *timedComment, keep bool) error {
 	var authorID string
-	err := commentContainer(d, '{', '}', func() error {
+	// Read the closing brace in the same pass as the field names. A
+	// null array element leaves the zero-valued row for normal filtering.
+	first, err := d.ReadToken()
+	if err != nil {
+		return err
+	}
+	if first.Kind() == 'n' {
+		return nil
+	}
+	if first.Kind() != '{' {
+		return errInvalidStreamJSON
+	}
+	for {
 		t, err := d.ReadToken()
-		if err != nil || t.Kind() != '"' {
+		if err != nil {
+			return err
+		}
+		if t.Kind() == '}' {
+			break
+		}
+		if t.Kind() != '"' {
 			return errInvalidStreamJSON
 		}
 		switch commentField(t.String()) {
 		case "body":
-			switch d.PeekKind() {
-			case 'n':
-				err = d.SkipValue()
-			case '"':
-				if keep {
-					t, err = d.ReadToken()
-					if err == nil {
-						row.Body = t.String()
-					}
-				} else {
-					err = d.SkipValue()
-				}
-			default:
-				return errInvalidStreamJSON
-			}
-		case "vposMs":
-			if d.PeekKind() == 'n' {
-				err = d.SkipValue()
+			// Decode kept strings directly with the envelope's v1 options.
+			// Discarded rows still have to pass the same type checks.
+			if keep {
+				err = jsonv2.UnmarshalDecode(d, &row.Body)
 			} else {
-				if d.PeekKind() != '0' {
+				if k := d.PeekKind(); k != '"' && k != 'n' {
 					return errInvalidStreamJSON
 				}
-				v, e := d.ReadValue()
-				if e != nil {
-					return e
-				}
+				err = d.SkipValue()
+			}
+		case "vposMs":
+			// ReadValue checks the JSON syntax. ParseInt also rejects any
+			// non-integer type. In v1 a repeated null leaves the value alone.
+			v, e := d.ReadValue()
+			if e != nil {
+				return e
+			}
+			if v[0] != 'n' {
 				row.VposMs, err = strconv.ParseInt(string(v), 10, 64)
 			}
 		case "commands":
 			if keep {
-				err = jsonv2.UnmarshalDecode(d, &row.Commands)
+				err = threads.readCommands(d, &row.Commands)
 			} else {
 				err = skipCommentCommands(d)
 			}
@@ -155,12 +185,14 @@ func readCommentRow(d *jsontext.Decoder, row *timedComment, keep bool, videoID s
 		default:
 			err = d.SkipValue()
 		}
-		return err
-	})
-	if err == nil && authorID != "" {
-		row.author = commentAuthorForID(videoID, authorID, row.Commands)
+		if err != nil {
+			return err
+		}
 	}
-	return err
+	if authorID != "" {
+		row.author = threads.scope.author(authorID, row.Commands)
+	}
+	return nil
 }
 
 func skipCommentCommands(d *jsontext.Decoder) error {
@@ -174,14 +206,52 @@ func skipCommentCommands(d *jsontext.Decoder) error {
 
 // Match the ordinary decoder's case-insensitive field names; unknown fields are skipped.
 func commentField(key string) string {
-	switch key {
-	case "body", "vposMs", "commands", "userId":
-		return key
+	if key == "" {
+		return ""
 	}
-	for _, name := range [...]string{"body", "vposMs", "commands", "userId"} {
-		if strings.EqualFold(key, name) {
-			return name
-		}
+	// The four initials have only ASCII case equivalents. Select one
+	// candidate before comparing the whole key, including Unicode folds.
+	var name string
+	switch key[0] {
+	case 'b', 'B':
+		name = "body"
+	case 'c', 'C':
+		name = "commands"
+	case 'u', 'U':
+		name = "userId"
+	case 'v', 'V':
+		name = "vposMs"
+	default:
+		return ""
+	}
+	if key == name || strings.EqualFold(key, name) {
+		return name
 	}
 	return ""
+}
+
+// Decode the first array directly into a small shared block. Clip each
+// result to its length so appending to one row can never affect another.
+// A repeated commands field must merge into the row under the usual v1
+// rules, including null elements that leave earlier values in place.
+func (threads *commentThreads) readCommands(d *jsontext.Decoder, dst *[]string) error {
+	if *dst != nil {
+		return jsonv2.UnmarshalDecode(d, dst)
+	}
+	const common = 4
+	if len(threads.commands) < common {
+		threads.commands = make([]string, 128)
+	}
+	*dst = threads.commands[:0:common]
+	if err := jsonv2.UnmarshalDecode(d, dst); err != nil {
+		return err
+	}
+	if n := len(*dst); n <= common {
+		threads.commands = threads.commands[n:]
+		*dst = (*dst)[:n:n]
+	} else {
+		// The decoder grew a separate slice for a longer array.
+		clear(threads.commands[:common])
+	}
+	return nil
 }

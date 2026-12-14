@@ -68,7 +68,9 @@ func shadowSupport(op *scene.Op) scene.Rect {
 }
 
 // planCull sets b.culled to the ops that later opaque fills cover whole.
-func (b *Builder) planCull(s *scene.Scene) {
+// When the bounds pass runs, also count glyphs in non-empty clips
+// for the initial capacity of the instance buffer.
+func (b *Builder) planCull(s *scene.Scene) (glyphs int) {
 	n := len(s.Ops)
 	if cap(b.culled) < n {
 		b.culled = make([]bool, n)
@@ -140,6 +142,9 @@ func (b *Builder) planCull(s *scene.Scene) {
 		} else {
 			b.planOp(s, op, cur, &plan[i])
 		}
+		if op.Kind == scene.OpGlyphs && !cur.scissor.Empty() {
+			glyphs += int(op.End - op.Start)
+		}
 		haveOccluder = haveOccluder || !plan[i].occ.Empty()
 	}
 	b.planStack = stack[:0]
@@ -161,13 +166,24 @@ func (b *Builder) planCull(s *scene.Scene) {
 		if count > 0 {
 			vis := pi.vis
 			if op.Kind == scene.OpGlyphs {
-				vis = b.glyphsVisibleCached(s, i, op, pi.vis)
+				// No glyph can be hidden by an occluder outside the
+				// scissor, e.g. the comment list beside a video.
+				vis = Scissor{}
+				for _, box := range occ[:count] {
+					if !box.intersect(pi.vis).Empty() {
+						vis = b.glyphsVisibleCached(s, i, op, pi.vis)
+						break
+					}
+				}
 			}
 			if !vis.Empty() {
 				for k := 0; k < count; k++ {
 					if occ[k].contains(vis) {
 						b.culled[i] = true
 						b.Culled++
+						if op.Kind == scene.OpGlyphs {
+							glyphs -= int(op.End - op.Start)
+						}
 						break
 					}
 				}
@@ -192,6 +208,7 @@ func (b *Builder) planCull(s *scene.Scene) {
 			occ[small], area[small] = pi.occ, a
 		}
 	}
+	return glyphs
 }
 
 // planOp finds what op, a drawing op within cur, can change, what it

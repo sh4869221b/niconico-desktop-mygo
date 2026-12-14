@@ -65,6 +65,9 @@ func (b *browser) savePlaybackProgress(p *playerWindow, now time.Time, force, fi
 		duration = p.playedPosition.duration
 		completed = p.playedPosition.ended
 	}
+	if !force && p.lastHistoryCompleted == completed && !p.lastHistoryWrite.IsZero() && now.Sub(p.lastHistoryWrite) < historyProgressInterval {
+		return true
+	}
 	key, kind := canonical(raw)
 	visit := p.historyVisitAt
 	queuedVisit := p.queuedHistoryVisit
@@ -77,9 +80,6 @@ func (b *browser) savePlaybackProgress(p *playerWindow, now time.Time, force, fi
 			return true
 		}
 		// The worker restores this visit before applying the queued sample.
-	}
-	if !force && p.lastHistoryCompleted == completed && !p.lastHistoryWrite.IsZero() && now.Sub(p.lastHistoryWrite) < historyProgressInterval {
-		return true
 	}
 	if stream != nil {
 		position, confirmed := stream.ConfirmedPosition()

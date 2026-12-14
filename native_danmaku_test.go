@@ -1,10 +1,14 @@
 package main
 
 import (
+	"cmp"
 	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/egoist/mygo/ui"
 )
 
 func TestDanmakuCommands(t *testing.T) {
@@ -104,13 +108,46 @@ func TestDanmakuEntranceAndOrder(t *testing.T) {
 	}
 }
 
+func TestDanmakuCueStyleChangesAndListLimits(t *testing.T) {
+	var rows []timedComment
+	for i, commands := range [][]string{
+		nil, {}, {"184"}, {"184"}, {" UE ", "big", "red"}, {" UE ", "big", "red"},
+		{"shita", "small", "blue"}, {"ue", "small", "blue"}, {"ue", "big", "blue"},
+		{"naka", "medium", "#123456"}, nil,
+	} {
+		body := "　歌詞\t\r\n\x00文字"
+		if i == 6 {
+			body = strings.Repeat("あ", 241)
+		} else if i == 9 {
+			body = strings.Repeat("歌\n", 13)
+		}
+		rows = appendNativeComment(rows, timedComment{Body: body, Commands: commands, VposMs: int64(i * 2000)}, "sm9")
+	}
+	rows = append(rows, timedComment{Body: " ", VposMs: 26000})
+	cues := makeDanmakuCues(rows)
+	if len(cues) != len(rows)-1 {
+		t.Fatalf("got %d cues, want %d", len(cues), len(rows)-1)
+	}
+	for i, cue := range cues {
+		want := "　歌詞　\n文字"
+		if i == 6 {
+			want = strings.Repeat("あ", 240)
+		} else if i == 9 {
+			want = strings.Repeat("歌\n", 11) + "歌"
+		}
+		if cue.body != want || cue.style != parseCommentStyle(rows[i].Commands) {
+			t.Fatalf("cue %d lost its own body or commands: %+v", i, cue)
+		}
+	}
+}
+
 func TestDanmakuTextKeepsOutlineAndClip(t *testing.T) {
 	var overlay danmakuOverlay
 	r := ui.Rect{X: 20, Y: 10, W: 140, H: 105}
 	cues := makeDanmakuCues([]timedComment{{Body: "TEST", VposMs: 0, Commands: []string{"ue", "red", "big"}}})
 	img := ui.Render(func() {
 		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(255, 255, 255))).Children(func() {
-			overlay.draw(r, cues, 500)
+			danmakuTestLayer(func(p *ui.Painter) { overlay.paint(p, r, cues, 500) })
 		})
 	}, 180, 125, 1)
 	red, dark := 0, 0
@@ -166,6 +203,136 @@ func TestDanmakuFirstFreeRun(t *testing.T) {
 				}
 			} else if y != float32(want*2) || lanes.overflow[topComment] != 0 {
 				t.Fatalf("mask %08b, slots %d: got y=%v, want %d", mask, slots, y, want*2)
+			}
+		}
+	}
+}
+
+func TestDanmakuMergePreservesStableTies(t *testing.T) {
+	for _, reverse := range []bool{false, true} {
+		var rows []timedComment
+		for i := range 480 {
+			row := timedComment{VposMs: int64(i/3) * 50, Body: strconv.Itoa(i)}
+			if i%3 == 0 {
+				row.Commands = []string{"ue"}
+			} else if i%7 == 0 {
+				row.Commands = []string{"shita"}
+			}
+			if i%19 == 0 {
+				row.Body = " "
+			}
+			rows = append(rows, row)
+		}
+		if reverse {
+			slices.Reverse(rows)
+		}
+		var want []danmakuCue
+		for i := range rows {
+			for _, c := range makeDanmakuCues(rows[i : i+1]) {
+				c.row = uint16(i)
+				want = append(want, c)
+			}
+		}
+		slices.SortStableFunc(want, func(a, b danmakuCue) int { return cmp.Compare(a.start, b.start) })
+		if got := makeDanmakuCues(rows); !slices.Equal(got, want) {
+			t.Fatalf("mixed cue order changed, reversed=%t", reverse)
+		}
+	}
+}
+
+func referenceDanmakuLayout(body string, size, width float32, centered bool) *ui.TextLayout {
+	shape := ui.TextShape{Width: width, Language: "ja"}
+	if centered {
+		shape.Align = s.Center
+	}
+	return ui.ShapeRichTextWith([]ui.Span{{Text: body}}, s.Of(s.Font("Arial"), s.FontSize(size), s.FontWeight(s.Bold), s.LineHeight(1.15)), shape)
+}
+
+func TestSharedDanmakuExtentMatchesShapedText(t *testing.T) {
+	var labels ui.TextLabels
+	ui.NewTester(func() { labels = ui.Current().TextLabels() }, 320, 180).Frame()
+	font := ui.Font{Family: "Arial", Size: 29, Weight: 700, Lang: "ja", LineHeight: 1.15}
+	for _, body := range []string{"  固定　コメント  ", "音符 🎵\n歌詞 e\u0301\n👩‍💻 مرحبا", "aaa\n　　\n短い行"} {
+		for _, width := range []float32{0, 180, 601.5} {
+			for _, centered := range []bool{false, true} {
+				var w, h float32
+				if centered {
+					layout := referenceDanmakuLayout(body, font.Size, width, true)
+					for _, line := range layout.Lines {
+						w = max(w, line.X+line.Width)
+						h = max(h, line.Y+line.Height)
+					}
+				} else {
+					layout := referenceDanmakuLayout(body, font.Size, width, false)
+					w, h = layout.Width, layout.Height
+				}
+				if gotW, gotH := sharedDanmakuExtent(body, font, width, centered); gotW != w || gotH != h {
+					t.Fatalf("%q at %v centered=%t: got %v x %v, want %v x %v", body, width, centered, gotW, gotH, w, h)
+				}
+				for range 2 {
+					if gotW, gotH := labels.Extent(body, font, width, centered); gotW != w || gotH != h {
+						t.Fatalf("cached %q at %v centered=%t: got %v x %v, want %v x %v", body, width, centered, gotW, gotH, w, h)
+					}
+				}
+			}
+		}
+	}
+}
+
+// A rounded estimate alone can be one millisecond early or late.
+// Include exact ties, fractional widths and the largest valid timestamp.
+func TestDanmakuLaneEntryMatchesPosition(t *testing.T) {
+	for _, width := range []float32{10, 640, 853.375, 1920, 3840} {
+		for _, gap := range []float32{4, 12, 18.75, 72} {
+			for _, w := range []float32{0.25, 52, 64, 317.625, 640, 1920, 24448.5} {
+				c := commentBox{start: 86_399_000, end: 86_399_000 + scrollLifetime, width: w}
+				at := c.enteredAt(width, gap)
+				for ms := c.start; ms < c.end; ms++ {
+					if (ms < at) != (c.x(ms, width)+w+gap > width) {
+						t.Fatalf("width %g, gap %g, text %g at %d, entered %d", width, gap, w, ms, at)
+					}
+				}
+			}
+		}
+	}
+}
+
+// Compare to the original two position tests on each row independently.
+// Varying heights split existing spans on both sides of the inserted box.
+func TestDanmakuLaneSpans(t *testing.T) {
+	const w, h = float32(853.375), float32(480)
+	gap := max(4, h/30)
+	var lanes commentLanes
+	for _, step := range []int64{0, 10, 25, 167, 473} {
+		lanes.reset(h)
+		rows := make([]commentBox, len(lanes.rows[scrollComment]))
+		overflow := 0
+		for i := range 3400 {
+			at := int64(i)*step - 1000
+			c := commentBox{start: at, end: at + scrollLifetime, width: float32(1+i*157%9600) / 8, height: float32(5 + i*17%95)}
+			n := min(len(rows), max(1, int((c.height+2+lanes.rowHeight-0.001)/lanes.rowHeight)))
+			first, free := 0, 0
+			for _, prev := range rows {
+				if prev.end > at && (prev.x(at, w)+prev.width+gap > w || prev.x(prev.end, w)+prev.width+gap > c.x(prev.end, w)) {
+					first += free + 1
+					free = 0
+					continue
+				}
+				if free++; free == n {
+					break
+				}
+			}
+			if free < n {
+				first = (overflow % (len(rows) / n)) * n
+				overflow++
+			} else {
+				for k := first; k < first+n; k++ {
+					rows[k] = c
+				}
+			}
+			got := lanes.place(c, scrollComment, w, h)
+			if got != float32(first)*lanes.rowHeight || lanes.overflow[scrollComment] != overflow {
+				t.Fatalf("step %d item %d: y=%g, want row %d, overflow %d, want %d", step, i, got, first, lanes.overflow[scrollComment], overflow)
 			}
 		}
 	}

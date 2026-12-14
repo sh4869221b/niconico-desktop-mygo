@@ -5,6 +5,7 @@ package linux
 import (
 	"image"
 	"log"
+	"math"
 	"sync"
 	"unicode/utf8"
 	"unsafe"
@@ -225,10 +226,13 @@ type surface struct {
 	offload           ptr // the GtkGraphicsOffload holding it, until web views come
 	im                ptr // GtkIMContext
 	cursor            platform.Cursor
+	gesture           scrollGesture
 	// texture is the frame the widget shows, width×height device pixels,
 	// and opaque that its pixels have no alpha.
-	texture       ptr
-	width, height int
+	primaryBoard, primaryOffer ptr    // our last PRIMARY provider, held to check ownership
+	primaryText                string // the text offered by primaryOffer
+	texture                    ptr
+	width, height              int
 	// tick is the tick callback drawing frames, while one is asked for
 	// (RequestFrame); again tells that another was asked for while it drew
 	// one, ticking that it draws one, and snapshotting that the snapshot
@@ -338,6 +342,7 @@ func (w *window) contentWidget() ptr {
 }
 
 func (s *surface) destroy() {
+	s.clearPrimarySelection()
 	s.cancelPendingDrop()
 	s.CancelDataDrag()
 	s.setLastPointer(0)
@@ -456,7 +461,12 @@ func (s *surface) drawHidden() {
 	if !s.w.popover {
 		gtkWidgetRealize(s.w.win)
 	}
+	s.again = false
 	s.send(platform.SurfaceEvent{Kind: platform.SurfaceFrame})
+	if !s.w.closed && !s.again && s.tick != 0 {
+		gtkWidgetRemoveTickCallback(s.area, s.tick)
+		s.tick = 0
+	}
 }
 
 // drawing tells that the surface draws a frame: in its tick callback or
@@ -486,15 +496,48 @@ func (s *surface) snapshot(snap ptr) {
 	}
 	scale := s.scale()
 	if pw, ph := s.devicePixels(); (s.texture == 0 || s.width != pw || s.height != ph) && pw > 0 && ph > 0 && !s.drawing() {
-		s.snapshotting = true
+		s.again, s.snapshotting = false, true
 		s.send(platform.SurfaceEvent{Kind: platform.SurfaceFrame})
 		s.snapshotting = false
+		if !s.w.closed && !s.again && s.tick != 0 {
+			gtkWidgetRemoveTickCallback(s.area, s.tick)
+			s.tick = 0
+		}
 	}
 	if s.texture == 0 {
 		return
 	}
 	r := grapheneRect{Width: float32(float64(s.width) / scale), Height: float32(float64(s.height) / scale)}
+	r.X, r.Y = s.pixelGridOffset(scale)
 	gtkSnapshotAppendTexture(snap, s.texture, &r)
+}
+
+// pixelGridOffset returns how far to move the frame, within half a
+// device pixel, for its pixels to land on the surface's: at a fractional
+// scale the widget's origin can fall between them, as it does under the
+// shadow GTK draws around a floating window that decorates itself, and GTK
+// would then resample the frame, blurring it (#3137). GTK 4.24's
+// gtk_snapshot_set_snap with GSK_RECT_SNAP_ROUND rounds the texture's
+// edges the same way.
+func (s *surface) pixelGridOffset(scale float64) (dx, dy float32) {
+	n := gtkWidgetGetNative(s.area)
+	if n == 0 {
+		return 0, 0
+	}
+	var tx, ty float64
+	gtkNativeGetSurfaceTransform(n, &tx, &ty)
+	var o graphenePoint
+	if !gtkWidgetComputePoint(s.area, n, &graphenePoint{}, &o) {
+		return 0, 0
+	}
+	return gridOffset(tx+float64(o.X), scale), gridOffset(ty+float64(o.Y), scale)
+}
+
+// gridOffset returns the logical distance from origin, a coordinate in a
+// surface of the given scale, to the nearest device pixel's edge.
+func gridOffset(origin, scale float64) float32 {
+	device := origin * scale
+	return float32((math.Round(device) - device) / scale)
 }
 
 // show makes texture, whose reference it takes, the frame the widget
@@ -862,7 +905,7 @@ func (s *surface) event(event ptr) bool {
 		return false
 	case gdkScroll:
 		x, y := s.point(event)
-		s.send(scrollEvent(event, x, y))
+		s.send(s.scrollEvent(event, x, y))
 		return true
 	case gdkKeyPress, gdkKeyRelease:
 		return s.keyEvent(typ, event)
@@ -1035,8 +1078,10 @@ func (s *surface) touchEvent(typ int32, event ptr) {
 const (
 	gdkSourcePen         = 1
 	gdkSourceTouchscreen = 3
+	gdkSourceTouchpad    = 4
 	gdkToolPen           = 1
 	gdkToolEraser        = 2
+	gdkScrollUnitSurface = 1
 )
 
 // eventDevice returns the device of a button or motion event, and the
@@ -1085,32 +1130,91 @@ func (s *surface) emulated(event ptr) bool {
 }
 
 // scrollEvent converts a GdkScrollEvent to the content's scroll at x, y.
-// A wheel's notches scroll 50 DIPs each; a touchpad's scrolls (GDK's
-// surface unit) by its pixels.
+// A wheel's notches scroll 50 DIPs each, and glide; a touchpad's scrolls
+// (GDK's surface unit) by its pixels, precisely.
 func scrollEvent(event ptr, x, y float64) platform.SurfaceEvent {
 	ev := platform.SurfaceEvent{Kind: platform.PointerScroll, X: x, Y: y, Mods: gdkMods(gdkEventGetModifierState(event))}
 	const step = 50
-	switch gdkScrollEventGetDirection(event) {
-	case 0:
-		ev.DY = -step
-	case 1:
-		ev.DY = step
-	case 2:
-		ev.DX = -step
-	case 3:
-		ev.DX = step
-	case 4: // smooth
-		var dx, dy float64
-		gdkScrollEventGetDeltas(event, &dx, &dy)
-		if gdkScrollEventGetUnit(event) == 1 { // GDK_SCROLL_UNIT_SURFACE
+	var dx, dy float64
+	gdkScrollEventGetDeltas(event, &dx, &dy)
+	switch dir := gdkScrollEventGetDirection(event); dir {
+	case 4: // smooth: a touchpad's, or on X11 one in the wheel's unit
+		if gdkScrollEventGetUnit(event) == gdkScrollUnitSurface {
 			ev.DX, ev.DY, ev.Precise = dx, dy, true
 			break
 		}
 		ev.DX, ev.DY = dx*step, dy*step
-		ev.Precise = dx != float64(int64(dx)) || dy != float64(int64(dy))
+		ev.Precise = !whole(dx) || !whole(dy)
+	default:
+		// A wheel: its deltas are its notches, ±1 each, or what a wheel
+		// of high resolution turned of one (value120 / 120). They, not
+		// the direction, are how far and which way it turned, as GTK's
+		// own scroll controller reads them: on Wayland GDK gives a notch
+		// to the right the direction left. A fraction of a notch follows
+		// the wheel at once, as on Windows; notches glide.
+		if dx == 0 && dy == 0 {
+			switch dir {
+			case 0:
+				dy = -1
+			case 1:
+				dy = 1
+			case 2:
+				dx = -1
+			case 3:
+				dx = 1
+			}
+		}
+		ev.DX, ev.DY = dx*step, dy*step
+		ev.Precise = !whole(dx) || !whole(dy)
 	}
 	return ev
 }
+
+// scrollEvent is scrollEvent's for the surface, with the phase of a
+// touchpad's gesture.
+func (s *surface) scrollEvent(event ptr, x, y float64) platform.SurfaceEvent {
+	ev := scrollEvent(event, x, y)
+	ev.Phase = s.gesture.phase(touchpadGesture(event), gdkScrollEventIsStop(event))
+	return ev
+}
+
+// touchpadGesture tells that a scroll event is of the fingers on a
+// touchpad on Wayland, whose compositor tells as they lift (axis_stop,
+// which GDK gives as a scroll that stops): X11 does not.
+func touchpadGesture(event ptr) bool {
+	if !theBackend.onWayland || gdkScrollEventGetDirection(event) != 4 {
+		return false
+	}
+	d := gdkEventGetDevice(event)
+	return d != 0 && gdkDeviceGetSource(d) == gdkSourceTouchpad
+}
+
+// scrollGesture follows the fingers' scrolling on a touchpad, as GTK's
+// scroll controller does for its scroll-begin and scroll-end: the
+// gesture begins with the first scroll and ends with the one that stops.
+type scrollGesture struct{ on bool }
+
+// phase returns the phase of a scroll, of the fingers on a touchpad or
+// not, which stops or not.
+func (g *scrollGesture) phase(touchpad, stop bool) platform.ScrollPhase {
+	switch {
+	case !touchpad:
+		return platform.ScrollNoPhase
+	case stop:
+		if !g.on {
+			return platform.ScrollNoPhase
+		}
+		g.on = false
+		return platform.ScrollEnded
+	case g.on:
+		return platform.ScrollMoved
+	}
+	g.on = true
+	return platform.ScrollBegan
+}
+
+// whole tells that a wheel's delta is whole notches.
+func whole(d float64) bool { return d == float64(int64(d)) }
 
 func gdkMods(state uint32) platform.Modifiers {
 	var m platform.Modifiers
@@ -1254,7 +1358,13 @@ func (s *surface) key(kind platform.SurfaceEventKind, keyval, keycode, state uin
 			return s.rawKey(kind, keycode, mods, repeat)
 		}
 	}
-	s.send(platform.SurfaceEvent{Kind: kind, Key: k, PhysicalKey: physical, Code: code, Mods: mods, Repeat: repeat})
+	taken := s.send(platform.SurfaceEvent{Kind: kind, Key: k, PhysicalKey: physical, Code: code, Mods: mods, Repeat: repeat})
+	if !taken && kind == platform.KeyPressed && len(s.w.roleKeys) > 0 {
+		// The key stops here, so the shortcuts of items with a role,
+		// which are in the bubble phase, never see it: a key the content
+		// leaves runs its item, as under a web view (cbWebViewKey).
+		s.w.roleKey(keyval, keycode, state)
+	}
 	return true
 }
 
@@ -1293,6 +1403,28 @@ func crossingIgnored(controller ptr) bool {
 	}
 	return false
 }
+
+// handleInput handles an input event of the content (fn) now, or after
+// the synchronous read of the clipboard under way, in order with the rest
+// (holdInput). The surface, once its window closed, takes none.
+func (s *surface) handleInput(fn func()) {
+	if !inputHeld() {
+		fn()
+		return
+	}
+	holdInput(func() {
+		if !s.w.closed {
+			fn()
+		}
+	})
+}
+
+// sendInput sends an input event as handleInput handles it.
+func (s *surface) sendInput(ev platform.SurfaceEvent) { s.handleInput(func() { s.send(ev) }) }
+
+// testSurfaceEvent, set by the tests, sees each event the content's
+// controller gets, held or not.
+var testSurfaceEvent func(event ptr)
 
 func initSurfaceCallbacks() {
 	b := func() *Backend { return theBackend }
@@ -1407,7 +1539,24 @@ func initSurfaceCallbacks() {
 	})
 	cbSurfaceEvent = purego.NewCallback(func(controller, event, data ptr) bool {
 		s := b().surfaceOf(data)
-		return s != nil && !s.w.closed && s.event(event)
+		if s == nil || s.w.closed {
+			return false
+		}
+		if testSurfaceEvent != nil {
+			testSurfaceEvent(event)
+		}
+		if inputHeld() {
+			// Held, it is the content's: nothing else takes it after.
+			event = gdkEventRef(event)
+			holdInput(func() {
+				defer gdkEventUnref(event)
+				if !s.w.closed {
+					s.event(event)
+				}
+			})
+			return true
+		}
+		return s.event(event)
 	})
 	cbSurfaceEnter = purego.NewCallback(func(controller ptr, x, y float64, data ptr) {
 		if s := b().surfaceOf(data); s != nil && !crossingIgnored(controller) {
@@ -1415,12 +1564,12 @@ func initSurfaceCallbacks() {
 			if ev := gtkEventControllerGetCurrentEvent(controller); ev != 0 {
 				mods = gdkMods(gdkEventGetModifierState(ev))
 			}
-			s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: x, Y: y, Mods: mods})
+			s.sendInput(platform.SurfaceEvent{Kind: platform.PointerMove, X: x, Y: y, Mods: mods})
 		}
 	})
 	cbSurfaceLeave = purego.NewCallback(func(controller, data ptr) {
 		if s := b().surfaceOf(data); s != nil && !crossingIgnored(controller) {
-			s.send(platform.SurfaceEvent{Kind: platform.PointerLeave})
+			s.sendInput(platform.SurfaceEvent{Kind: platform.PointerLeave})
 		}
 	})
 	// Input methods let go of the widget before it goes, as GtkText has
@@ -1437,17 +1586,21 @@ func initSurfaceCallbacks() {
 	})
 	cbSurfaceFocusIn = purego.NewCallback(func(controller, data ptr) {
 		if s := b().surfaceOf(data); s != nil {
-			if !s.rawInput() {
-				gtkIMContextFocusIn(s.im)
-			}
-			s.send(platform.SurfaceEvent{Kind: platform.SurfaceFocus})
+			s.handleInput(func() {
+				if !s.rawInput() {
+					gtkIMContextFocusIn(s.im)
+				}
+				s.send(platform.SurfaceEvent{Kind: platform.SurfaceFocus})
+			})
 		}
 	})
 	cbSurfaceFocusOut = purego.NewCallback(func(controller, data ptr) {
 		if s := b().surfaceOf(data); s != nil {
-			gtkIMContextFocusOut(s.im)
-			s.down.clear()
-			s.send(platform.SurfaceEvent{Kind: platform.SurfaceBlur})
+			s.handleInput(func() {
+				gtkIMContextFocusOut(s.im)
+				s.down.clear()
+				s.send(platform.SurfaceEvent{Kind: platform.SurfaceBlur})
+			})
 		}
 	})
 	cbIMCommit = purego.NewCallback(func(im, str, data ptr) {

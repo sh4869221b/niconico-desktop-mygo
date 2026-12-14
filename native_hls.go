@@ -52,33 +52,34 @@ func startHLS(ctx context.Context, source nativeSource) (string, *hlsRelay, erro
 	p.server = &http.Server{Handler: p, ReadHeaderTimeout: 3 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 20 * time.Second}
 	go p.server.Serve(ln)
 	context.AfterFunc(ctx, func() { p.server.Close() })
-	return p.local(u), p, nil
+	route := p.playlistRouter()
+	return route(u), p, nil
 }
 
-func (p *hlsRelay) token(raw string) string {
+// A single rewrite is sequential. Reuse its keyed hash for all segments,
+// keeping concurrent requests on independent hash instances.
+func (p *hlsRelay) playlistRouter() func(*url.URL) string {
 	m := hmac.New(sha256.New, p.key[:])
-	m.Write([]byte(raw))
-	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
-}
-
-func (p *hlsRelay) local(u *url.URL) string {
-	// The MAC authorizes only URLs seen in the upstream playlist and expires
-	// when this playback closes. No credentials are passed to Media Foundation.
-	raw := u.String()
-	ext := path.Ext(u.Path)
-	if p.isPlaylist(u) {
-		ext = ".m3u8"
+	var digest [sha256.Size]byte
+	return func(u *url.URL) string {
+		// The MAC authorizes only URLs seen in the upstream playlist and expires
+		// when this playback closes. No credentials are passed to Media Foundation.
+		raw := u.String()
+		ext := path.Ext(u.Path)
+		if raw == p.playlist || strings.EqualFold(ext, ".m3u8") {
+			ext = ".m3u8"
+		}
+		switch ext {
+		case ".m3u8", ".mp4", ".m4s", ".ts", ".aac", ".cmfa", ".cmfv", ".key":
+		default:
+			ext = ".bin"
+		}
+		m.Reset()
+		data := []byte(raw)
+		m.Write(data)
+		token := base64.RawURLEncoding.EncodeToString(m.Sum(digest[:0]))
+		return "http://" + p.host + "/" + token + "/" + base64.RawURLEncoding.EncodeToString(data) + ext
 	}
-	switch ext {
-	case ".m3u8", ".mp4", ".m4s", ".ts", ".aac", ".cmfa", ".cmfv", ".key":
-	default:
-		ext = ".bin"
-	}
-	return "http://" + p.host + "/" + p.token(raw) + "/" + base64.RawURLEncoding.EncodeToString([]byte(raw)) + ext
-}
-
-func (p *hlsRelay) isPlaylist(u *url.URL) bool {
-	return u.String() == p.playlist || strings.EqualFold(path.Ext(u.Path), ".m3u8")
 }
 
 func (p *hlsRelay) fail(w http.ResponseWriter, status int, reason string) {
@@ -93,7 +94,13 @@ func (p *hlsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	token, encoded, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSuffix(encoded, path.Ext(encoded)))
-	if !ok || err != nil || !hmac.Equal([]byte(token), []byte(p.token(string(raw)))) {
+	if !ok || err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	m := hmac.New(sha256.New, p.key[:])
+	m.Write(raw)
+	if !hmac.Equal([]byte(token), []byte(base64.RawURLEncoding.EncodeToString(m.Sum(nil)))) {
 		http.NotFound(w, r)
 		return
 	}
@@ -102,14 +109,15 @@ func (p *hlsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	request, err := http.NewRequestWithContext(r.Context(), r.Method, target.String(), nil)
+	address := target.String()
+	request, err := http.NewRequestWithContext(r.Context(), r.Method, address, nil)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
 	request.Header.Set("Origin", "https://"+watchHost)
 	request.Header.Set("Referer", home)
-	playlist := p.isPlaylist(target)
+	playlist := address == p.playlist || strings.EqualFold(path.Ext(target.Path), ".m3u8")
 	if v := r.Header.Get("Range"); v != "" && !playlist {
 		request.Header.Set("Range", v)
 	}
@@ -145,12 +153,12 @@ func (p *hlsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		const maxPlaylist = 2 << 20
-		body, err := io.ReadAll(io.LimitReader(res.Body, maxPlaylist+1))
+		body, err := readBounded(res.Body, res.ContentLength, maxPlaylist)
 		if err != nil || len(body) > maxPlaylist {
 			p.fail(w, http.StatusBadGateway, "プレイリストを読み取れませんでした")
 			return
 		}
-		modified, err := rewriteHLS(string(body), target, p.local)
+		modified, err := rewriteHLS(string(body), target, p.playlistRouter())
 		if err != nil {
 			p.fail(w, http.StatusBadGateway, "配信プレイリストの形式に対応していません")
 			return
@@ -191,6 +199,9 @@ func rewriteHLS(body string, base *url.URL, route func(*url.URL) string) (string
 		case strings.HasPrefix(line, "#EXT-X-DEFINE:") || strings.HasPrefix(line, "#EXT-X-CONTENT-STEERING:"):
 			return "", errors.New("unsupported HLS indirection")
 		case strings.HasPrefix(line, "#"):
+			if !strings.Contains(line, `URI="`) {
+				break
+			}
 			// URI attributes include alternate audio, init segments, and HLS keys.
 			line = hlsURI.ReplaceAllStringFunc(line, func(s string) string {
 				if err != nil {

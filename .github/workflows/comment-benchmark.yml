@@ -1,0 +1,43 @@
+name: Comment benchmark
+on:
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: 'Baseline commit SHA (40 hex digits). Blank uses the pre-#210 reference.'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      CGO_ENABLED: "0"
+      GOARCH: amd64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Compare synthetic native comment playback
+        shell: pwsh
+        env:
+          BENCHMARK_BASELINE: ${{ inputs.baseline }}
+        run: |
+          $options = @{ Rounds = 5; RenderD3D11 = $true; FullHD = $true }
+          if ($env:BENCHMARK_BASELINE) {
+            $options.Baseline = $env:BENCHMARK_BASELINE
+          }
+          ./tools/compare-comments.ps1 @options 2>&1 |
+            Tee-Object -FilePath "$env:RUNNER_TEMP/comment-benchmark.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: comment-benchmark-${{ github.sha }}
+          path: ${{ runner.temp }}/comment-benchmark.txt

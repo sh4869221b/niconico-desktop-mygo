@@ -2,6 +2,7 @@ package text
 
 import (
 	"slices"
+	"sort"
 	"strings"
 	"unicode"
 
@@ -109,11 +110,21 @@ func (l *Layout) lineCarets(line *Line) []float32 {
 	n := line.End - line.Start + 1
 	carets := make([]float32, n)
 	set := make([]bool, n)
+	up, down, first, prev := true, true, true, 0
 	// A cluster's start takes precedence over the end of the cluster
 	// before it, which differ in bidirectional text.
 	for g := 0; g < len(line.Glyphs); {
 		c, next := l.clusterAt(line, g)
 		g = next
+		if !first {
+			if c.start < prev {
+				up = false
+			}
+			if c.start > prev {
+				down = false
+			}
+		}
+		first, prev = false, c.start
 		if c.runes <= 0 {
 			continue
 		}
@@ -144,6 +155,7 @@ func (l *Layout) lineCarets(line *Line) []float32 {
 		line.caret = &lineCaret{}
 	}
 	line.caret.carets = carets
+	line.caret.up, line.caret.down = up, down
 	return carets
 }
 
@@ -177,6 +189,7 @@ func (l *Layout) Caret(index int) (x, y, h float32) {
 func (l *Layout) IndexAt(x, y float32) int { return l.PositionAt(x, y).Index }
 
 // Selection returns the rectangles covering the runes from start to end.
+// Like AppendSelection, it is for one goroutine at a time.
 func (l *Layout) Selection(start, end int) []Rect { return l.SelectionOn(start, end, false) }
 
 // SelectionOn is Selection for a layout of a paragraph of a longer text,
@@ -195,7 +208,9 @@ func (l *Layout) SelectionVisual(start, end int, on bool) []Rect {
 }
 
 // AppendSelection appends the rectangles of SelectionVisual to dst, for
-// callers that keep them frame after frame.
+// callers that keep them frame after frame. It caches each line's cluster
+// order in the line's caret cache, so call it from one goroutine at a
+// time, like the caret methods.
 func (l *Layout) AppendSelection(dst []Rect, start, end int, on bool) []Rect {
 	if start > end {
 		start, end = end, start
@@ -213,9 +228,38 @@ func (l *Layout) AppendSelection(dst []Rect, start, end int, on bool) []Rect {
 			continue
 		}
 		pieces := buf[:0]
-		for i := 0; i < len(line.Glyphs); {
+		// Seek to the range's first glyph where the line's clusters run
+		// one way, so the scan covers only the range's glyphs. Skipped
+		// glyphs cannot overlap the range: before it ascending (their
+		// clusters end at or before start), past it descending (theirs
+		// begin at or after end). This rests on line() partitioning a
+		// line's runes into sequential cluster intervals (each ends at
+		// or before the next begins; an ellipsis glyph's zero runes sit
+		// at its cut), as it does for every shaped line.
+		l.lineCarets(line)
+		i := 0
+		if line.caret.up {
+			if start > line.Start {
+				i = sort.Search(len(line.Glyphs), func(i int) bool {
+					g := line.Glyphs[i]
+					return g.Cluster+g.Runes > start
+				})
+			}
+		} else if line.caret.down && end < line.End {
+			i = sort.Search(len(line.Glyphs), func(i int) bool { return line.Glyphs[i].Cluster < end })
+		}
+		for i < len(line.Glyphs) {
 			c, next := l.clusterAt(line, i)
 			i = next
+			// Past the range in cluster order, no later glyph overlaps
+			// it: ascending clusters only grow, descending only shrink.
+			if line.caret.up {
+				if c.start >= end {
+					break
+				}
+			} else if line.caret.down && c.runes > 0 && c.start+c.runes <= start {
+				break
+			}
 			a, z := max(start, c.start), min(end, c.start+c.runes)
 			if a >= z {
 				continue
@@ -282,10 +326,28 @@ func (b *Boundaries) Reset(runes []rune) {
 	b.graphemes = b.graphemes[:0]
 	b.seg.Init(runes)
 	it := b.seg.GraphemeIterator()
+	prev := 0
 	for it.Next() {
-		b.graphemes = append(b.graphemes, it.Grapheme().Offset)
+		off := it.Grapheme().Offset
+		// The segmenter forgets an emoji before a ZWJ when an emoji
+		// sequence comes right before it ("👩‍👩‍👧👨‍💻" breaks inside
+		// "👨‍💻"): a break after a ZWJ is checked again from the
+		// grapheme before (UAX #29 GB11).
+		if off > 0 && runes[off-1] == '\u200D' && oneGrapheme(runes[prev:off+1]) {
+			continue
+		}
+		b.graphemes = append(b.graphemes, off)
+		prev = off
 	}
 	b.graphemes = append(b.graphemes, len(runes))
+}
+
+// oneGrapheme reports whether runes are a single grapheme.
+func oneGrapheme(runes []rune) bool {
+	var seg segmenter.Segmenter
+	seg.Init(runes)
+	it := seg.GraphemeIterator()
+	return it.Next() && !it.Next()
 }
 
 // GraphemeOffsets returns a copy of the grapheme starts and text's end for

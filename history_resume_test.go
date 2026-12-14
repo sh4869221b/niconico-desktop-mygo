@@ -5,6 +5,7 @@ import (
 	"io"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -137,6 +138,10 @@ func (d *lastHistoryFrame) Next() (ui.VideoFrame, error) {
 }
 
 func TestNativeHistoryRecordsCompletionInTheLastFrame(t *testing.T) {
+	tagBackSynctest(t, testNativeHistoryRecordsCompletionInTheLastFrame)
+}
+
+func testNativeHistoryRecordsCompletionInTheLastFrame(t *testing.T) {
 	stream, err := ui.NewVideoPlayer(new(lastHistoryFrame))
 	if err != nil {
 		t.Fatal(err)
@@ -149,6 +154,9 @@ func TestNativeHistoryRecordsCompletionInTheLastFrame(t *testing.T) {
 	if got := b.data.History[0]; !got.PositionKnown || got.Completed {
 		t.Fatalf("initial position was not persisted as incomplete: %+v", got)
 	}
+	// Let the asynchronous decoder queue EOF before the tester jumps
+	// to the last frame. The completion must still be saved in that frame.
+	synctest.Wait()
 	v.Advance(time.Second)
 	if got := b.data.History[0]; !stream.Ended() || !got.Completed {
 		t.Fatalf("last frame did not persist completion within the throttle: ended=%v, history=%+v", stream.Ended(), got)

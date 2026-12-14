@@ -218,6 +218,8 @@ var (
 	procSHAddToRecentDocs           = shell32.NewProc("SHAddToRecentDocs")
 	procSHSimpleIDListFromPath      = shell32.NewProc("SHSimpleIDListFromPath")
 	procSHCreateItemFromIDList      = shell32.NewProc("SHCreateItemFromIDList")
+	procILCreateFromPathW           = shell32.NewProc("ILCreateFromPathW")
+	procSHOpenFolderAndSelectItems  = shell32.NewProc("SHOpenFolderAndSelectItems")
 
 	// shlwapi
 	procSHCreateMemStream = shlwapi.NewProc("SHCreateMemStream")
@@ -317,6 +319,7 @@ const (
 	wsPopup            = 0x80000000
 	wsChild            = 0x40000000
 	wsVisible          = 0x10000000
+	wsMaximize         = 0x01000000
 	wsClipSiblings     = 0x04000000
 	wsClipChildren     = 0x02000000
 	wsCaption          = 0x00C00000

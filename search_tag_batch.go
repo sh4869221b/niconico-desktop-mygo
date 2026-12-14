@@ -217,9 +217,9 @@ func (c catalog) enrichPublicSearchTags(ctx context.Context, page catalogPage) (
 	for i, item := range page.items {
 		md := byID[page.missingSnapshotID(item)]
 		addTags := !item.tagsKnown && len(md.tags) != 0
-		var posted string
+		var posted, detail string
 		if page.snapshotVideoMetadata && item.sortMetrics["f"] == "" {
-			posted = catalogDateTime(md.posted)
+			posted, detail = postingDates(md.posted)
 		}
 		if !addTags && posted == "" {
 			continue
@@ -238,7 +238,7 @@ func (c catalog) enrichPublicSearchTags(ctx context.Context, page catalogPage) (
 				row.sortMetrics = make(map[string]string, 1)
 			}
 			row.sortMetrics["f"] = posted
-			row.details.posted = videoPostedDate(md.posted)
+			row.details.posted = detail
 			addedPosted = true
 		}
 	}

@@ -50,7 +50,8 @@ func TestDanmakuPrewarmKeepsRenderedFrames(t *testing.T) {
 			r.H = 160
 		case 15:
 			cues = cues[50:]
-			control.cuesChanged, candidate.cuesChanged = true, true
+			control.invalidateLayout()
+			candidate.invalidateLayout()
 		}
 		layer.Repaint()
 		view.Frame()
@@ -111,6 +112,48 @@ func TestDanmakuPrewarmPromotesPreparedDimensions(t *testing.T) {
 	}
 }
 
+func TestDanmakuPrewarmRetains96Dimensions(t *testing.T) {
+	const limit = 96
+	cues := benchmarkCues(false, true)[:limit+1]
+	for i := range cues {
+		start := 1000 + int64(i)
+		cues[i].end += start - cues[i].start
+		cues[i].start = start
+	}
+	var d danmakuOverlay
+	var ms int64
+	r := ui.Rect{W: 320, H: 180}
+	var layer ui.Element
+	view := ui.NewTester(func() { layer = danmakuTestLayer(func(p *ui.Painter) { d.paint(p, r, cues, ms) }) }, 420, 250)
+	view.Frame()
+	for range (len(cues) + 3) / 4 {
+		d.prepareUpcoming(cues, ms, func() bool { return true })
+	}
+	if got := len(d.prewarm.prepared); got != limit {
+		t.Fatalf("retained %d dimensions, want %d", got, limit)
+	}
+	if _, ok := d.prewarm.prepared[cues[limit-1].measureKey()]; !ok {
+		t.Fatal("96th dimension was not prepared")
+	}
+	nextKey := cues[limit].measureKey()
+	if _, ok := d.prewarm.prepared[nextKey]; ok {
+		t.Fatal("97th dimension exceeded the cache limit")
+	}
+
+	firstKey := cues[0].measureKey()
+	want := d.prewarm.prepared[firstKey]
+	ms = cues[0].start
+	layer.Repaint()
+	view.Frame()
+	if got, ok := d.measures[firstKey]; !ok || got != want || len(d.prewarm.prepared) != limit-1 {
+		t.Fatal("drawing the first cue did not consume its prepared dimension")
+	}
+	d.prepareUpcoming(cues, ms, func() bool { return true })
+	if _, ok := d.prewarm.prepared[nextKey]; !ok || len(d.prewarm.prepared) != limit {
+		t.Fatal("97th dimension did not use the slot freed by drawing")
+	}
+}
+
 func TestDanmakuInvalidationDiscardsPendingPaint(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -119,6 +162,7 @@ func TestDanmakuInvalidationDiscardsPendingPaint(t *testing.T) {
 		{"seek", func(n *nativePlayer) { n.seek(time.Second, "test") }},
 		{"NG edit", func(n *nativePlayer) { n.applyCommentNG(nil) }},
 		{"display setting", func(n *nativePlayer) { (&browser{}).applyNativeDisplay(n, true) }},
+		{"font size", func(n *nativePlayer) { n.danmaku.setFontSize(39) }},
 		{"video switch", func(n *nativePlayer) { (&playerWindow{native: n}).stopNative() }},
 		{"DPI change", func(n *nativePlayer) { n.danmaku.prewarm.setScale(1.5) }},
 	} {
@@ -150,6 +194,10 @@ func TestDanmakuPrewarmBudgets(t *testing.T) {
 	}
 
 	d.prewarm.reset()
+	// Give the retention test enough eligible cues within the lookahead.
+	for i := range cues {
+		cues[i].start = 100 + int64(i)
+	}
 	for range 50 {
 		d.prepareUpcoming(cues, 0, func() bool { return true })
 	}
@@ -158,9 +206,6 @@ func TestDanmakuPrewarmBudgets(t *testing.T) {
 	}
 
 	d.prewarm.reset()
-	for i := range cues {
-		cues[i].start = 100 + int64(i)
-	}
 	d.measures = make(map[commentMeasureKey]commentMeasure)
 	for _, cue := range cues[:danmakuScanLimit] {
 		d.measures[cue.measureKey()] = commentMeasure{fitWidth: d.width}
@@ -278,5 +323,30 @@ func TestDanmakuPrewarmsFixedTextAgainAtNewWidth(t *testing.T) {
 	view.Frame()
 	if got, ok := d.cachedMeasure(key); !ok || got != prepared || len(d.measures) != 1 || len(d.prewarm.prepared) != 0 {
 		t.Fatal("fixed text did not replace its single cached value")
+	}
+}
+
+func TestPrewarmResumesAfterCachedPrefixAndRechecksCanceledStart(t *testing.T) {
+	cues := []danmakuCue{{body: "one", start: 20}, {body: "two", start: 30}, {body: "three", start: 40}}
+	d := danmakuOverlay{width: 640, height: 360, measures: make(map[commentMeasureKey]commentMeasure)}
+	for _, cue := range cues {
+		d.measures[cue.measureKey()] = commentMeasure{width: 1, height: 1}
+	}
+	start := &danmakuStartBatch{entries: map[commentMeasureKey]commentMeasure{cues[1].measureKey(): {}}, throughMS: 40}
+	delete(d.measures, cues[1].measureKey())
+	allow := func() bool { return true }
+	d.prepareUpcomingWithStart(cues, 0, allow, start)
+	if len(d.prewarm.prepared) != 0 {
+		t.Fatal("measured a cue already covered at startup")
+	}
+	d.prepareUpcoming(cues, 0, allow)
+	if _, ok := d.prewarm.prepared[cues[1].measureKey()]; !ok {
+		t.Fatal("skipped canceled startup measurement")
+	}
+	d.prepareUpcoming(cues, 0, func() bool { t.Fatal("rescanned fully cached cues"); return false })
+	d.prewarm.reset()
+	d.prepareUpcoming(cues, 0, allow)
+	if len(d.prewarm.prepared) != 1 {
+		t.Fatal("reset failed to clear scan progress")
 	}
 }

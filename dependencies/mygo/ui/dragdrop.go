@@ -14,7 +14,10 @@ import (
 // take its type (Drag, OnDrop), with a copy of the element following the
 // pointer, or data to other apps and windows (DragData, OnDataDrop),
 // which the system drags with a picture of the element. A press that
-// drags is no click. Escape gives up a drag.
+// drags is no click. Escape gives up a drag. On a touch screen a finger
+// moving on a source scrolls what is around it; held still for a long
+// press, it lifts the source, which then drags as it moves, as Android's
+// lists and Flutter's reorder theirs.
 
 // dragStart is how far the pointer pressing a source moves before it
 // drags.
@@ -130,8 +133,14 @@ type valueDrag struct {
 	off    Point
 	native bool
 	// kept says its source went as it was dragged, which keep keeps out
-	// of the tree until the drag ends, for its copy to follow the pointer.
-	kept bool
+	// of the tree until the drag ends, for its copy to follow the pointer;
+	// scope is the theme of the Themed it was in when last in the tree,
+	// which the copy takes.
+	kept  bool
+	scope *Theme
+	// layers are the layers the copy paints into (Painter.copies), kept
+	// for the drag.
+	layers map[*effectState]*effectState
 }
 
 // shownValue is a value dragged with what shows of it beyond the copy of
@@ -177,11 +186,15 @@ func (d *dragger) source(id nodeID) *dragSource {
 		delete(d.sources, id)
 		return nil
 	}
-	if n.flags&flagDisabled != 0 {
+	if d.e.disabledIn(id, 0) {
 		return nil
 	}
 	return s
 }
+
+func (d *dragger) lifts(id nodeID) bool { return d.source(id) != nil }
+
+func (d *dragger) dragging() bool { return d.active != nil }
 
 // press notes the source around what the pointer pressed at p: unless an
 // element inside it follows the pointer's moves itself, as a text input
@@ -193,6 +206,9 @@ func (d *dragger) press(p Point, button int) {
 	}
 	e := d.e
 	for id := e.deepHit(p); id != 0; id = e.n(id).parent {
+		if e.n(id).flags&flagDisabled != 0 {
+			return
+		}
 		if d.source(id) != nil {
 			d.src, d.gen, d.from = id, e.n(id).gen, p
 			return
@@ -248,7 +264,7 @@ func (d *dragger) move(p Point) bool {
 	// The press drags: the element pressed has no click.
 	e.cancelPress(p)
 	r := e.absRect(id)
-	a := &valueDrag{src: id, gen: d.gen, value: value, shower: shower, off: Point{d.from.X - r.X, d.from.Y - r.Y}}
+	a := &valueDrag{src: id, gen: d.gen, value: value, shower: shower, off: Point{d.from.X - r.X, d.from.Y - r.Y}, scope: e.scopedTheme(id)}
 	d.active = a
 	if s.dragging != nil {
 		e.handle(func() { s.dragging(true) })
@@ -328,6 +344,13 @@ func (d *dragger) target(dr *drops, p Point) (nodeID, *dropRecord) {
 	takes := func(r *dropRecord) bool { return r.takesValue(a.value) }
 	id, r := dr.at(p, takes)
 	if k, ok := a.shower.(targetKeeper); ok && id == 0 {
+		// Past the window's edge, a source that hears of a miss gets it
+		// (OnDragMissed), as a row torn out into a window of its own.
+		if !(Rect{0, 0, d.e.width, d.e.height}).Contains(p) {
+			if src := d.source(a.src); src != nil && src.missed != nil {
+				return 0, nil
+			}
+		}
 		if t := k.keeps(p); t != 0 {
 			if r = dr.record(t); r != nil && takes(r) {
 				return t, r
@@ -474,7 +497,9 @@ func (d *dragger) escape() bool {
 
 // paint paints a copy of the element dragging its value under the
 // pointer, above the rest. The copy paints the element's nodes anew,
-// which then paint anew in the next frame too.
+// which then paint anew in the next frame too, in the theme of the Themed
+// around it, as in place, and into layers of its own: the element's
+// layers keep what the frame draws in place.
 func (d *dragger) paint(p *Painter) {
 	a := d.active
 	e := d.e
@@ -484,11 +509,23 @@ func (d *dragger) paint(p *Painter) {
 	n := e.n(a.src)
 	at := Point{e.pointer.X - a.off.X, e.pointer.Y - a.off.Y}
 	saved, savedClip := p.opacity, p.clip
-	p.opacity, p.clip, p.copying = 0.75, Rect{0, 0, e.width, e.height}, true
-	if c, ok := a.shower.(copyless); !ok || !c.noCopy() {
-		p.node(a.src, at.X-n.x, at.Y-n.y, [3]int32{}, [3]int32{}, false)
+	if a.layers == nil {
+		a.layers = map[*effectState]*effectState{}
 	}
-	p.opacity, p.copying = saved, false
+	p.opacity, p.clip, p.copying, p.copies = 0.75, Rect{0, 0, e.width, e.height}, true, a.layers
+	if c, ok := a.shower.(copyless); !ok || !c.noCopy() {
+		if !a.kept {
+			a.scope = e.scopedTheme(a.src)
+		}
+		// Out of the tree, it is in no Themed: it takes the one it was in.
+		savedTheme := e.theme
+		if a.scope != nil {
+			e.theme = e.drawnScoped(a.scope)
+		}
+		p.node(a.src, at.X-n.x, at.Y-n.y, [3]int32{}, [3]int32{}, false)
+		e.theme = savedTheme
+	}
+	p.opacity, p.copying, p.copies = saved, false, nil
 	if s := a.shower; s != nil {
 		s.dragPaint(p)
 	}
@@ -515,7 +552,7 @@ func (e *engine) taint(id nodeID) {
 }
 
 // cancelPress ends the press of the element pressed without a click, as
-// a drag takes it.
+// a drag takes it or it is disabled.
 func (e *engine) cancelPress(p Point) {
 	id := e.pressed
 	if id == 0 {
@@ -524,7 +561,7 @@ func (e *engine) cancelPress(p Point) {
 	e.pressed = 0
 	e.setState(id, statePressed, false)
 	if e.n(id).flags&flagRemoved == 0 {
-		e.pointerTo(id, PointerCancel, p, 0, 0)
+		e.pointerTo(id, PointerCancel, p, e.pressButton, 0)
 	}
 }
 

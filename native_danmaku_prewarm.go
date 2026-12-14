@@ -9,7 +9,7 @@ import (
 const (
 	danmakuLookaheadMS      = 2500
 	danmakuMeasuresPerFrame = 4
-	danmakuPreparedLimit    = 64
+	danmakuPreparedLimit    = 96
 	danmakuScanLimit        = 128
 	danmakuMeasureBudget    = 350 * time.Microsecond
 )
@@ -17,6 +17,7 @@ const (
 // Prepared dimensions are kept separate from the normal cache until the
 // corresponding text is drawn. They are owned by the window's UI thread.
 type danmakuPrewarm struct {
+	scanned  int // first cue whose dimensions may still be missing
 	scale    float32
 	frame    time.Time
 	revision uint64
@@ -25,6 +26,7 @@ type danmakuPrewarm struct {
 
 func (p *danmakuPrewarm) reset() {
 	clear(p.prepared)
+	p.scanned = 0
 	p.revision++
 }
 
@@ -38,6 +40,10 @@ func (p *danmakuPrewarm) setScale(scale float32) bool {
 }
 
 func (d *danmakuOverlay) prepareFrame(r ui.Rect, scale float32, cues []danmakuCue, ms int64, frame time.Time, revision uint64) {
+	d.prepareFrameWithStart(r, scale, cues, ms, frame, revision, nil)
+}
+
+func (d *danmakuOverlay) prepareFrameWithStart(r ui.Rect, scale float32, cues []danmakuCue, ms int64, frame time.Time, revision uint64, start *danmakuStartBatch) {
 	p := &d.prewarm
 	if revision != p.revision || frame == p.frame {
 		return
@@ -47,22 +53,39 @@ func (d *danmakuOverlay) prepareFrame(r ui.Rect, scale float32, cues []danmakuCu
 		p.reset()
 		return
 	}
+	next := max(d.next, p.scanned)
+	if next >= len(cues) || next >= d.next+danmakuScanLimit || len(p.prepared) >= danmakuPreparedLimit || cues[next].start-ms > danmakuLookaheadMS {
+		return
+	}
 	deadline := time.Now().Add(danmakuMeasureBudget)
-	d.prepareUpcoming(cues, ms, func() bool { return time.Now().Before(deadline) })
+	d.prepareUpcomingWithStart(cues, ms, func() bool { return time.Now().Before(deadline) }, start)
 }
 
 func (d *danmakuOverlay) prepareUpcoming(cues []danmakuCue, ms int64, withinBudget func() bool) {
-	if d.cuesChanged || d.last != ms {
+	d.prepareUpcomingWithStart(cues, ms, withinBudget, nil)
+}
+
+func (d *danmakuOverlay) prepareUpcomingWithStart(cues []danmakuCue, ms int64, withinBudget func() bool, start *danmakuStartBatch) {
+	if d.layoutDirty || d.last != ms {
 		return
 	}
 	p := &d.prewarm
-	for i, added := d.next, 0; i < min(len(cues), d.next+danmakuScanLimit) &&
+	p.scanned = max(d.next, p.scanned)
+	for i, added := p.scanned, 0; i < min(len(cues), d.next+danmakuScanLimit) &&
 		added < danmakuMeasuresPerFrame && len(p.prepared) < danmakuPreparedLimit; i++ {
 		cue := cues[i]
 		if cue.start <= ms || cue.start-ms > danmakuLookaheadMS || !withinBudget() {
 			break
 		}
 		key := cue.measureKey()
+		// Start metrics can be canceled before promotion. Only advance
+		// past a contiguous prefix owned by the two viewport caches.
+		if _, ok := start.lookup(cue, key); ok {
+			continue
+		}
+		if i == p.scanned {
+			p.scanned = i + 1
+		}
 		if _, ok := d.cachedMeasure(key); ok {
 			continue
 		}

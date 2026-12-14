@@ -19,6 +19,13 @@ func (e *engine) atlasesMoved() bool {
 	return e.textGen != [2]uint64{e.text.MaskAtlas.Generation(), e.text.ColorAtlas.Generation()}
 }
 
+// atlasesWritten reports whether anything was put in the atlases since
+// the last frame painted, as another window's frame does: it may have
+// drawn over the masks the frame put in their transient room.
+func (e *engine) atlasesWritten() bool {
+	return e.textVer != [2]uint64{e.text.MaskAtlas.Version(), e.text.ColorAtlas.Version()}
+}
+
 // corner returns the radius, in DIPs, that the frames cut their corners
 // to (surface.Conn.ContentCorners): 0 for a frame too small for it.
 func (e *engine) corner() float32 {
@@ -151,6 +158,7 @@ func (e *engine) paint() {
 	}
 	e.text.EndFrame()
 	e.textGen = [2]uint64{e.text.MaskAtlas.Generation(), e.text.ColorAtlas.Generation()}
+	e.textVer = [2]uint64{e.text.MaskAtlas.Version(), e.text.ColorAtlas.Version()}
 	e.theme0 = e.theme
 	e.cur, e.prev = prev, cur
 	// The frame before this one served to copy what did not change: let
@@ -188,8 +196,16 @@ type Painter struct {
 	// in device pixels, which every op it paints takes.
 	xf scene.Affine
 	// copying says the painter paints a copy of an element elsewhere, as
-	// one a drag shows under the pointer.
+	// one a drag shows under the pointer; copies are the layers it paints
+	// into in place of the elements' own (copyLayer).
 	copying bool
+	// stretch is how much the stretches of content past its end the
+	// painter is inside (fingers.stretch) scale it at most, multiplied, or
+	// 0 for none: what rasterizes under them takes the scale of its pose
+	// without them, the stretch drawn on the GPU, as Android's
+	// StretchEdgeEffect stretches the layer of what it shows.
+	stretch float32
+	copies  map[*effectState]*effectState
 	// at is the element whose Draw function paints.
 	at nodeID
 	// ts is the text style of the text being painted, which painters of
@@ -485,7 +501,7 @@ func (p *Painter) copyMoved(n *node, prevBase [3]int32, dx, dy float32) bool {
 	ops := p.prev.Ops[op0 : op0+n.opN]
 	for i := range ops {
 		op := &ops[i]
-		if op.Transform.Set || op.Paint != scene.PaintSolid || op.Kind == scene.OpEffect || op.Kind == scene.OpHole {
+		if op.Transform.Set || op.Kind == scene.OpEffect || op.Kind == scene.OpHole {
 			return false
 		}
 	}
@@ -503,6 +519,16 @@ func (p *Painter) copyMoved(n *node, prevBase [3]int32, dx, dy float32) bool {
 		if op.Kind == scene.OpShadow {
 			op.Cast.X += px
 			op.Cast.Y += py
+		}
+		switch op.Paint {
+		case scene.PaintLinear, scene.PaintOklab, scene.PaintLinearStops, scene.PaintLinearStopsOklab:
+			op.Gradient[0] += px
+			op.Gradient[1] += py
+			op.Gradient[2] += px
+			op.Gradient[3] += py
+		case scene.PaintConic, scene.PaintConicOklab, scene.PaintRadial, scene.PaintRadialOklab:
+			op.Gradient[0] += px
+			op.Gradient[1] += py
 		}
 	}
 	for i := gbase; i < len(p.s.Glyphs); i++ {
@@ -669,7 +695,7 @@ func (p *Painter) paintSelf(id nodeID, x, y float32, childPrev, start [3]int32, 
 			fade *= 2
 		}
 		group := fade < 1 && n.first != 0
-		if xe != nil && xe.fading != nil && (!group || st.Blur > 0 && e.motion != nil || xe.fx != nil) {
+		if xe != nil && xe.fading != nil && (!group || st.Blur > 0 || xe.fx != nil) {
 			// Opaque now, or in a layer of another kind, which fades it
 			// as one too.
 			p.dropGroup(id, xe)
@@ -677,7 +703,7 @@ func (p *Painter) paintSelf(id nodeID, x, y float32, childPrev, start [3]int32, 
 		// Blurred (s.Blur), it renders into a layer, which takes its
 		// pose, clip and opacity, as an Effect's does. Blurred no more,
 		// the layer goes, and what painted into it paints anew.
-		if (st.Blur > 0 || xe != nil && xe.motion != nil && xe.motion.blur != nil) && e.motion != nil && e.motion.blur(p, id, x, y) {
+		if (st.Blur > 0 || xe != nil && xe.motion != nil && xe.motion.blur != nil) && p.paintBlur(id, x, y) {
 			return
 		}
 		if xe != nil && xe.fx != nil && paintEffect(p, id, xe.fx, x, y) {
@@ -775,17 +801,23 @@ func (p *Painter) paintSelf(id nodeID, x, y float32, childPrev, start [3]int32, 
 		}
 		p.pushClipRadii(inner, innerRadii)
 	}
-	outer, outerXF := p.clip, p.xf
+	outer, outerXF, outerStretch := p.clip, p.xf, p.stretch
 	if clips {
 		p.clip = p.clip.Intersect(st.clipTo(box))
 		if xe := e.ext[id]; xe != nil {
-			ox -= xe.scrollX + xe.overX
-			oy -= xe.scrollY + xe.overY
+			sx, sy := xe.scrollX+xe.overX, xe.scrollY+xe.overY
+			if !p.xf.Set && p.scale > 0 {
+				sx = round(sx*p.scale) / p.scale
+				sy = round(sy*p.scale) / p.scale
+			}
+			ox -= sx
+			oy -= sy
 		}
 		if e.touch != nil {
 			// Android's stretch of content past its end.
 			if m, ok := e.touch.stretch(id, box); ok {
 				p.xf = p.xf.Mul(m.Pixels(p.scale))
+				p.stretch = max(p.stretch, 1) * max(m.A, m.D)
 			}
 		}
 	}
@@ -813,6 +845,15 @@ func (p *Painter) paintSelf(id nodeID, x, y float32, childPrev, start [3]int32, 
 			p.child(fi.spans[i].id, ox, oy, clips, childPrev, start, prevOK)
 		}
 	} else {
+		if xe != nil && xe.virt != nil && !p.xf.Set && p.scale > 0 {
+			// A virtual container's rows paint where its offset, snapped
+			// to whole device pixels as a scroll view's is, puts them:
+			// one shift for all, so they keep their places beside each
+			// other.
+			off, _, _ := xe.virt.bar()
+			s := float64(p.scale)
+			oy += float32(off - math.Floor(off*s+0.5)/s)
+		}
 		for c := n.first; c != 0; c = e.n(c).next {
 			p.child(c, ox, oy, clips, childPrev, start, prevOK)
 		}
@@ -820,7 +861,7 @@ func (p *Painter) paintSelf(id nodeID, x, y float32, childPrev, start [3]int32, 
 	if xe := e.ext[id]; xe != nil && xe.rules != nil {
 		e.rules.dividers(p, id, box, st, xe.rules.dividers)
 	}
-	p.clip, p.xf = outer, outerXF
+	p.clip, p.xf, p.stretch = outer, outerXF, outerStretch
 	if clips {
 		bars := float32(1)
 		if e.touch != nil {
@@ -862,7 +903,9 @@ func (p *Painter) child(c nodeID, ox, oy float32, clips bool, childPrev, start [
 			m := e.reach(c, false) + 3*max(st.Blur, 0)
 			r = Rect{r.X - m, r.Y - m, r.W + 2*m, r.H + 2*m}
 		}
-		if p.clip.Intersect(r).Empty() {
+		// What reaches out of its box, as a row of a list no higher than
+		// 0 showing what it holds, may show though its box does not.
+		if p.clip.Intersect(r).Empty() && (cn.flags&(flagOverflows|flagPosed|flagMoving) == 0 || p.inkOutOfView(c, ox+cn.x, oy+cn.y)) {
 			// Out of view: it paints when it comes into it.
 			cn.painted = false
 			p.culls++
@@ -1144,6 +1187,22 @@ func (p *Painter) InsetShadow(r Rect, radius, x, y, blur, spread float32, c styl
 	p.insetShadow(r, [4]float32{radius, radius, radius, radius}, [4]float32{}, style.BoxShadow{X: x, Y: y, Blur: blur, Spread: spread, Color: c, Inset: true})
 }
 
+// ShadowRadii paints the shadow of r with each corner rounded by its
+// radius, from the top left clockwise, as Shadow paints that of one
+// radius: the shadow of a box styled s.Radius(tl, tr, br, bl).
+func (p *Painter) ShadowRadii(r Rect, radii [4]float32, x, y, blur, spread float32, c style.Color) {
+	p.boxShadow(r, radii, p.pixelRadii(radii), style.BoxShadow{X: x, Y: y, Blur: blur, Spread: spread, Color: c})
+}
+
+// InsetShadowRadii paints an inner shadow of r with each corner rounded
+// by its radius, from the top left clockwise, as InsetShadow paints that
+// of one radius, within a border along its edges border DIPs wide (0 for
+// none), as Border draws one: inside the border's inner edge and corners,
+// as an element with that border and an inset shadow paints it.
+func (p *Painter) InsetShadowRadii(r Rect, radii [4]float32, border, x, y, blur, spread float32, c style.Color) {
+	p.insetShadow(r, radii, [4]float32{border, border, border, border}, style.BoxShadow{X: x, Y: y, Blur: blur, Spread: spread, Color: c, Inset: true})
+}
+
 // boxShadow paints the shadow sh of box, rounded by radii in DIPs,
 // outside box, as CSS's box-shadow does.
 func (p *Painter) boxShadow(box Rect, radii, pr [4]float32, sh style.BoxShadow) {
@@ -1291,6 +1350,9 @@ func (p *Painter) paintText(id nodeID, l2 *text.Layout, x, y float32, ts *textSt
 			return
 		}
 	}
+	if e.marks != nil {
+		e.marks.paint(p, id, l2, x, y, nil)
+	}
 	if !ts.plain() {
 		p.styledText(l2, x, y, ts)
 		return
@@ -1308,7 +1370,7 @@ type textPainter interface {
 }
 
 // Text paints a text laid out with ShapeText at (x, y), in c.
-func (p *Painter) Text(l *text.Layout, x, y float32, c style.Color) { p.glyphs(l, x, y, c, nil) }
+func (p *Painter) Text(l *TextLayout, x, y float32, c style.Color) { p.glyphs(l, x, y, c, nil) }
 
 // glyphs paints the glyphs of l at (x, y) in c, or in the color colorAt
 // gives the cluster of a glyph, when it gives one.
@@ -1331,6 +1393,9 @@ func (p *Painter) glyphs(l *text.Layout, x, y float32, c style.Color, colorAt fu
 	gw := p.wide(c.Alpha(p.opacity), style.Color{}, style.Color{})
 	base, baseShade, baseWide := gc, shade, gw
 	lcd := p.lcd()
+	if len(l.Lines) > 0 {
+		gs.settle(sys, (y+l.Lines[0].Baseline)*s+gs.dy)
+	}
 	if colorAt == nil {
 		var culls int
 		p.s.Glyphs, culls = sys.AppendGlyphs(p.s.Glyphs, l, x, y, s, gs.dx, gs.dy, p.clip.Y, p.clip.Y+p.clip.H, shade, lcd, gs.hint(), gc, gw)
@@ -1386,12 +1451,26 @@ func (p *Painter) glyphs(l *text.Layout, x, y float32, c style.Color, colorAt fu
 // shapeStyle is the text style a text of st lays out in, in the family
 // fam at size.
 func shapeStyle(st cstyle, fam string, size float32) text.Style {
-	lh := st.LineHeight
+	lh, exact := st.LineHeight, false
 	if st.FixedLineHeight > 0 {
-		lh = st.FixedLineHeight / size
+		// Whatever fonts its runs fall back to (#2016).
+		lh, exact = st.FixedLineHeight/size, true
 	}
 	return text.Style{Family: fam, Size: size, Weight: int(st.FontWeight), Italic: st.Italic, LineHeight: lh,
-		LetterSpacing: st.LetterSpacing, Features: st.FontFeatures}
+		ExactLineHeight: exact, LetterSpacing: st.LetterSpacing, Features: st.FontFeatures}
+}
+
+// shapeParams returns the parameters of s laid out alone in st, as
+// ShapeText lays it out at width: cut as a text of that style is, to its
+// MaxLines (one for SingleLine) with its Ellipsis, kept on its lines by
+// NoWrap.
+func shapeParams(s string, st cstyle, fam string, size, width float32) text.Params {
+	p := text.Params{Text: s, Style: shapeStyle(st, fam, size), Width: width,
+		NoWrap: st.NoWrap, MaxLines: st.MaxLines, Ellipsis: st.Ellipsis}
+	if st.SingleLine {
+		p.MaxLines = 1
+	}
+	return p
 }
 
 // TextSystem returns the window's text system: the shared one, unless the
@@ -1403,8 +1482,9 @@ func (c *Context) TextSystem() *text.System { return c.e.text }
 
 // ShapeText lays text out in a style, wrapping at width (0 for none), to
 // paint with Painter.Text: as a text of that style lays out, its letter
-// spacing and font features with it.
-func (c *Context) ShapeText(s string, attrs style.Attr, width float32) *text.Layout {
+// spacing and font features with it, cut to its MaxLines or SingleLine
+// with "…" (Layout.Truncated reports it).
+func (c *Context) ShapeText(s string, attrs style.Attr, width float32) *TextLayout {
 	e := c.e
 	st := e.styles.resolveAttrs(attrs)
 	fam, size := st.Font, st.FontSize
@@ -1414,5 +1494,22 @@ func (c *Context) ShapeText(s string, attrs style.Attr, width float32) *text.Lay
 	if size == 0 {
 		size = e.theme.FontSize
 	}
-	return e.text.Layout(text.Params{Text: s, Style: shapeStyle(st, fam, size), Width: width})
+	return e.text.Layout(shapeParams(s, st, fam, size, width))
+}
+
+// ShapeRichText lays spans out as a RichText of the window shows them,
+// wrapping at width (0 for none): each span in the font its Style gives
+// over attrs', and attrs in the theme's font and size where it names
+// none. A table sizes its columns so, from what its cells show.
+func (c *Context) ShapeRichText(spans []Span, attrs style.Attr, width float32) *TextLayout {
+	e := c.e
+	st := e.styles.resolveAttrs(attrs)
+	fam, size := st.Font, st.FontSize
+	if fam == "" {
+		fam = e.theme.Font
+	}
+	if size == 0 {
+		size = e.theme.FontSize
+	}
+	return shapeRich(e.text, spans, shapeStyle(st, fam, size), TextShape{Width: width})
 }
