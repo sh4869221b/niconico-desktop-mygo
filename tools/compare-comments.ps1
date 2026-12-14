@@ -45,7 +45,6 @@ try {
     $env:GOMAXPROCS = '2'
     $env:CGO_ENABLED = '0'
     go version
-    $images = @{}
     $windowsMixed = $FullHD -and $env:OS -eq 'Windows_NT'
     foreach ($arm in 'base','head') {
         if ($arm -eq 'base') { Push-Location "$tmp/base" }
@@ -89,11 +88,40 @@ try {
         } finally {
             if ($arm -eq 'base') { Pop-Location }
         }
-        $lines = & "$tmp/$arm.exe" '-test.run' '^TestDanmaku(FrameSequence|PlayerTimeline)$' '-test.v'
-        if ($LASTEXITCODE) { $lines; throw "Failed rendering $arm" }
-        $images[$arm] = @($lines | Where-Object { $_ -match 'image=' } | ForEach-Object { $_ -replace '^.*scale=', 'scale=' })
     }
-    if ($images.base.Count -ne 60 -or ($images.base -join '|') -cne ($images.head -join '|')) {
+
+    # On fresh Windows runners even the same binary can render different
+    # pixels on its first invocation. Warm up once, then require two exact
+    # reference runs and an exact candidate match with native settings.
+    $passes = 'base','head'
+    if ($env:OS -eq 'Windows_NT') { $passes = 'warmup','base','repeat','head' }
+    $images = @{}
+    foreach ($pass in $passes) {
+        $exe = if ($pass -eq 'head') { 'head' } else { 'base' }
+        $lines = & "$tmp/$exe.exe" '-test.run' '^TestDanmaku(FrameSequence|PlayerTimeline)$' '-test.v'
+        if ($LASTEXITCODE) { $lines; throw "Failed rendering $pass" }
+        $frames = @($lines | Where-Object { $_ -match 'image=' } | ForEach-Object { $_ -replace '^.*scale=', 'scale=' })
+        if ($frames.Count -ne 60 -or ($frames -cnotmatch ' image=[0-9a-f]{64}$')) {
+            throw "Incomplete danmaku sequence in $pass"
+        }
+        $images[$pass] = $frames
+    }
+    if ($images.ContainsKey('warmup')) {
+        $changed = 0
+        for ($i = 0; $i -lt 60; $i++) {
+            $cold, $warm = $images.warmup[$i], $images.base[$i]
+            if (($cold -split ' image=')[0] -cne ($warm -split ' image=')[0]) {
+                throw "Different danmaku timing, dimensions or active count during warmup at frame $i"
+            }
+            if ($cold -cne $warm) { $changed++ }
+        }
+        Write-Output "Native reference pixel differences between warmup and base: $changed/60"
+        if (($images.base -join '|') -cne ($images.repeat -join '|')) {
+            throw 'The reference danmaku sequence is not reproducible after warmup'
+        }
+        Write-Output 'Native reference repeat matched all 60 frames.'
+    }
+    if (($images.base -join '|') -cne ($images.head -join '|')) {
         $images.base
         $images.head
         throw 'Different danmaku sequence'
