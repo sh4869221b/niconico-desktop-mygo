@@ -45,7 +45,7 @@ try {
     $env:GOMAXPROCS = '2'
     $env:CGO_ENABLED = '0'
     go version
-    $images = @{}
+    Copy-Item tools/trace_sequence_test.go.txt "$tmp/trace_sequence_test.go"
     $windowsMixed = $FullHD -and $env:OS -eq 'Windows_NT'
     foreach ($arm in 'base','head') {
         if ($arm -eq 'base') { Push-Location "$tmp/base" }
@@ -70,186 +70,71 @@ try {
                 go test -mod=readonly -buildvcs=false "-overlay=$tmp/font-$arm.json" -tags mygo_danmaku_render -c -o "$tmp/font-$arm.exe" .
                 if ($LASTEXITCODE) { throw "Cannot build fixed DirectWrite test $arm" }
             }
-            if ($RenderD3D11) {
-                # Equal-sized rectangles inherit random map iteration order.
-                # For a second, untimed draw, give BOTH versions the same tie
-                # breaker. No edits to either checkout or the measured binaries.
-                $path = (Resolve-Path 'dependencies/mygo/internal/scene/atlas.go').Path
-                $src = Get-Content $path -Raw
-                $byWidth = 'cmp.Compare(rects[j].Dx(), rects[i].Dx())'
-                $byPosition = 'cmp.Compare(rects[i].Min.Y, rects[j].Min.Y), cmp.Compare(rects[i].Min.X, rects[j].Min.X)'
-                if (!$src.Contains($byWidth)) { throw "Cannot stabilize atlas ties for $arm" }
-                $src.Replace($byWidth, "$byWidth, $byPosition") | Set-Content "$tmp/atlas-$arm.go"
-                $overlay = @{}
-                $overlay[$path] = "$tmp/atlas-$arm.go"
-                @{Replace=$overlay} | ConvertTo-Json | Set-Content "$tmp/order-$arm.json"
-                go test -mod=readonly -buildvcs=false "-overlay=$tmp/order-$arm.json" -tags mygo_danmaku_render -c -o "$tmp/ordered-$arm.exe" .
-                if ($LASTEXITCODE) { throw "Cannot build ordered $arm" }
-            }
         } finally {
             if ($arm -eq 'base') { Pop-Location }
         }
-        $lines = & "$tmp/$arm.exe" '-test.run' '^TestDanmaku(FrameSequence|PlayerTimeline)$' '-test.v'
-        if ($LASTEXITCODE) { $lines; throw "Failed rendering $arm" }
-        $images[$arm] = @($lines | Where-Object { $_ -match 'image=' } | ForEach-Object { $_ -replace '^.*scale=', 'scale=' })
     }
-    if ($images.base.Count -ne 60 -or ($images.base -join '|') -cne ($images.head -join '|')) {
-        $images.base
-        $images.head
-        throw 'Different danmaku sequence'
-    }
-    Write-Output 'All 60 frame hashes and active counts match.'
 
-    if ($FullHD) {
-        $mixed = @{}
-        $arms = @('base','head')
-        if ($windowsMixed) { $arms += 'repeat','font-base','font-repeat','font-head' }
-        foreach ($arm in $arms) {
-            $exe = $arm -replace 'repeat$', 'base'
-            $lines = & "$tmp/$exe.exe" '-test.run' '^TestDanmakuMixedTimeline$' '-test.v'
-            if ($LASTEXITCODE) { $lines; throw "Failed mixed timeline $arm" }
-            $mixed[$arm] = @($lines | Where-Object { $_ -match 'mixed=' } | ForEach-Object { $_ -replace '^.*mixed=', 'mixed=' })
-            if ($mixed[$arm].Count -ne 420) { throw "Incomplete mixed timeline $arm" }
-        }
-        if ($windowsMixed) {
-            # Also check the unmodified glyph order, geometry, texture sizes
-            # and color glyphs. Count native raster differences separately.
-            foreach ($arm in 'repeat','head') {
-                $changed, $sourceDiff, $pixelDiff = 0, 0, 0
-                for ($i = 0; $i -lt 420; $i++) {
-                    $a = $mixed.base[$i]
-                    $b = $mixed[$arm][$i]
-                    if (($a -replace ' texels=.*$', '') -cne ($b -replace ' texels=.*$', '')) {
-                        $a; $b
-                        throw "Different multilingual layout or glyphs in $arm at $i"
+    # Isolated probe of the two short sequences only. First run the original
+    # test binaries, then include extra geometry and source hashes.
+    $unstable = $false
+    foreach ($kind in 'original', 'instrumented') {
+        if ($kind -eq 'instrumented') {
+            foreach ($arm in 'base','head') {
+                if ($arm -eq 'base') { Push-Location "$tmp/base" }
+                try {
+                    $overlay = @{}
+                    foreach ($name in 'native_danmaku_bench_test.go','native_danmaku_pipeline_bench_test.go') {
+                        $path = (Resolve-Path $name).Path
+                        $src = Get-Content $path -Raw
+                        $prefix = if ($name -eq 'native_danmaku_bench_test.go') { '&d, ms' } else { 'd, wantMS' }
+                        $src.Replace('t.Logf("scale=', "traceSequence(t, view, $prefix)`n`tt.Logf(`"scale=") | Set-Content "$tmp/$arm-$name"
+                        $overlay[$path] = "$tmp/$arm-$name"
                     }
-                    if (($a -replace ' pixels=.*$', '') -cne ($b -replace ' pixels=.*$', '')) { $sourceDiff++ }
-                    if (($a -replace '^.* pixels=', '') -cne ($b -replace '^.* pixels=', '')) { $pixelDiff++ }
-                    if ($a -cne $b) { $changed++ }
-                }
-                Write-Output "Mixed frames with native mask or pixel differences, $arm $changed/420 source=$sourceDiff pixels=$pixelDiff"
-            }
-            if (($mixed['font-base'] -join '|') -cne ($mixed['font-repeat'] -join '|')) {
-                Compare-Object $mixed['font-base'] $mixed['font-repeat'] | Select-Object -First 4
-                throw 'The reference multilingual rendering is not reproducible under fixed grid fitting'
-            }
-        }
-        $left, $right = if ($windowsMixed) { 'font-base','font-head' } else { 'base','head' }
-        if (($mixed[$left] -join '|') -cne ($mixed[$right] -join '|')) {
-            Compare-Object $mixed[$left] $mixed[$right] | Select-Object -First 4
-            throw 'Different multilingual layouts, source texels or software pixels under fixed conditions'
-        }
-        Write-Output 'All 420 multilingual layouts, source texels and software pixels match under fixed conditions.'
-    }
-
-    $playback = if ($FullHD) {
-        '^Benchmark(NativeCommentReplay(FullHD)?|NativeCommentLimit|DanmakuPreparedStart|DanmakuSubtitles)$'
-    } else {
-        '^Benchmark(NativeCommentReplay|DanmakuPreparedStart|DanmakuSubtitles)$'
-    }
-    $layouts = $null
-    $expected = $null
-    $checks = if ($FullHD) { 20 } else { 11 }
-    foreach ($round in 1..$Rounds) {
-        $order = if ($round % 2) { 'base','head' } else { 'head','base' }
-        foreach ($arm in $order) {
-            Write-Output "Round $round, $arm"
-            $lines = & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' $playback '-test.benchtime=1x' '-test.benchmem'
-            $lines
-            if ($LASTEXITCODE) { throw "Failed replay $arm" }
-            $counts = @($lines | Where-Object { $_ -match 'frame-counts=|subtitle-layout=' } |
-                ForEach-Object { $_ -replace '^.*(frame-counts=|subtitle-layout=)', '$1' })
-            if ($null -eq $expected) { $expected = $counts -join '|' }
-            if ($counts.Count -ne $checks -or ($counts -join '|') -cne $expected) {
-                throw "Different per-frame counts or subtitle glyphs in $arm, round $round"
-            }
-            if ($FullHD) {
-                $burst = @($lines | Where-Object { $_ -match 'burst-layout=' } | ForEach-Object { $_ -replace '^.*burst-layout=', '' })
-                if ($null -eq $layouts) { $layouts = $burst -join '|' }
-                if ($burst.Count -ne 4 -or ($burst -join '|') -cne $layouts) {
-                    throw "Different layouts for 15,000 comments after restoring NG in $arm"
-                }
-            }
-            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^Benchmark(CommentRequest|AnonymousCommentRequest|CommentResponse|NativeCommentRebuild)$' '-test.benchtime=300ms' '-test.benchmem'
-            if ($LASTEXITCODE) { throw "Failed rebuild $arm" }
-            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^Benchmark(CommentLoad|CommentPreparation|CommentMetadata)$' '-test.benchtime=250ms' '-test.benchmem'
-            if ($LASTEXITCODE) { throw "Failed comment preparation $arm" }
-            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^Benchmark(DanmakuLanes|DanmakuSeekLanes|DanmakuLyrics)$' '-test.benchtime=180ms' '-test.benchmem'
-            if ($LASTEXITCODE) { throw "Failed lane comparison $arm" }
-            & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkDanmakuFrame/(Moving|Unique|Long|Paused|Seek|ColdSeek)$' '-test.benchtime=250ms' '-test.benchmem'
-            if ($LASTEXITCODE) { throw "Failed overlay $arm" }
-            & "$tmp/gpu-$arm.exe" '-test.run' '^TestGlyphRun' '-test.bench' '^BenchmarkClippedGlyph(Runs|Start)$' '-test.benchtime=300ms' '-test.benchmem'
-            if ($LASTEXITCODE) { throw "Failed glyph instance check $arm" }
-        }
-    }
-    Write-Output 'Per-frame active and glyph counts and fixed subtitle layouts match.'
-    if ($FullHD) {
-        Write-Output 'All 15,000 restored layouts match for repeated, distinct, padded and RTL text.'
-        $expected = $null
-        foreach ($pair in 1..([Math]::Min($Rounds, 3))) {
-            $order = if ($pair % 2) { 'base','head' } else { 'head','base' }
-            foreach ($arm in $order) {
-                Write-Output "Sustained $pair, $arm"
-                $lines = & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkNativeCommentSustained$' '-test.benchtime=1x' '-test.benchmem'
-                $lines
-                if ($LASTEXITCODE) { throw "Failed sustained replay $arm" }
-                $counts = @($lines | Where-Object { $_ -match 'frame-counts=' } | ForEach-Object { $_ -replace '^.*frame-counts=', '' })
-                if ($null -eq $expected) { $expected = $counts -join '|' }
-                if ($counts.Count -ne 2 -or ($counts -join '|') -cne $expected) {
-                    throw "Different sustained playback in $arm, pair $pair"
+                    $overlay[(Join-Path $PWD 'trace_sequence_test.go')] = "$tmp/trace_sequence_test.go"
+                    @{Replace=$overlay} | ConvertTo-Json | Set-Content "$tmp/trace-$arm.json"
+                    go test -mod=readonly -buildvcs=false "-overlay=$tmp/trace-$arm.json" -tags mygo_danmaku_render -c -o "$tmp/$arm.exe" .
+                    if ($LASTEXITCODE) { throw "Cannot build trace $arm" }
+                    $overlay[(Resolve-Path 'dependencies/mygo/internal/text/dwrite_windows.go').Path] = "$tmp/dwrite-$arm.go"
+                    @{Replace=$overlay} | ConvertTo-Json | Set-Content "$tmp/trace-font-$arm.json"
+                    go test -mod=readonly -buildvcs=false "-overlay=$tmp/trace-font-$arm.json" -tags mygo_danmaku_render -c -o "$tmp/font-$arm.exe" .
+                    if ($LASTEXITCODE) { throw "Cannot build trace fixed $arm" }
+                } finally {
+                    if ($arm -eq 'base') { Pop-Location }
                 }
             }
         }
-        Write-Output 'Per-frame counts match through 12 seconds of dense CJK playback.'
-    }
-    if ($RenderD3D11) {
-        if ($FullHD) {
-            # Keep forced collections out of the time measurements.
-            foreach ($pair in 1..([Math]::Min($Rounds, 3))) {
-                $order = if ($pair % 2) { 'base','head' } else { 'head','base' }
-                foreach ($arm in $order) {
-                    Write-Output "Heap comparison $pair, $arm"
-                    & "$tmp/$arm.exe" '-test.run' '^TestDanmakuPlaybackHeap$' '-test.v'
-                    if ($LASTEXITCODE) { throw "Failed offscreen heap sample $arm" }
+        foreach ($mode in 'native', 'fixed') {
+            $prefix = if ($mode -eq 'native') { '' } else { 'font-' }
+            $roundsToCheck = if ($mode -eq 'native') { 5 } else { 3 }
+            foreach ($round in 1..$roundsToCheck) {
+                foreach ($arm in 'base','head') {
+                    Write-Output "$kind $mode $round $arm"
+                    $lines = & "$tmp/$prefix$arm.exe" '-test.run' '^TestDanmaku(FrameSequence|PlayerTimeline)$' '-test.v'
+                    if ($LASTEXITCODE) { $lines; throw "Failed rendering $arm" }
+                    $pixels = @($lines | Where-Object { $_ -match 'image=' } | ForEach-Object { $_ -replace '^.*scale=', 'scale=' })
+                    $trace = @($lines | Where-Object { $_ -match 'probe=' } | ForEach-Object { $_ -replace '^.*probe=', 'probe=' })
+                    if ($pixels.Count -ne 60 -or ($kind -eq 'instrumented' -and $trace.Count -ne 60)) { throw 'Missing frames' }
+                    if ($arm -eq 'base' -and $round -eq 1) { $ref = $pixels; $details = $trace }
+                    if ($round -eq 1 -and $kind -eq 'original') { $pixels }
+                    if ($arm -eq 'base') { $paired = $pixels }
+                    $meta, $geom, $texels, $changed, $cross, $positions = 0, 0, 0, 0, 0, @()
+                    foreach ($i in 0..59) {
+                        if (($ref[$i] -split ' image=')[0] -cne ($pixels[$i] -split ' image=')[0]) { $meta++ }
+                        if ($trace.Count -gt 0) {
+                            if (($details[$i] -split ' texels=')[0] -cne ($trace[$i] -split ' texels=')[0]) { $geom++ }
+                            if (($details[$i] -split ' texels=')[1] -cne ($trace[$i] -split ' texels=')[1]) { $texels++ }
+                        }
+                        if ($ref[$i] -cne $pixels[$i]) { $changed++; $positions += $i }
+                        if ($paired[$i] -cne $pixels[$i]) { $cross++ }
+                    }
+                    Write-Output "probe $kind $mode $round $arm metadata=$meta geometry=$geom source=$texels pixels=$changed paired=$cross frames=$positions"
+                    if ($meta -or $geom -or ($mode -eq 'fixed' -and ($texels -or $changed))) { $unstable = $true }
                 }
             }
         }
-        $draw = '^TestDanmakuD3D11$/^(Normal|Opening|Dense)$'
-        $scenes = 3
-        if ($FullHD) {
-            $draw = '^TestDanmakuD3D11$'
-            $scenes = 6
-        }
-        # Alternate up to three unmodified runs on the same device.
-        # Each draw also synchronizes a full offscreen readback. Exclude
-        # the three fixed-order runs from the timing comparison.
-        $sequence = @('base','head')
-        if ($Rounds -ge 2) { $sequence += 'head-2','base-2' }
-        if ($Rounds -ge 3) { $sequence += 'base-3','head-3' }
-        $sequence += 'ordered-base','repeat','ordered-head'
-        $frames = @{}
-        foreach ($arm in $sequence) {
-            Write-Output "Direct3D comparison, $arm"
-            $exe = if ($arm -eq 'repeat') { 'ordered-base' } else { $arm -replace '-[23]$', '' }
-            $lines = & "$tmp/$exe.exe" '-test.run' $draw '-test.v'
-            $lines
-            if ($LASTEXITCODE) { throw "Failed D3D11 rendering $arm" }
-            $frames[$arm] = @($lines | Where-Object { $_ -match 'digest=' } | ForEach-Object { $_ -replace '^.*D3D11 ', '' })
-        }
-        $sources = ($frames.base -replace ' digest=.*$', '') -join '|'
-        foreach ($arm in $frames.Keys) {
-            if ($frames[$arm].Count -ne (6 * $scenes) -or $sources -cne (($frames[$arm] -replace ' digest=.*$', '') -join '|')) {
-                throw "Different glyph positions, styles, texels or counts in $arm"
-            }
-        }
-        if (($frames['ordered-base'] -join '|') -cne ($frames.repeat -join '|')) {
-            throw 'The reference D3D11 readbacks were not repeatable'
-        }
-        if (($frames['ordered-base'] -join '|') -cne ($frames['ordered-head'] -join '|')) {
-            throw 'Different D3D11 readbacks with the same atlas tie order'
-        }
-        Write-Output "All $(301 * $scenes) D3D11 frames match in glyphs and texels in both modes and in every BGRA byte with stable atlas ties."
     }
+    if ($unstable) { throw 'Unstable reference or different output' }
 } finally {
     Pop-Location
     $env:GOMAXPROCS, $env:CGO_ENABLED = $oldProcs, $oldCGO

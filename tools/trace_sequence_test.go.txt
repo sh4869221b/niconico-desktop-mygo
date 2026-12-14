@@ -1,0 +1,50 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"fmt"
+	"github.com/egoist/mygo/ui"
+	"math"
+	"slices"
+	"testing"
+)
+
+func traceSequence(t *testing.T, view *ui.Tester, d *danmakuOverlay, ms int64) {
+	layout := sha256.New()
+	for _, q := range d.active {
+		x := (d.width - q.width) / 2
+		if q.style.position == scrollComment {
+			x = q.x(ms, d.width)
+		}
+		fmt.Fprintf(layout, "%q %d %d %x %x %x %x %x %+v\n", q.body, q.start, q.end,
+			math.Float32bits(q.width), math.Float32bits(q.height), math.Float32bits(x),
+			math.Float32bits(q.y), math.Float32bits(q.fontSize), q.style)
+	}
+	frame := view.LastTestScene()
+	// Keep glyph order and device geometry independent of texture
+	// coordinates. Hash each source before dropping its UV location.
+	geom, texels, colors := sha256.New(), sha256.New(), sha256.New()
+	glyphs := slices.Clone(frame.Glyphs)
+	for i := range glyphs {
+		g := &glyphs[i]
+		a := frame.MaskAtlas
+		if g.Colored || g.Subpixel {
+			a = frame.ColorAtlas
+		}
+		for y := 0; y < int(g.VH); y++ {
+			pos := ((int(g.V)+y)*a.W + int(g.U)) * a.BPP
+			row := a.Pix[pos:][:int(g.UW)*a.BPP]
+			texels.Write(row)
+			if g.Colored {
+				colors.Write(row)
+			}
+		}
+		g.U, g.V = 0, 0
+	}
+	if err := binary.Write(geom, binary.LittleEndian, glyphs); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Logf("probe=%dx%d active=%d layout=%x glyphs=%d geom=%x mask=%dx%d color=%dx%d rgb=%x texels=%x", frame.Width, frame.Height, len(d.active), layout.Sum(nil), len(glyphs), geom.Sum(nil), frame.MaskAtlas.W, frame.MaskAtlas.H, frame.ColorAtlas.W, frame.ColorAtlas.H, colors.Sum(nil), texels.Sum(nil))
+}
