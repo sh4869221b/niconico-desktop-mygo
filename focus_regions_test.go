@@ -62,6 +62,7 @@ func TestLoginHelpParticipatesInContentFocusCycle(t *testing.T) {
 	b := &browser{navigation: []screenRoute{routeFor(home)}, closed: true, showLibrary: true, closeHelpAcknowledged: true}
 	v := ui.NewTester(b.draw, 640, 520)
 	b.loginHelp = true // Help shown after a failure in existing official browsing.
+	b.updateBrowseSurface()
 	v.Frame()
 	v.Key(ui.Ctrl, ui.KeyL)
 	v.Key(0, ui.KeyF6)
@@ -84,6 +85,7 @@ func TestLoginHelpParticipatesInContentFocusCycle(t *testing.T) {
 		t.Fatal("could not return from the expanded library to the login instructions", err)
 	}
 	b.official, b.officialTarget = true, login // WebView2 startup failed and the native help is still visible.
+	b.updateBrowseSurface()
 	v.Frame()
 	v.Key(ui.Ctrl, ui.KeyL)
 	v.Key(ui.Shift, ui.KeyF6)

@@ -75,13 +75,13 @@ func (s *System) CenterLabel(l *Layout, content string, style Style, width float
 	defer s.mu.Unlock()
 	s.takeAppFonts()
 	p := Params{Text: content, Style: style, Width: width, NoWrap: true, Align: Center}
-	if c := s.layouts[p]; c != nil {
+	if c := s.findLayout(&p, hashParams(&p)); c != nil {
 		s.useLayout(c)
 		return &c.layout
 	}
 	want := Params{Text: content, Style: style, KeepSpaces: true}
-	if l == nil || l.Params != want {
-		prev := s.layouts[want]
+	if l == nil || l.gen != uint32(s.gen) || l.Params != want {
+		prev := s.findLayout(&want, hashParams(&want))
 		if prev == nil {
 			return nil
 		}
@@ -104,6 +104,6 @@ func (s *System) CenterLabel(l *Layout, content string, style Style, width float
 	c.layout.Params.NoWrap = true
 	c.layout.Params.Align = Center
 	realign(&c.layout, l)
-	c.bytes = layoutBytes(c)
-	return s.keepLayout(c)
+	c.bytes = int32(layoutBytes(c))
+	return s.keepLayout(c, hashParams(&c.layout.Params))
 }

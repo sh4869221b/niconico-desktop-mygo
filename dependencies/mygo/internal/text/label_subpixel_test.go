@@ -134,7 +134,7 @@ func TestVerifiedSubpixelCache(t *testing.T) {
 		k    glyphKey
 		want []byte
 	}{{k, want}, {key, original}} {
-		g := s.Glyph(f, item.k.id, 1, float32(item.k.subX)/6, 0, true)
+		g := s.Glyph(f, item.k.id, 1, float32(item.k.subX)/6, 0, true, true)
 		stride := int(g.W) * 4
 		if e.calls != 0 || !g.OK || !g.Subpixel || !g.Thin || stride*b.h != len(item.want) || int(g.H) != b.h || g.Left != -1 || g.Top != -7 {
 			t.Fatalf("bad restored glyph %+v", g)
@@ -161,7 +161,8 @@ func TestVerifiedSubpixelCache(t *testing.T) {
 	missing.subX = 5
 	for i, scale := range []float32{1, 1, 1.001} {
 		delete(s.glyphs, missing)
-		g := s.Glyph(f, missing.id, scale, 5.0/6, 0, true)
+		s.clearFastGlyphs() // eviction also invalidates the direct-mapped cache
+		g := s.Glyph(f, missing.id, scale, 5.0/6, 0, true, true)
 		wantCalls, first := 1, byte(10)
 		if i == 2 {
 			wantCalls, first = 2, 42

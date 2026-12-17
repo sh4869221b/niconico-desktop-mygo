@@ -29,8 +29,8 @@ func TestQualitySwitchRunsBeforePreferenceLockIsReleased(t *testing.T) {
 	p := &playerWindow{target: home + "watch/sm9", mode: nativePlayback, native: &nativePlayer{stream: s}}
 	b.player = p
 	var switches []streamQuality
-	view := ui.NewTester(func(c *ui.Context) {
-		b.drawNativeQuality(c, p, p.native, func(open *playerWindow, old *nativePlayer, quality streamQuality) {
+	view := ui.NewTester(func() {
+		b.drawNativeQuality(p, p.native, func(open *playerWindow, old *nativePlayer, quality streamQuality) {
 			state := b.captureNativeQuality(old, routeFor(p.target))
 			if open != p || old != open.native || state.at != 17*time.Second || !state.paused || state.volume != .43 || !state.muted {
 				t.Fatal("switch lost position, pause or audio state")
@@ -79,8 +79,8 @@ func TestAsyncQualitySaveFailureKeepsSessionChoiceAndCorruptFile(t *testing.T) {
 	receive := qualitySaveTestDispatch(t, b)
 	p := &playerWindow{target: home + "watch/sm9", mode: nativePlayback, native: &nativePlayer{}}
 	b.player = p
-	view := ui.NewTester(func(c *ui.Context) {
-		b.drawNativeQuality(c, p, p.native, func(open *playerWindow, old *nativePlayer, quality streamQuality) {
+	view := ui.NewTester(func() {
+		b.drawNativeQuality(p, p.native, func(open *playerWindow, old *nativePlayer, quality streamQuality) {
 			// The playback change failed, but its requested quality still
 			// belongs to the current session and subsequent restarts.
 			old.quality = quality

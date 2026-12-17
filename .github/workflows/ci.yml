@@ -43,18 +43,20 @@ jobs:
       - name: Vet
         run: go vet -mod=readonly ./...
       - name: Build and package
+        if: success() || (failure() && github.event_name == 'pull_request' && github.event.pull_request.draft && github.head_ref == 'codex/mygo-1.0-beta')
         env:
-          VERIFY_PACKAGE: ${{ github.event_name == 'pull_request' && (github.head_ref == 'codex/issue-150-release-zip-size' || github.head_ref == 'codex/official-login-window') }}
+          VERIFY_PACKAGE: ${{ github.event_name == 'pull_request' && (github.head_ref == 'codex/issue-150-release-zip-size' || github.head_ref == 'codex/official-login-window' || (github.event.pull_request.draft && github.head_ref == 'codex/mygo-1.0-beta')) }}
         shell: pwsh
         run: ./tools/releasecheck/package.ps1
       - name: Verify the packaged official login window
-        if: github.event_name == 'pull_request' && github.head_ref == 'codex/official-login-window'
+        if: github.event_name == 'pull_request' && (github.head_ref == 'codex/official-login-window' || github.head_ref == 'codex/mygo-1.0-beta')
         shell: pwsh
         run: |
           Get-Content SHA256SUMS.txt
           Expand-Archive NiconicoDesktopMyGo-win-x64.zip -DestinationPath "$env:RUNNER_TEMP/login-window-smoke"
           ./tools/releasecheck/official-login-smoke.ps1 "$env:RUNNER_TEMP/login-window-smoke/NiconicoDesktopMyGo.exe"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success() || (failure() && github.event_name == 'pull_request' && github.event.pull_request.draft && github.head_ref == 'codex/mygo-1.0-beta' && hashFiles('NiconicoDesktopMyGo-win-x64.zip') != '')
         with:
           name: NiconicoDesktopMyGo-win-x64
           path: |
@@ -62,6 +64,7 @@ jobs:
             SHA256SUMS.txt
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success() || (failure() && github.event_name == 'pull_request' && github.event.pull_request.draft && github.head_ref == 'codex/mygo-1.0-beta' && hashFiles('NiconicoDesktopMyGo-debug-win-x64.zip') != '')
         with:
           name: NiconicoDesktopMyGo-debug-win-x64
           path: |

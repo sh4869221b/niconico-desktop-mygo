@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	s "github.com/egoist/mygo/style"
 	"slices"
 	"strconv"
 	"strings"
@@ -144,9 +145,9 @@ func TestDanmakuTextKeepsOutlineAndClip(t *testing.T) {
 	var overlay danmakuOverlay
 	r := ui.Rect{X: 20, Y: 10, W: 140, H: 105}
 	cues := makeDanmakuCues([]timedComment{{Body: "TEST", VposMs: 0, Commands: []string{"ue", "red", "big"}}})
-	img := ui.Render(func(ctx *ui.Context) {
-		ui.Box(ctx).Fill().Background(ui.RGB(255, 255, 255)).Children(func() {
-			overlay.draw(ctx, r, cues, 500)
+	img := ui.Render(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(255, 255, 255))).Children(func() {
+			danmakuTestLayer(func(p *ui.Painter) { overlay.paint(p, r, cues, 500) })
 		})
 	}, 180, 125, 1)
 	red, dark := 0, 0
@@ -239,22 +240,31 @@ func TestDanmakuMergePreservesStableTies(t *testing.T) {
 	}
 }
 
+func referenceDanmakuLayout(body string, size, width float32, centered bool) *ui.TextLayout {
+	shape := ui.TextShape{Width: width, Language: "ja"}
+	if centered {
+		shape.Align = s.Center
+	}
+	return ui.ShapeRichTextWith([]ui.Span{{Text: body}}, s.Of(s.Font("Arial"), s.FontSize(size), s.FontWeight(s.Bold), s.LineHeight(1.15)), shape)
+}
+
 func TestSharedDanmakuExtentMatchesShapedText(t *testing.T) {
 	var labels ui.TextLabels
-	ui.NewTester(func(c *ui.Context) { labels = c.TextLabels() }, 320, 180).Frame()
+	ui.NewTester(func() { labels = ui.Current().TextLabels() }, 320, 180).Frame()
 	font := ui.Font{Family: "Arial", Size: 29, Weight: 700, Lang: "ja", LineHeight: 1.15}
 	for _, body := range []string{"  固定　コメント  ", "音符 🎵\n歌詞 e\u0301\n👩‍💻 مرحبا", "aaa\n　　\n短い行"} {
 		for _, width := range []float32{0, 180, 601.5} {
 			for _, centered := range []bool{false, true} {
 				var w, h float32
 				if centered {
-					layout := ui.ShapeRichTextWith([]ui.Span{{Text: body}}, font, ui.TextShape{Width: width, Align: ui.Center})
-					for _, line := range layout.Lines() {
-						w = max(w, line.Rect.X+line.Rect.W)
-						h = max(h, line.Rect.Y+line.Rect.H)
+					layout := referenceDanmakuLayout(body, font.Size, width, true)
+					for _, line := range layout.Lines {
+						w = max(w, line.X+line.Width)
+						h = max(h, line.Y+line.Height)
 					}
 				} else {
-					w, h = ui.ShapeText(body, font, width).Size()
+					layout := referenceDanmakuLayout(body, font.Size, width, false)
+					w, h = layout.Width, layout.Height
 				}
 				if gotW, gotH := sharedDanmakuExtent(body, font, width, centered); gotW != w || gotH != h {
 					t.Fatalf("%q at %v centered=%t: got %v x %v, want %v x %v", body, width, centered, gotW, gotH, w, h)

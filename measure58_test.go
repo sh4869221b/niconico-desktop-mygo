@@ -115,12 +115,13 @@ func TestMeasure58(t *testing.T) {
 		var pendingFollowup string
 		const firstTarget, nextTarget = 566 * time.Second, 530 * time.Second
 		const windowTitle = "Issue 58 / local HLS"
-		mark := func(event string) {
+		markAt := func(event string, at time.Time) {
 			_ = seek58Log.Encode(map[string]any{
-				"event": event, "utc_ns": time.Now().UnixNano(), "trial": trial,
+				"event": event, "utc_ns": at.UnixNano(), "trial": trial,
 				"paused": s.Paused(), "ready": s.Ready() && !s.Preparing(),
 			})
 		}
+		mark := func(event string) { markAt(event, time.Now()) }
 		wake := wakeMeasurement58{mode: wakeMode, stream: s, mark: mark}
 		onPointer := func(event *seekPointerEvent58, at time.Time, reason string) {
 			fields := map[string]any{"utc_ns": at.UnixNano(), "trial": trial, "paused": s.Paused()}
@@ -139,8 +140,45 @@ func TestMeasure58(t *testing.T) {
 			}
 			_ = seek58Log.Encode(fields)
 		}
-		p.win = mygo.NewWindow(mygo.WindowOptions{Title: windowTitle + " / F8 start, F7 input, F9 end", Width: 1000, Height: 700, Content: ui.View(func(c *ui.Context) {
-			if c.Shortcut(0, ui.KeyF8) && !c.ShortcutRepeated() && !inTrial {
+		p.win = mygo.NewWindow(mygo.WindowOptions{Title: windowTitle + " / F8 start, F7 input, F9 end", Width: 1000, Height: 700, Content: ui.View(func() {
+			c := ui.Current()
+			hidden := c.WindowHidden()
+			var elapsed time.Duration
+			var shown time.Time
+			ui.Watch(hidden.Get, func(hide, _ bool) {
+				if hide {
+					if !shown.IsZero() {
+						elapsed += c.Now().Sub(shown)
+						shown = time.Time{}
+					}
+				} else {
+					shown = c.Now()
+				}
+			})
+			var f9, ending bool
+			runFollowup := func() {
+				if inTrial && stepAccepted && !pointerActive {
+					// Issue the follow-up after the view has returned from FrameStep.
+					// The callback can already have arrived; the trace checks this.
+					stepAccepted = false
+					command := pendingFollowup
+					pendingFollowup = ""
+					if !ending && s.Paused() {
+						switch command {
+						case "play":
+							mark("fixed-followup-play")
+							n.togglePlayback()
+						case "seek":
+							mark("fixed-followup-seek")
+							n.seek(nextTarget, "fixture")
+						}
+					}
+				}
+			}
+			ui.Shortcut(0, ui.KeyF8, func() {
+				if c.ShortcutRepeated() || inTrial {
+					return
+				}
 				trial++
 				inTrial = true
 				scripted, stepAccepted = false, false
@@ -153,38 +191,36 @@ func TestMeasure58(t *testing.T) {
 					_ = seek58Log.Encode(event)
 					if scripted && pendingFollowup != "" && event["event"] == "mf-frame" && event["step_hresult"] == uint32(0) {
 						stepAccepted = true
+						c.Post(runFollowup)
 					}
 				})
 				p.win.SetTitle(fmt.Sprintf("%s / trial %d recording / F9 end", windowTitle, trial))
-			}
-			f9 := c.Shortcut(0, ui.KeyF9) && !c.ShortcutRepeated() && inTrial && !pointerActive
-			ending := f9 && (wakeMode == "" || wakeMode == "f9" || wakeMode == "resume")
-			startInput := c.Shortcut(0, ui.KeyF7) && !c.ShortcutRepeated() && inTrial && !ending && !scripted &&
-				wakeMode != "resume" &&
-				(s.Paused() || pointerMode == "drag" || pointerMode == "click" && followup == "") &&
-				(wakeMode == "" || s.Paused()) &&
-				s.Ready() && !s.Preparing() && s.Duration() > firstTarget
-			if startInput && pointerMode == "" {
-				scripted = true
-				mark("fixed-seek-start")
-				n.seek(firstTarget, "fixture")
-			}
-			measure58Track = seekTrack58{}
-			measuringWake := inTrial && !wake.released.IsZero()
-			if measuringWake {
-				if f9 {
+			})
+			ui.Shortcut(0, ui.KeyF9, func() {
+				if c.ShortcutRepeated() || !inTrial || pointerActive || f9 {
+					return
+				}
+				f9 = true
+				ending = wakeMode == "" || wakeMode == "f9" || wakeMode == "resume"
+				if !wake.released.IsZero() {
 					mark("wake-f9-before-view")
 				}
-				mark("wake-view-start")
-			}
-			b.drawPlayer(p, c)
-			if measuringWake {
-				mark("wake-view-end")
-				if f9 {
-					mark("wake-f9-after-view")
+				// Only F9 requests a control frame. In particular, never run
+				// a continuous frame loop during the silent interval.
+				ui.OnFrame(func(ui.Frame) bool { return false })
+			})
+			ui.Shortcut(0, ui.KeyF7, func() {
+				if c.ShortcutRepeated() || !inTrial || ending || scripted || wakeMode == "resume" ||
+					!(s.Paused() || pointerMode == "drag" || pointerMode == "click" && followup == "") ||
+					!(wakeMode == "" || s.Paused()) || !s.Ready() || s.Preparing() || s.Duration() <= firstTarget {
+					return
 				}
-			}
-			if startInput && pointerMode != "" {
+				if pointerMode == "" {
+					scripted = true
+					mark("fixed-seek-start")
+					n.seek(firstTarget, "fixture")
+					return
+				}
 				start, confirmed := s.ConfirmedPosition()
 				if confirmed && start < firstTarget {
 					scripted, pointerActive = true, true
@@ -193,50 +229,55 @@ func TestMeasure58(t *testing.T) {
 					}
 					replaySeekPointer58(ctx, p.win, pointerMode, start, firstTarget, s.Duration(), onPointer)
 				}
-			}
-			if stepAccepted && !pointerActive {
-				// Issue the follow-up after the view has returned from FrameStep.
-				// The callback can already have arrived; the trace checks this.
-				stepAccepted = false
-				command := pendingFollowup
-				pendingFollowup = ""
-				if !ending && s.Paused() {
-					switch command {
-					case "play":
-						mark("fixed-followup-play")
-						n.togglePlayback()
-					case "seek":
-						mark("fixed-followup-seek")
-						n.seek(nextTarget, "fixture")
+			})
+			b.drawPlayer(p)
+			ui.ObserveMeasure58Frame(func() {
+				if inTrial && !wake.released.IsZero() {
+					markAt("wake-view-start", c.Now())
+					mark("wake-view-end")
+					if f9 {
+						mark("wake-f9-after-view")
 					}
 				}
-			}
-			if !startupReported && (n.status != "" || s.Ready() && !s.Preparing()) {
-				visible, _ := c.WindowVisibleTime()
-				_ = seek58Log.Encode(map[string]any{"event": "startup-result", "utc_ns": time.Now().UnixNano(),
-					"window_visible_ns": visible.Nanoseconds(), "ready": s.Ready(), "preparing": s.Preparing(),
-					"failure": n.status})
-				startupReported = true
-			}
-			state := map[string]any{"event": "sample", "position_ns": s.Position().Nanoseconds(), "ready": s.Ready(), "preparing": s.Preparing(), "buffering": s.Buffering(), "playing": s.Playing(), "paused": s.Paused(), "failure": n.status}
-			if position, confirmed := s.ConfirmedPosition(); confirmed {
-				state["confirmed_position_ns"] = position.Nanoseconds()
-			}
-			encoded, _ := json.Marshal(state)
-			if string(encoded) != last {
-				last = string(encoded)
-				state["utc_ns"] = time.Now().UnixNano()
-				_ = seek58Log.Encode(state)
-			}
-			if ending {
-				video.SetMeasure58Trace(nil)
-				mark("trial-end")
-				inTrial = false
-				wake.stop()
-				p.win.SetTitle(fmt.Sprintf("%s / trial %d recorded / F8 start", windowTitle, trial))
-			}
+				f9 = false
+				if !startupReported && (n.status != "" || s.Ready() && !s.Preparing()) {
+					visible := elapsed
+					if !shown.IsZero() {
+						visible += c.Now().Sub(shown)
+					}
+					_ = seek58Log.Encode(map[string]any{"event": "startup-result", "utc_ns": time.Now().UnixNano(),
+						"window_visible_ns": visible.Nanoseconds(), "ready": s.Ready(), "preparing": s.Preparing(),
+						"failure": n.status})
+					startupReported = true
+				}
+				state := map[string]any{"event": "sample", "position_ns": s.Position().Nanoseconds(), "ready": s.Ready(), "preparing": s.Preparing(), "buffering": s.Buffering(), "playing": s.Playing(), "paused": s.Paused(), "failure": n.status}
+				if position, confirmed := s.ConfirmedPosition(); confirmed {
+					state["confirmed_position_ns"] = position.Nanoseconds()
+				}
+				encoded, _ := json.Marshal(state)
+				if string(encoded) != last {
+					last = string(encoded)
+					state["utc_ns"] = time.Now().UnixNano()
+					_ = seek58Log.Encode(state)
+				}
+				if ending {
+					video.SetMeasure58Trace(nil)
+					mark("trial-end")
+					inTrial = false
+					wake.stop()
+					p.win.SetTitle(fmt.Sprintf("%s / trial %d recorded / F8 start", windowTitle, trial))
+				}
+				ending = false
+			})
 			if periodicPoll {
-				c.After(50 * time.Millisecond)
+				var cancelPoll func()
+				var poll func()
+				poll = func() {
+					p.win.Invalidate()
+					cancelPoll = c.After(50*time.Millisecond, poll)
+				}
+				cancelPoll = c.After(50*time.Millisecond, poll)
+				ui.OnCleanup(func() { cancelPoll() })
 			}
 		})})
 		wake.win = p.win

@@ -5,8 +5,10 @@ import (
 	"errors"
 	"image"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -41,12 +43,13 @@ func TestNativeFailureOffersRetryAndRetainsState(t *testing.T) {
 	}
 	p := &playerWindow{native: n}
 	b := &browser{}
-	v := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560)
+	v := ui.NewTester(func() { b.drawPlayer(p) }, 960, 560)
 	if _, ok := v.Find("独自プレーヤーで再試行"); !ok {
 		t.Fatal("no same-mode retry")
 	}
 	n.loadingStream = true
 	n.cancel = context.CancelFunc(func() {})
+	p.updateNativeView()
 	v.Frame()
 	if _, ok := v.Find("独自プレーヤーで再試行"); ok {
 		t.Fatal("retry offered while already loading")
@@ -71,28 +74,35 @@ func (d *failingNativeStageDecoder) Next() (ui.VideoFrame, error) {
 }
 
 func TestRetryKeepsThePlayingIntentAndStartingPointAfterFailures(t *testing.T) {
-	stream, err := ui.NewVideoPlayer(new(failingNativeStageDecoder))
-	if err != nil {
-		t.Fatal(err)
-	}
-	v := ui.NewTester(func(c *ui.Context) { ui.Video(c, stream).Fill() }, 640, 480)
-	v.Advance(time.Second)
-	if stream.Err() == nil || stream.Playing() || stream.Paused() {
-		t.Fatalf("fixture did not fail during playback: %v", stream.Err())
-	}
-	route := routeFor(home + "watch/sm9?from=2")
-	previous := &nativePlayer{stream: stream, retryAt: 25 * time.Second, cancel: func() {}}
-	previous.failStream("mid-stream failure")
-	if previous.retryPaused || previous.retryAt != 25*time.Second {
-		t.Fatalf("lost playing intent or position: paused=%v time=%v", previous.retryPaused, previous.retryAt)
-	}
-	for range 2 {
-		next := newNativeAttempt(route, previous.retryAt, previous.retryPaused, func() {})
-		next.startAt = 0 // Media Foundation accepted the start but never displayed a picture.
-		next.failStream("startup timeout")
-		if next.retryAt != 25*time.Second || next.retryPaused {
-			t.Fatalf("consecutive failed retry discarded state: paused=%v time=%v", next.retryPaused, next.retryAt)
+	tagBackSynctest(t, func(t *testing.T) {
+		stream, err := ui.NewVideoPlayer(new(failingNativeStageDecoder))
+		if err != nil {
+			t.Fatal(err)
 		}
-		previous = next
-	}
+		defer stream.Close()
+		v := ui.NewTester(func() { ui.Video(stream).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 640, 480)
+		synctest.Wait()
+		v.Frame()
+		v.Advance(time.Second)
+		synctest.Wait()
+		v.Frame()
+		if stream.Err() == nil || stream.Playing() || stream.Paused() {
+			t.Fatalf("fixture did not fail during playback: %v", stream.Err())
+		}
+		route := routeFor(home + "watch/sm9?from=2")
+		previous := &nativePlayer{stream: stream, retryAt: 25 * time.Second, cancel: func() {}}
+		previous.failStream("mid-stream failure")
+		if previous.retryPaused || previous.retryAt != 25*time.Second {
+			t.Fatalf("lost playing intent or position: paused=%v time=%v", previous.retryPaused, previous.retryAt)
+		}
+		for range 2 {
+			next := newNativeAttempt(route, previous.retryAt, previous.retryPaused, func() {})
+			next.startAt = 0 // Media Foundation accepted the start but never displayed a picture.
+			next.failStream("startup timeout")
+			if next.retryAt != 25*time.Second || next.retryPaused {
+				t.Fatalf("consecutive failed retry discarded state: paused=%v time=%v", next.retryPaused, next.retryAt)
+			}
+			previous = next
+		}
+	})
 }

@@ -34,12 +34,14 @@ func (b *browser) submitLibrarySave(request librarySaveRequest) bool {
 	}
 	before := b.librarySaves.message
 	accepted := b.librarySaves.submit(request)
+	defer b.footerChanged()
 	if accepted {
 		// A different saver can still be draining after the library was
 		// ready. Any newly accepted edit makes that previous answer stale.
 		b.libraryCloseReady = false
 	}
 	if b.win != nil && (accepted || b.librarySaves.message != before) {
+		// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 		b.win.Invalidate()
 	}
 	return accepted
@@ -51,6 +53,7 @@ func (b *browser) receiveLibrarySave(s *librarySaveSession, result librarySaveRe
 	}
 	wasFailed := s.failed
 	s.receive(result)
+	defer b.footerChanged()
 	if result.err != nil {
 		b.cancelAppSaveClose()
 		if !wasFailed {
@@ -68,10 +71,14 @@ func (b *browser) receiveLibrarySave(s *librarySaveSession, result librarySaveRe
 	}
 	b.finishLibraryClose(s)
 	if b.win != nil && !b.closed {
+		// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 		b.win.Invalidate()
 	}
-	if p := b.player; result.err == nil && !b.closed && p != nil && p.win != nil && p.native != nil && !p.native.recorded {
-		p.win.Invalidate()
+	if p := b.player; result.err == nil && !b.closed && p != nil && p.native != nil && !p.native.recorded {
+		n := p.native
+		if stream := n.stream; stream != nil && stream.Ready() && !stream.Preparing() {
+			n.recorded = b.recordVideo(p, p.target, p.title)
+		}
 	}
 }
 
@@ -110,6 +117,7 @@ func (b *browser) requestLibraryClose() bool {
 					if !b.closed && s.closeBy == deadline {
 						b.finishLibraryClose(s)
 						if !b.closed {
+							// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 							b.win.Invalidate()
 						}
 					}
@@ -123,14 +131,16 @@ func (b *browser) requestLibraryClose() bool {
 	return false
 }
 
-func (b *browser) drawLibrarySaveStatus(c *ui.Context) {
+func (b *browser) drawLibrarySaveStatus() {
 	s := b.librarySaves
 	if s == nil || s.pending == 0 {
 		return
 	}
-	ui.Text(c, s.message).Role(ui.RoleStatus).Wrap()
-	if s.failed && ui.Button(c, "保存を再試行").Clicked() {
-		s.retry()
-		c.Invalidate()
+	ui.Text(s.message).Role(ui.RoleStatus)
+	// TODO(mygo 1.0): Clicked() is gone: run the code in .OnClick(func() { … })
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+	if s.failed {
+		ui.Button("保存を再試行").OnClick(func() { s.retry(); b.footerChanged() })
+		// TODO(mygo 1.0): c.Invalidate is gone: change a signal, and what reads it updates (from a goroutine, in c.Post)
 	}
 }

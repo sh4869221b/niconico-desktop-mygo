@@ -35,7 +35,7 @@ func TestLibrarySidebarBuildsVisibleRowsAndTabsThroughThem(t *testing.T) {
 		t.Fatalf("built %d labelled nodes for 500 items", built)
 	}
 	first, later := libraryEntryLabel(items[0], false), libraryEntryLabel(items[50], false)
-	if _, ok := view.Access(libraryEntryLabel(items[499], false)); ok {
+	if _, ok := view.AccessNamed(libraryEntryLabel(items[499], false)); ok {
 		t.Fatal("distant item was built before scrolling")
 	}
 	clickLibraryControl(t, view, first)
@@ -53,10 +53,10 @@ func TestLibrarySidebarBuildsVisibleRowsAndTabsThroughThem(t *testing.T) {
 			t.Fatalf("Tab skipped the delete button at row %d", i)
 		}
 	}
-	if row, ok := view.Access(later); !ok || row.Offscreen {
+	if row, ok := view.AccessNamed(later); !ok || row.Offscreen {
 		t.Fatal("keyboard traversal did not scroll the focused row into view")
 	}
-	if row, ok := view.Access(first); ok && !row.Offscreen {
+	if row, ok := view.AccessNamed(first); ok && !row.Offscreen {
 		t.Fatal("the library did not move past its first row")
 	}
 }
@@ -66,12 +66,12 @@ func TestLibrarySidebarKeepsAnchorAndRefreshesAfterSaveRetry(t *testing.T) {
 	b, receive := newLibrarySaveTestBrowser(t, library{Pins: items})
 	b.libraryQuery = "計測動画"
 	view := ui.NewTester(b.draw, 1260, 850)
-	first, ok := view.Access(libraryEntryLabel(items[0], false))
+	first, ok := view.AccessNamed(libraryEntryLabel(items[0], false))
 	if !ok || first.Offscreen {
 		t.Fatal("first row missing")
 	}
 	for range 3 {
-		view.Scroll(first.Bounds.X+20, first.Bounds.Y+10, 0, 370)
+		view.Scroll(ui.Point{X: first.Bounds.X + 20, Y: first.Bounds.Y + 10}, 0, 370)
 	}
 	i, last := b.pinnedLibrary.list.Visible()
 	if i < 2 || last < i+2 {
@@ -79,12 +79,12 @@ func TestLibrarySidebarKeepsAnchorAndRefreshesAfterSaveRetry(t *testing.T) {
 	}
 	anchorName := libraryEntryLabel(items[i], false)
 	target := items[i+2]
-	before, _ := view.Access(anchorName)
+	before, _ := view.AccessNamed(anchorName)
 	clickLibraryControl(t, view, "視聴履歴")
 	clickLibraryControl(t, view, "登録済み")
 	clickLibraryControl(t, view, "登録・履歴")
 	clickLibraryControl(t, view, "登録・履歴")
-	if now, ok := view.Access(anchorName); !ok || now.Bounds.Y != before.Bounds.Y {
+	if now, ok := view.AccessNamed(anchorName); !ok || now.Bounds.Y != before.Bounds.Y {
 		t.Fatalf("scroll position changed after switching tabs and hiding: %v to %v", before.Bounds, now.Bounds)
 	}
 
@@ -107,16 +107,16 @@ func TestLibrarySidebarKeepsAnchorAndRefreshesAfterSaveRetry(t *testing.T) {
 	clickLibraryControl(t, view, "保存を再試行")
 	receive()
 	view.Frame()
-	if now, ok := view.Access(anchorName); !ok || now.Bounds.Y != before.Bounds.Y || b.librarySaves.failed {
+	if now, ok := view.AccessNamed(anchorName); !ok || now.Bounds.Y != before.Bounds.Y || b.librarySaves.failed {
 		t.Fatalf("retry lost the visible anchor: %v to %v", before.Bounds, now.Bounds)
 	}
-	if _, ok := view.Access(deleteLabel); ok {
+	if _, ok := view.AccessNamed(deleteLabel); ok {
 		t.Fatal("deleted row was built from the stale filtered snapshot")
 	}
 	clickLibraryControl(t, view, "元に戻す")
 	receive()
 	view.Frame()
-	if _, ok := view.Access(deleteLabel); !ok || !view.HasText("101 / 101 件") {
+	if _, ok := view.AccessNamed(deleteLabel); !ok || !view.HasText("101 / 101 件") {
 		t.Fatal("undo did not restore the filtered row or count")
 	}
 }
@@ -128,12 +128,12 @@ func TestLibrarySidebarShowsNewHistoryAtTopAndPreservesResumeControls(t *testing
 	b, receive := newLibrarySaveTestBrowser(t, library{History: items})
 	view := ui.NewTester(b.draw, 850, 740)
 	clickLibraryControl(t, view, "視聴履歴")
-	before, ok := view.Access(libraryEntryLabel(items[0], true))
+	before, ok := view.AccessNamed(libraryEntryLabel(items[0], true))
 	if !ok || before.Offscreen {
 		t.Fatal("first history row is not visible")
 	}
 	resume := items[0].Title + "を続きから再生"
-	if row, ok := view.Access(resume); !ok || row.Offscreen || !row.Focusable ||
+	if row, ok := view.AccessNamed(resume); !ok || row.Offscreen || !row.Focusable ||
 		!view.HasText("最終視聴: 2026-11-28 21:34") || !view.HasText("視聴位置: 1:03 / 3:00") {
 		t.Fatal("history row lost its position or resume control")
 	}
@@ -144,7 +144,7 @@ func TestLibrarySidebarShowsNewHistoryAtTopAndPreservesResumeControls(t *testing
 	}, nil)
 	receive()
 	view.Frame()
-	if row, ok := view.Access(libraryEntryLabel(newItem, true)); !ok || row.Offscreen || row.Bounds.Y != before.Bounds.Y {
+	if row, ok := view.AccessNamed(libraryEntryLabel(newItem, true)); !ok || row.Offscreen || row.Bounds.Y != before.Bounds.Y {
 		t.Fatalf("new history row did not appear first: %v, want Y=%v", row.Bounds, before.Bounds.Y)
 	}
 	clickLibraryControl(t, view, "ライブラリを広く表示")
@@ -170,11 +170,11 @@ func BenchmarkLibrarySidebar(b *testing.B) {
 				data: library{Pins: librarySidebarFixture(scenario.entries)}, libraryQuery: scenario.query}
 			rec := ui.NewRecorder(app.draw, ui.RecorderOptions{Width: 1260, Height: 850})
 			defer rec.Close()
-			rec.Frame(0)
+			rec.Frame(0, nil)
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := range b.N {
-				rec.Frame(time.Second / 60 * time.Duration(i+1))
+				rec.Frame(time.Second/60*time.Duration(i+1), nil)
 			}
 		})
 	}

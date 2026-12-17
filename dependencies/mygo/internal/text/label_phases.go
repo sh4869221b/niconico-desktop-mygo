@@ -223,7 +223,7 @@ func (h *labelCache) bitmap(s *System, key glyphKey, scale, dx float32) bitmap {
 			return b
 		}
 	}
-	b := s.engine().glyph(key.font, key.id, scale, dx, key.shade, key.subpixel && key.stroke == 0)
+	b := s.engineGlyph(key.font, key.id, scale, dx, key.shade, key.subpixel && key.stroke == 0, !key.unhinted)
 	if h.color.burst && h.color.entries != nil && b.subpixel {
 		h.color.record(key, scale, b)
 	}

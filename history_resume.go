@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -157,12 +158,12 @@ func (b *browser) flushPlayerProgress(p *playerWindow) bool {
 	}
 	return b.savePlaybackProgress(p, time.Now(), true, true)
 }
-func (b *browser) drawHistoryResume(c *ui.Context, e entry) {
+func (b *browser) drawHistoryResume(e entry) {
 	if e.Kind != "動画" {
 		return
 	}
 	if !e.LastViewedAt.IsZero() {
-		ui.Text(c, "最終視聴: "+e.LastViewedAt.Local().Format("2006-01-02 15:04")).FontSize(12).Wrap()
+		ui.Text("最終視聴: " + e.LastViewedAt.Local().Format("2006-01-02 15:04")).Style(s.FontSize(12))
 	}
 	if e.PositionKnown {
 		text := "視聴位置: " + formatPlaybackTime(time.Duration(e.PositionSeconds*float64(time.Second)))
@@ -172,16 +173,16 @@ func (b *browser) drawHistoryResume(c *ui.Context, e entry) {
 		if e.Completed {
 			text = "視聴完了"
 		}
-		ui.Text(c, text).FontSize(12).Wrap()
+		ui.Text(text).Style(s.FontSize(12))
 	}
-	ui.Row(c).Wrap().Gap(4).Children(func() {
+	ui.Row().Style(s.Wrap(true), s.Gap(4)).Children(func() {
 		if e.PositionKnown && !e.Completed && e.PositionSeconds > 0 {
-			if ui.Button(c, "続きから").Label(e.Title + "を続きから再生").Clicked() {
+			ui.Button("続きから").Label(e.Title + "を続きから再生").OnClick(func() {
 				b.openPlayerWithHistoryTarget(historyPlaybackURL(e, true), b.playMode, e.openURL())
-			}
+			})
 		}
-		if ui.Button(c, "最初から").Label(e.Title + "を最初から再生").Clicked() {
+		ui.Button("最初から").Label(e.Title + "を最初から再生").OnClick(func() {
 			b.openPlayerWithHistoryTarget(historyPlaybackURL(e, false), b.playMode, e.openURL())
-		}
+		})
 	})
 }

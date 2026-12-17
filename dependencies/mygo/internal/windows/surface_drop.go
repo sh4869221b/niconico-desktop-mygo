@@ -323,6 +323,11 @@ func (t *dropTarget) drop(data, pt, effect uintptr) {
 				}
 				b = buf
 				switch id {
+				case cfDIB, cfDIBV5:
+					b, err = dibToPNG(buf)
+					if err != nil {
+						return
+					}
 				case cfUnicodeText:
 					b = []byte(unicodeTextToLF(oleText(buf)))
 				case uint16(cfHTML):
@@ -387,6 +392,9 @@ func droppedPaths(data uintptr) []string {
 		return nil
 	}
 	defer procReleaseStgMedium.Call(uintptr(unsafe.Pointer(&m)))
+	if m.Tymed != tymedHGlobal || m.Handle == 0 {
+		return nil
+	}
 	return droppedHDropPaths(m.Handle)
 }
 

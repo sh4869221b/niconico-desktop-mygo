@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -26,7 +27,7 @@ func TestLongVideoSeekKeys(t *testing.T) {
 	n := &nativePlayer{stream: s, recorded: true}
 	p := &playerWindow{native: n}
 	b := &browser{}
-	v := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560)
+	v := ui.NewTester(func() { b.drawPlayer(p) }, 960, 560)
 	if err := v.Click("再生位置"); err != nil {
 		t.Fatal(err)
 	}
@@ -50,30 +51,46 @@ func TestLongVideoSeekKeys(t *testing.T) {
 }
 
 func TestSeekKeysKeepFractionalPointerOffset(t *testing.T) {
-	seconds := 123.45
-	v := ui.NewTester(func(c *ui.Context) { ui.Slider(c, &seconds, 0, 7200).KeyboardStep(5, 30).Label("seek") }, 500, 80)
+	seconds := ui.NewSignal(123.45)
+	var scrub ui.SliderScrub
+	v := ui.NewTester(func() {
+		// TODO(mygo 1.0): ui.Slider takes a signal in 1.0, not a pointer: keep seconds in a *ui.Signal and pass it
+		// TODO(mygo 1.0): .KeyboardStep is not in 1.0: see docs/ui/migration.md
+		ui.ScrubSlider(seconds, 0, 7200, &scrub, 5, 30, func() {
+			if at, ok := scrub.Commit(); ok {
+				seconds.Set(at)
+			}
+		}).Label("seek")
+	}, 500, 80)
 	v.Key(0, ui.KeyTab)
 	v.Key(0, ui.KeyRight)
-	if math.Abs(seconds-128.45) > 1e-9 {
-		t.Fatalf("relative seek snapped fractional time: %f", seconds)
+	if math.Abs(seconds.Peek()-128.45) > 1e-9 {
+		t.Fatalf("relative seek snapped fractional time: %f", seconds.Peek())
 	}
 	v.Key(0, ui.KeyPageUp)
-	if math.Abs(seconds-158.45) > 1e-9 {
-		t.Fatalf("large seek snapped fractional time: %f", seconds)
+	if math.Abs(seconds.Peek()-158.45) > 1e-9 {
+		t.Fatalf("large seek snapped fractional time: %f", seconds.Peek())
 	}
 }
 
 func TestSeekPointerRemainsContinuous(t *testing.T) {
-	seconds := 0.0
-	v := ui.NewTester(func(c *ui.Context) {
-		ui.Slider(c, &seconds, 0, 7200).KeyboardStep(5, 30).Label("seek").Width(500)
+	seconds := ui.NewSignal(0.0)
+	var scrub ui.SliderScrub
+	v := ui.NewTester(func() {
+		// TODO(mygo 1.0): ui.Slider takes a signal in 1.0, not a pointer: keep seconds in a *ui.Signal and pass it
+		// TODO(mygo 1.0): .KeyboardStep is not in 1.0: see docs/ui/migration.md
+		ui.ScrubSlider(seconds, 0, 7200, &scrub, 5, 30, func() {
+			if at, ok := scrub.Commit(); ok {
+				seconds.Set(at)
+			}
+		}).Label("seek").Style(style.Width(500))
 	}, 500, 80)
 	r, ok := v.Find("seek")
 	if !ok {
 		t.Fatal("missing slider")
 	}
-	v.ClickAt(r.X+r.W*0.4137, r.Y+r.H/2)
-	if seconds <= 0 || seconds >= 7200 || seconds == float64(int(seconds/5))*5 {
-		t.Fatalf("pointer position was snapped: %f", seconds)
+	v.ClickAt(ui.Point{X: r.X + r.W*0.4137, Y: r.Y + r.H/2})
+	if seconds.Peek() <= 0 || seconds.Peek() >= 7200 || seconds.Peek() == float64(int(seconds.Peek()/5))*5 {
+		t.Fatalf("pointer position was snapped: %f", seconds.Peek())
 	}
 }

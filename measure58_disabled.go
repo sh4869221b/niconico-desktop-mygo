@@ -12,4 +12,4 @@ func traceSeek58(time.Duration, string) {}
 
 func traceNativeFailure58(string) {}
 
-func traceSeekSlider58(*ui.Context, ui.Element) {}
+func traceSeekSlider58(ui.Element) {}

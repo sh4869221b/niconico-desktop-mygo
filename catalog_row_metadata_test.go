@@ -91,7 +91,7 @@ func TestSeriesVideoMetadataUpdatesRowsAndOpensTagSearch(t *testing.T) {
 			before[2].tagsKnown || got.items[3].tagsKnown || !got.items[3].masked || got.items[4].link != "" {
 			t.Fatalf("metadata merge replaced or mutated rows: %+v", got.items)
 		}
-		if _, ok := view.Access("タグ検索 現在のタグ"); !ok || !view.HasText(snapshotPosted) ||
+		if _, ok := view.AccessNamed("タグ検索 現在のタグ"); !ok || !view.HasText(snapshotPosted) ||
 			view.HasText("投稿日時：2000/01/01 00:00 +00:00") {
 			t.Fatal(view.Texts())
 		}
@@ -149,7 +149,7 @@ func TestCatalogVideoMetadataLookupScope(t *testing.T) {
 			}
 			b := &browser{navigation: []screenRoute{r}, result: p, closed: true}
 			view := ui.NewTester(b.draw, 1100, 700)
-			_, hasTag := view.Access("タグ検索 索引")
+			_, hasTag := view.AccessNamed("タグ検索 索引")
 			if hasTag != tc.lookup || !tc.lookup && strings.Contains(strings.Join(view.Texts(), " "), "スナップショット") ||
 				r.kind == screenUserSeries && view.HasText("タグ未取得") {
 				t.Fatal(view.Texts())

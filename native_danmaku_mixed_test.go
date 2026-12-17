@@ -81,7 +81,8 @@ func TestDanmakuMixedTimeline(t *testing.T) {
 			n := mixedCommentPlayer(t, rng)
 			r := ui.Rect{X: 13, Y: 7, W: 460, H: 261}
 			var ms int64
-			view := ui.NewTesterWith(func(c *ui.Context) { n.danmaku.draw(c, r, n.comments, ms) }, 670, 385, ui.TesterOptions{Now: time.Unix(1, 0)})
+			var layer ui.Element
+			view := ui.NewTesterWith(func() { layer = danmakuTestLayer(func(p *ui.Painter) { n.danmaku.paint(p, r, n.comments, ms) }) }, 670, 385, ui.TesterOptions{Now: time.Unix(1, 0)})
 			views = append(views, view)
 			for f := range 84 {
 				if f%13 == 0 {
@@ -110,6 +111,7 @@ func TestDanmakuMixedTimeline(t *testing.T) {
 				default:
 					ms += int64(rng.IntN(220) + 5)
 				}
+				layer.Repaint()
 				view.Frame()
 				layout := sha256.New()
 				for _, q := range n.danmaku.active {

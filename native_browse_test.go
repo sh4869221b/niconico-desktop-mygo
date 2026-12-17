@@ -17,13 +17,13 @@ func TestBrowseLongListNavigation(t *testing.T) {
 	}
 	app := browser{navigation: []screenRoute{r}, closed: true}
 	app.presentNativeResult(p, nil)
-	view := ui.NewTester(func(c *ui.Context) {
+	view := ui.NewTester(func() {
 		if app.navigation[app.index] != r && app.result.title == p.title {
 			// Stand in for the asynchronous fetch of the detail page. The
 			// list cannot be displayed again unless Back restores its cache.
 			app.result = catalogPage{}
 		}
-		app.draw(c)
+		app.draw()
 	}, 1260, 850)
 	click := func(label string) {
 		t.Helper()
@@ -44,12 +44,12 @@ func TestBrowseLongListNavigation(t *testing.T) {
 		t.Fatal("the inline video link did not open the selected player")
 	}
 	// Reach an item that was outside the initial viewport, after resizing.
-	view.SetSize(1000, 600)
+	view.Resize(1000, 600)
 	for i := 0; i < 40; i++ {
-		view.Scroll(700, 500, 0, 480)
+		view.Scroll(ui.Point{X: 700, Y: 500}, 0, 480)
 	}
 	lastTitle := p.items[99].title
-	before, ok := view.Access(lastTitle)
+	before, ok := view.AccessNamed(lastTitle)
 	if !ok || before.Offscreen {
 		t.Fatal("the last row was not in view before opening detail")
 	}
@@ -57,7 +57,7 @@ func TestBrowseLongListNavigation(t *testing.T) {
 	checkRoute(p.items[99].link)
 	click("戻る")
 	checkRoute(r.target)
-	after, ok := view.Access(lastTitle)
+	after, ok := view.AccessNamed(lastTitle)
 	if !ok || !after.Focused || after.Offscreen || after.Bounds.Y != before.Bounds.Y || len(app.result.items) != 100 {
 		t.Fatalf("returning from detail did not restore the cached row position and focus: before %+v, after %+v", before, after)
 	}
@@ -65,7 +65,7 @@ func TestBrowseLongListNavigation(t *testing.T) {
 	checkRoute(p.items[99].link)
 	click("戻る")
 	for range 40 {
-		view.Scroll(700, 500, 0, -480)
+		view.Scroll(ui.Point{X: 700, Y: 500}, 0, -480)
 	}
 	click("投稿者")
 	checkRoute(p.items[0].owner)
@@ -114,7 +114,7 @@ func TestCatalogThumbnailOpensCorrectVirtualRow(t *testing.T) {
 		t.Fatal("right-click opened a video")
 	}
 	for range 40 {
-		view.Scroll(550, 500, 0, 460)
+		view.Scroll(ui.Point{X: 550, Y: 500}, 0, 460)
 	}
 	if err := view.Click(p.items[99].title + " を再生"); err != nil {
 		t.Fatal(err)
@@ -128,21 +128,25 @@ func TestCatalogThumbnailOpensCorrectVirtualRow(t *testing.T) {
 }
 
 func TestThumbnailGestureIgnoresDragAndDoubleClick(t *testing.T) {
-	var press thumbnailPress
 	for _, tc := range []struct {
-		clicks int
-		events []ui.InputEvent
-		cancel bool
+		clicks       int
+		move, scroll bool
+		cancel       bool
 	}{
-		{1, []ui.InputEvent{{Kind: ui.InputPointerUp, X: 2}}, false},
-		{2, []ui.InputEvent{{Kind: ui.InputPointerUp}}, true},
-		{1, []ui.InputEvent{{Kind: ui.InputPointerMove, Y: 12}, {Kind: ui.InputPointerUp}}, true},
-		{1, []ui.InputEvent{{Kind: ui.InputScroll}, {Kind: ui.InputPointerUp}}, true},
+		{1, false, false, false},
+		{2, false, false, true},
+		{1, true, false, true},
+		{1, false, true, true},
 	} {
-		press.input(ui.InputEvent{Kind: ui.InputPointerDown, Clicks: tc.clicks})
-		for _, ev := range tc.events {
-			press.input(ev)
+		var press thumbnailPress
+		press.pointer(ui.PointerEvent{Kind: ui.PointerPress, Clicks: tc.clicks})
+		if tc.move {
+			press.pointer(ui.PointerEvent{Kind: ui.PointerMove, Y: 12})
 		}
+		if tc.scroll {
+			press.scroll(ui.ScrollEvent{DY: 12})
+		}
+		press.pointer(ui.PointerEvent{Kind: ui.PointerRelease, X: 2})
 		if press.canceled != tc.cancel {
 			t.Errorf("gesture %+v cancellation was %v", tc, press.canceled)
 		}

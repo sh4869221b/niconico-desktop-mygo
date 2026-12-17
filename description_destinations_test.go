@@ -31,7 +31,7 @@ func TestDescriptionSearchPunctuation(t *testing.T) {
 				t.Fatalf("explicit destination changed: %#v, want %q", links, target)
 			}
 			b := &browser{index: -1, closed: true}
-			view := ui.NewTester(func(c *ui.Context) { b.drawDescription(c, parts) }, 900, 300)
+			view := ui.NewTester(func() { b.drawDescription(parts) }, 900, 300)
 			view.Key(0, ui.KeyTab)
 			if !view.Focused("作品を探す") {
 				t.Fatal("explicit search link could not be focused")
@@ -51,7 +51,7 @@ func TestDescriptionSearchPunctuation(t *testing.T) {
 func TestDescriptionExternalDestinationIsExplicitCopy(t *testing.T) {
 	_, _, parts := plainDescription(`<a href="https://example.invalid/path?q=1">作者のサイト</a>`)
 	b := &browser{index: -1, closed: true}
-	v := ui.NewTester(func(c *ui.Context) { b.drawDescription(c, parts) }, 900, 300)
+	v := ui.NewTester(func() { b.drawDescription(parts) }, 900, 300)
 	if !v.HasText("https://example.invalid/path?q=1") {
 		t.Fatal("external anchor hides destination")
 	}

@@ -22,17 +22,18 @@ var (
 )
 
 type seekTrack58 struct {
-	bounds ui.Rect
+	slider ui.Element
 	inset  float32
 	rtl    bool
 }
 
 var measure58Track seekTrack58
 
-func traceSeekSlider58(c *ui.Context, slider ui.Element) {
+func traceSeekSlider58(slider ui.Element) {
+	c := ui.Current()
 	if seek58Log != nil {
 		// Slider's content begins half a knob width inside its outer box.
-		measure58Track = seekTrack58{slider.Bounds(), c.Theme().Space(5) / 2, c.Direction() == ui.RightToLeft}
+		measure58Track = seekTrack58{slider, c.Theme().Space(5) / 2, c.Direction() == ui.RightToLeft}
 	}
 }
 
@@ -107,11 +108,12 @@ func replaySeekPointer58(ctx context.Context, win *mygo.Window, mode string, sta
 					return
 				}
 				track := measure58Track
-				if track.bounds.W <= 2*track.inset || track.bounds.H <= 0 {
+				bounds := track.slider.Bounds()
+				if bounds.W <= 2*track.inset || bounds.H <= 0 {
 					abort("seek slider was not laid out")
 					return
 				}
-				x, y := seekPointerPosition58(track.bounds, track.inset, track.rtl, event.position, duration)
+				x, y := seekPointerPosition58(bounds, track.inset, track.rtl, event.position, duration)
 				px, py := int(math.Round(float64(x)*scale)), int(math.Round(float64(y)*scale))
 				if px < 0 || px > math.MaxInt16 || py < 0 || py > math.MaxInt16 {
 					abort("seek slider lies outside the measurement surface coordinates")

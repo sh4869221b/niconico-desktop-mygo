@@ -28,21 +28,20 @@ func TestResultStatusAnnouncesEachTransitionOnce(t *testing.T) {
 	}
 	b.busy = true
 	b.epoch++
+	b.catalogChanged()
 	check("読み込み中…")
-	if a, ok := v.Access("結果領域"); !ok || !a.Busy {
+	if a, ok := v.AccessNamed("結果領域"); !ok || !a.Busy {
 		t.Fatal("result region is not busy")
 	}
-	b.busy = false
-	b.resultErr = errors.New("通信失敗")
+	b.presentNativeResult(catalogPage{}, errors.New("通信失敗"))
 	check("通信失敗")
 	b.busy = true
 	b.epoch++
+	b.catalogChanged()
 	check("読み込み中…")
-	b.busy = false
-	b.resultErr = nil
-	b.result.items = []card{{title: "first"}, {title: "second"}}
+	b.presentNativeResult(catalogPage{items: []card{{title: "first"}, {title: "second"}}}, nil)
 	check("このページに2件の結果を読み込みました。")
-	if a, ok := v.Access("結果領域"); !ok || a.Busy {
+	if a, ok := v.AccessNamed("結果領域"); !ok || a.Busy {
 		t.Fatal("result region remained busy")
 	}
 	b.reportStatus("保存しました。")

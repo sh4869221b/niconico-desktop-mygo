@@ -37,8 +37,8 @@ func TestOfficialPlayerCreationFailureCanRetryInItsWindow(t *testing.T) {
 		t.Fatal("first failure did not retain a retryable video")
 	}
 	var requested playbackMode
-	view := ui.NewTester(func(c *ui.Context) {
-		p.draw(c, func(mode playbackMode) {
+	view := ui.NewTester(func() {
+		p.draw(func(mode playbackMode) {
 			requested = mode
 			if mode == webPlayback {
 				b.attachPlayerUsing(p, failCreate)

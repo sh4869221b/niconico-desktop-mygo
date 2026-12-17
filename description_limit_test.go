@@ -17,7 +17,7 @@ func TestDescriptionLinkLimitExplained(t *testing.T) {
 		t.Fatal("initial unique link limit changed")
 	}
 	b := &browser{closed: true, navigation: []screenRoute{routeFor(home + "watch/sm9")}}
-	v := ui.NewTester(func(c *ui.Context) { b.drawDescription(c, parts) }, 800, 600)
+	v := ui.NewTester(func() { b.drawDescription(parts) }, 800, 600)
 	if !v.HasText("一部のリンクを省略しています") {
 		t.Fatal("omission is silent")
 	}

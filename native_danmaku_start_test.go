@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"image"
 	"reflect"
 	"sync"
 	"testing"
@@ -117,18 +118,24 @@ func TestStartMeasuresKeepUIPlacement(t *testing.T) {
 	var base, candidate danmakuOverlay
 	var selected *danmakuOverlay
 	var cache *danmakuStartBatch
-	view := ui.NewTester(func(c *ui.Context) {
-		if selected != nil {
-			selected.drawWithStartMetrics(c, r, cues, 0, cache)
-		}
+	var layer ui.Element
+	view := ui.NewTester(func() {
+		layer = danmakuTestLayer(func(p *ui.Painter) {
+			if selected != nil {
+				selected.paintWithStart(p, r, cues, 0, cache)
+			}
+		})
 	}, 600, 360)
 	selected = &base
+	layer.Repaint()
 	view.Frame()
 	before := view.Image()
 	selected = nil
+	layer.Repaint()
 	view.Frame()
 	selected = &candidate
 	cache = &danmakuStartBatch{entries: work.snapshot(), throughMS: startMetricsWindow.Milliseconds()}
+	layer.Repaint()
 	view.Frame()
 	after := view.Image()
 	if len(cache.entries) != 0 || !reflect.DeepEqual(base.active, candidate.active) || !bytes.Equal(before.Pix, after.Pix) {
@@ -141,7 +148,12 @@ func TestStartMeasuresLateArrivalKeepsNormalInstall(t *testing.T) {
 		rows: []timedComment{{Body: "late", VposMs: 0}},
 	}
 	data.cues = makeDanmakuCues(data.rows)
-	n := &nativePlayer{stream: &ui.VideoPlayer{}}
+	stream, err := ui.NewVideoPlayer(danmakuTestVideo{image.NewRGBA(image.Rect(0, 0, 40, 30))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	n := &nativePlayer{stream: stream}
 	n.installComments(nil)
 	if len(n.comments) != 0 {
 		t.Fatal("a pending response affected display")
@@ -173,24 +185,30 @@ func TestStartMetricsSurviveUntilLaterOpeningFrames(t *testing.T) {
 	var selected *danmakuOverlay
 	var start *danmakuStartBatch
 	var ms int64
-	view := ui.NewTester(func(c *ui.Context) {
-		if selected != nil {
-			selected.drawWithStartMetrics(c, r, cues, ms, start)
-		}
+	var layer ui.Element
+	view := ui.NewTester(func() {
+		layer = danmakuTestLayer(func(p *ui.Painter) {
+			if selected != nil {
+				selected.paintWithStart(p, r, cues, ms, start)
+			}
+		})
 	}, 600, 360)
 	for i, at := range []int64{0, 100, 167, 192} {
 		ms = at
 		selected = &ref
 		start = nil
+		layer.Repaint()
 		view.Frame()
 		before := view.Image()
 		selected = nil
+		layer.Repaint()
 		view.Frame()
 		selected = &n.danmaku
 		start = n.useStartMetrics(geometry, time.Duration(at)*time.Millisecond)
 		if start == nil {
 			t.Fatalf("lost the opening batch at %d ms", at)
 		}
+		layer.Repaint()
 		view.Frame()
 		after := view.Image()
 		if !reflect.DeepEqual(ref.active, n.danmaku.active) || !bytes.Equal(before.Pix, after.Pix) {

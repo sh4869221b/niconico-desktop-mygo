@@ -26,6 +26,7 @@ func TestPreviousViewInCatalog(t *testing.T) {
 				t.Fatal(view.Texts())
 			}
 			b.data.History = []entry{unknown}
+			b.invalidateLibraryLists()
 			view.Frame()
 			if view.HasText("前回視聴日時") {
 				t.Fatal("missing or deleted history was displayed:", view.Texts())
@@ -57,7 +58,7 @@ func TestPreviousViewStaysPreviousWhilePlaying(t *testing.T) {
 			if b.lastViewedAt(e.URL).Equal(watchedAt) {
 				t.Fatal("fixture did not record the current visit")
 			}
-			view := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 1060, 700)
+			view := ui.NewTester(func() { b.drawPlayer(p) }, 1060, 700)
 			const want = "前回視聴日時：2026-11-28 21:34"
 			if !view.HasText(want) {
 				t.Fatal(view.Texts())

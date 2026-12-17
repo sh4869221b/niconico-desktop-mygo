@@ -14,7 +14,6 @@ import (
 func TestSavedTagSearchRetainsChangedSortOnReselect(t *testing.T) {
 	for _, mode := range []string{"tag/", "search/"} {
 		t.Run(mode, func(t *testing.T) {
-
 			pin, _ := makeEntry(home+mode+"kitty", "保存したタグ条件")
 			other, _ := makeEntry(home+"tag/other?sort=v&order=a", "別条件")
 			sameTerm, _ := makeEntry(home+mode+"kitty?sort=f", "同じ語の別条件")

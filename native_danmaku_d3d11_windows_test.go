@@ -49,7 +49,7 @@ func recordPlayer(t *testing.T, cfg replayScene) (*nativePlayer, *ui.Recorder) {
 	}
 	p := &playerWindow{native: n}
 	app := &browser{player: p}
-	rec := ui.NewRecorder(func(c *ui.Context) { app.drawPlayer(p, c) }, ui.RecorderOptions{Width: cfg.width, Height: cfg.height})
+	rec := ui.NewRecorder(func() { app.drawPlayer(p) }, ui.RecorderOptions{Width: cfg.width, Height: cfg.height})
 	return n, rec
 }
 
@@ -75,7 +75,7 @@ func TestDanmakuPlaybackHeap(t *testing.T) {
 				return float64(int64(sample.HeapAlloc)-int64(start.HeapAlloc)) / (1 << 20)
 			}
 			for i := 0; i <= 300; i++ {
-				rec.Frame(time.Duration(i) * time.Second / 60)
+				rec.Frame(time.Duration(i)*time.Second/60, nil)
 				if i > 0 {
 					active += len(n.danmaku.active)
 				}
@@ -119,7 +119,7 @@ func TestDanmakuD3D11(t *testing.T) {
 			var submitted, read [301]time.Duration
 			for i := 0; i <= 300; i++ {
 				start := now()
-				frame := rec.Frame(time.Duration(i) * time.Second / 60)
+				frame := rec.Frame(time.Duration(i)*time.Second/60, nil)
 				if err := renderer.Draw(frame); err != nil {
 					t.Fatalf("frame %d: %v", i, err)
 				}

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/commenttext"
 )
@@ -281,7 +282,6 @@ type danmakuOverlay struct {
 	layouts       []ui.LabelLayout // same order and lifetime as active
 	measures      map[commentMeasureKey]commentMeasure
 	labels        ui.TextLabels
-	drawLabels    func(*ui.Painter, ui.Rect)
 	// A DPI transition can precede the resize notification. Preserve the
 	// current lanes until geometry changes, then discard the old dimensions.
 	metricsScaleChanged bool
@@ -316,16 +316,16 @@ func danmakuBounds(view, picture ui.Rect) ui.Rect {
 	picture.W = w
 	return picture
 }
-func (d *danmakuOverlay) draw(ctx *ui.Context, r ui.Rect, comments []danmakuCue, ms int64) {
-	d.drawWithStartMetrics(ctx, r, comments, ms, nil)
+func (d *danmakuOverlay) paint(p *ui.Painter, r ui.Rect, comments []danmakuCue, ms int64) {
+	d.paintWithStart(p, r, comments, ms, nil)
 }
 
-func (d *danmakuOverlay) drawWithStartMetrics(ctx *ui.Context, r ui.Rect, comments []danmakuCue, ms int64, start *danmakuStartBatch) {
+func (d *danmakuOverlay) paintWithStart(p *ui.Painter, r ui.Rect, comments []danmakuCue, ms int64, start *danmakuStartBatch) {
 	if r.W < 10 || r.H < 30 {
 		return
 	}
-	d.labels = ctx.TextLabels()
-	if d.prewarm.setScale(ctx.RenderScale()) {
+	d.labels = p.TextLabels()
+	if d.prewarm.setScale(p.Scale()) {
 		d.metricsScaleChanged = true
 	}
 	resized := d.width != r.W || d.height != r.H
@@ -400,12 +400,7 @@ func (d *danmakuOverlay) drawWithStartMetrics(ctx *ui.Context, r ui.Rect, commen
 	if len(d.active) == 0 {
 		return
 	}
-	// The overlay is hidden from hit testing and accessibility. Paint the
-	// positioned labels as a group without building one UI node per cue.
-	if d.drawLabels == nil {
-		d.drawLabels = d.paint
-	}
-	ui.Box(ctx).Absolute().Left(r.X).Top(r.Y).Size(r.W, r.H).IgnoreInput(true).AccessHidden(true).Draw(d.drawLabels)
+	p.ClipLabels(r, func() { d.paintLabels(p, r) })
 }
 
 // Shared text cache eviction can otherwise reshape a whole large burst
@@ -457,15 +452,11 @@ func (d *danmakuOverlay) reserveBurst(pending []danmakuCue, ms int64) int {
 	return glyphs
 }
 
-func (d *danmakuOverlay) paint(p *ui.Painter, bounds ui.Rect) {
-	p.Clip(bounds, 0, func() { d.paintLabels(p, bounds) })
-}
-
 func (d *danmakuOverlay) paintLabels(p *ui.Painter, r ui.Rect) {
 	labels := d.labels.Painter(p)
 	labels.ReserveGlyphs(d.glyphEstimate)
 	stroke := 2 * max(1, r.H/280)
-	dark, light := ui.NewTextStroke(stroke, ui.RGB(0, 0, 0)), ui.NewTextStroke(stroke, ui.RGB(255, 255, 255))
+	dark, light := ui.NewTextStroke(stroke, style.RGB(0, 0, 0)), ui.NewTextStroke(stroke, style.RGB(255, 255, 255))
 	font := ui.Font{Family: "Arial", Weight: 700, Lang: "ja", LineHeight: 1.15}
 	for i := range d.active {
 		item := &d.active[i]
@@ -478,12 +469,15 @@ func (d *danmakuOverlay) paintLabels(p *ui.Painter, r ui.Rect) {
 			continue
 		}
 		rgb := item.style.rgb
-		color := ui.RGB(uint8(rgb>>16), uint8(rgb>>8), uint8(rgb))
+		color := style.RGB(uint8(rgb>>16), uint8(rgb>>8), uint8(rgb))
 		border := dark
 		if rgb == 0 {
 			border = light
 		}
 		font.Size = item.fontSize
+		// Match Text's absolute inset, including the precision of negative
+		// offsets as scrolling glyphs leave the viewport.
+		x, _ = style.Offset(x).Resolve(r.W)
 		box := ui.Rect{X: r.X + x, Y: r.Y + item.y, W: item.width + 0.5, H: item.height}
 		labels.Draw(&d.layouts[i], box, item.body, font, color, border, fixed)
 	}

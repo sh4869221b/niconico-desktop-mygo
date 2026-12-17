@@ -89,7 +89,7 @@ func TestOverflowStrokeRestore(t *testing.T) {
 		t.Fatal("repeated overflow not captured")
 	}
 	id := uint32(42_000)
-	first := s.StrokeGlyph(f, id, 1, 0, 0, false, 12)
+	first := s.StrokeGlyph(f, id, 1, 0, 0, false, true, 12)
 	if !first.OK || e.calls != 1 {
 		t.Fatal(first, e.calls)
 	}
@@ -114,7 +114,7 @@ func TestOverflowStrokeRestore(t *testing.T) {
 	delete(s.glyphs, recorded)
 	s.frame += 9
 	h.expire(s.frame)
-	second := s.StrokeGlyph(f, id, 1, 0, 0, false, 12)
+	second := s.StrokeGlyph(f, id, 1, 0, 0, false, true, 12)
 	if !second.OK || e.calls != 1 || !bytes.Equal(im(second), want) || first.Left != second.Left || first.Top != second.Top || first.W != second.W || first.H != second.H {
 		t.Fatal("restored coverage, bounds or number of engine calls differ", first, second, e.calls)
 	}

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/internal/media"
+	"github.com/egoist/mygo/style"
 )
 
 type silentSeekPicture struct {
@@ -15,6 +16,8 @@ type silentSeekPicture struct {
 
 func (*silentSeekPicture) SetWake(func())              {}
 func (*silentSeekPicture) Pause()                      {}
+func (*silentSeekPicture) Duration() time.Duration     { return time.Hour }
+func (*silentSeekPicture) Position() time.Duration     { return 0 }
 func (*silentSeekPicture) Close() error                { return nil }
 func (*silentSeekPicture) Interval() time.Duration     { return time.Second / 30 }
 func (*silentSeekPicture) State() (media.State, error) { return media.Ready, nil }
@@ -37,9 +40,9 @@ func TestPausedVideoPollsLatePictureOnKeyboardOrNeutralRedraw(t *testing.T) {
 		stream := NewEngineVideoPlayer(e)
 		stream.Pause()
 		keySeen := false
-		window := NewTester(func(c *Context) {
-			keySeen = keySeen || c.Shortcut(0, KeyF9)
-			Video(c, stream).Fill()
+		window := NewTester(func() {
+			Shortcut(0, KeyF9, func() { keySeen = true })
+			Video(stream).Style(style.Width(style.Fill), style.Height(style.Fill))
 		}, 100, 100)
 		if !stream.Ready() || e.transfers != 1 {
 			t.Fatalf("initial picture not shown: %+v", e)
@@ -55,6 +58,7 @@ func TestPausedVideoPollsLatePictureOnKeyboardOrNeutralRedraw(t *testing.T) {
 		if f9 {
 			window.Key(0, KeyF9)
 		} else {
+			window.e.refreshPausedVideos() // The same path as Window.Invalidate.
 			window.Frame()
 		}
 		if e.transfers != 2 || e.seeks != 1 || e.plays != 0 || !stream.Paused() || keySeen != f9 {
@@ -94,7 +98,7 @@ func TestPausedVideoRequestsAcceptedSeekPictureWithoutInput(t *testing.T) {
 	stream := NewEngineVideoPlayer(e)
 	defer stream.Close()
 	stream.Pause()
-	window := NewTester(func(c *Context) { Video(c, stream).Fill() }, 100, 100)
+	window := NewTester(func() { Video(stream).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 100, 100)
 	stream.Seek(566 * time.Second)
 	window.Frame() // Seek's initial redraw did not have a new picture.
 	e.ready = true // Backend becomes ready silently and has no land event.
@@ -140,7 +144,7 @@ func TestVideoStartHoldUsesStillPictureBeforeReleasingAudio(t *testing.T) {
 		}) {
 			t.Fatal("engine did not prepare")
 		}
-		view := NewTester(func(c *Context) { Video(c, stream).Fill() }, 100, 100)
+		view := NewTester(func() { Video(stream).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 100, 100)
 		if stream.Ready() || e.presents != 0 || e.plays != 0 || e.prepares != 1 || polls == 0 {
 			t.Fatal("picture or playback escaped the startup hold")
 		}
@@ -155,10 +159,10 @@ func TestVideoStartHoldUsesStillPictureBeforeReleasingAudio(t *testing.T) {
 			// The headless renderer may not acknowledge a native startup
 			// surface. Simulate the acknowledgement only after the image
 			// is actually available to the renderer.
-			if stream.eng.startImage == nil || stream.eng.startImage != stream.bitmap.img || e.presents != 0 || e.plays != 0 {
+			if stream.startImage == nil || stream.startImage != stream.bmp.img || e.presents != 0 || e.plays != 0 {
 				t.Fatal("released playback before handing the ready image to the renderer")
 			}
-			stream.eng.presentedStart()
+			stream.presentedStart()
 		}
 		if !stream.Ready() || width != 1 || e.presents != 1 || e.volume != 0.37 || stream.Paused() != pause ||
 			(e.plays > 0) == pause {

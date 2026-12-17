@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/settingsfile"
 )
@@ -95,11 +96,18 @@ func (b *browser) saveNativeDisplay() {
 	}
 }
 
+func (n *nativePlayer) setDanmakuFontSize(size danmakuFontSize) {
+	n.cancelStartMetrics()
+	n.danmaku.setFontSize(size)
+	if revision := n.danmakuRevision; revision != nil {
+		revision.Set(revision.Peek() + 1)
+	}
+}
+
 func (b *browser) changeDanmakuFontSize(size danmakuFontSize) {
 	b.danmakuFontSize = size
 	if p := b.player; p != nil && p.native != nil {
-		p.native.cancelStartMetrics()
-		p.native.danmaku.setFontSize(size)
+		p.native.setDanmakuFontSize(size)
 		if p.win != nil {
 			p.win.Invalidate()
 		}
@@ -111,7 +119,7 @@ func (b *browser) changeDanmakuFontSize(size danmakuFontSize) {
 	}
 }
 
-func (b *browser) drawNativeDisplaySettings(c *ui.Context) {
+func (b *browser) drawNativeDisplaySettings() {
 	names := []string{"OSの動きを減らす設定に合わせる", "表示", "非表示"}
 	current := names[0]
 	if b.nativeDisplay.Danmaku == "show" {
@@ -119,42 +127,49 @@ func (b *browser) drawNativeDisplaySettings(c *ui.Context) {
 	} else if b.nativeDisplay.Danmaku == "hide" {
 		current = names[2]
 	}
-	ui.Row(c).Wrap().Gap(8).Children(func() {
-		ui.Text(c, "次の動画の弾幕")
-		if ui.Select(c, &current, names).Label("弾幕の初期表示").Width(290).Changed() {
+	ui.Row().Style(s.Wrap(true), s.Gap(8)).Children(func() {
+		ui.Text("次の動画の弾幕")
+		// TODO(mygo 1.0): ui.Select takes a signal in 1.0, not a pointer: keep current in a *ui.Signal and pass it
+		// TODO(mygo 1.0): Changed() is gone: .OnChange(fn) runs after the user changes the widget's value; ui.Watch or ui.Effect on its signal follow the app's writes too
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+		currentSignal := ui.NewSignal(current)
+		ui.Select(currentSignal, names).Label("弾幕の初期表示").Style(s.Width(290)).OnChange(func() {
 			b.nativeDisplay.Danmaku = "system"
-			if current == names[1] {
+			if currentSignal.Peek() == names[1] {
 				b.nativeDisplay.Danmaku = "show"
-			} else if current == names[2] {
+			} else if currentSignal.Peek() == names[2] {
 				b.nativeDisplay.Danmaku = "hide"
 			}
 			b.saveNativeDisplay()
-		}
+		})
 	})
-	row := ui.Row(c.Key("danmaku-font-size")).Wrap().Gap(8).AlignItems(ui.Center)
-	draft := ui.Local(row, "size", func() string { return strconv.Itoa(int(b.danmakuFontSize.effective())) })
-	row.Children(func() {
-		ui.Text(c, "独自プレーヤーの弾幕文字サイズ")
-		input := ui.TextInput(c, draft).Label("標準コメントの文字サイズ").Keyboard(ui.KeyboardNumber).Width(64)
-		ui.Text(c, "論理ピクセル")
-		value, err := strconv.Atoi(strings.TrimSpace(*draft))
+	draft := ui.NewSignal(strconv.Itoa(int(b.danmakuFontSize.effective())))
+	notice := ui.NewSignal(b.danmakuFontNotice)
+	parse := func() (danmakuFontSize, bool) {
+		value, err := strconv.Atoi(strings.TrimSpace(draft.Get()))
 		size := danmakuFontSize(value)
-		valid := err == nil && size.valid()
-		apply := ui.Button(c, "適用").Label("弾幕の文字サイズを適用").Disabled(!valid)
-		if valid && (apply.Clicked() || input.Submitted()) {
-			b.changeDanmakuFontSize(size)
-			*draft = strconv.Itoa(value)
-		}
-		if ui.Button(c, "標準に戻す").Label("弾幕の文字サイズを標準に戻す").Clicked() {
-			b.changeDanmakuFontSize(defaultDanmakuFontSize)
-			*draft = strconv.Itoa(defaultDanmakuFontSize)
-		}
-	})
-	ui.Text(c, fmt.Sprintf("映像の高さが360論理ピクセルのときの標準コメントの文字サイズです（%d～%dの整数、既定%d）。映像の高さに合わせて拡縮し、big・smallにも反映します。", minDanmakuFontSize, maxDanmakuFontSize, defaultDanmakuFontSize)).Wrap()
-	if b.danmakuFontNotice != "" {
-		ui.Text(c, b.danmakuFontNotice).Role(ui.RoleStatus).Wrap()
+		return size, err == nil && size.valid()
 	}
+	save := func(size danmakuFontSize) {
+		b.changeDanmakuFontSize(size)
+		draft.Set(strconv.Itoa(int(size)))
+		notice.Set(b.danmakuFontNotice)
+	}
+	apply := func() {
+		if size, ok := parse(); ok {
+			save(size)
+		}
+	}
+	ui.Row().Key("danmaku-font-size").Style(s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.Text("独自プレーヤーの弾幕文字サイズ")
+		ui.TextInput(draft).Keyboard(ui.KeyboardNumber).OnSubmit(apply).Label("標準コメントの文字サイズ").Style(s.Width(64))
+		ui.Text("論理ピクセル")
+		ui.Button("適用").Label("弾幕の文字サイズを適用").Disabled(func() bool { _, ok := parse(); return !ok }).OnClick(apply)
+		ui.Button("標準に戻す").Label("弾幕の文字サイズを標準に戻す").OnClick(func() { save(defaultDanmakuFontSize) })
+	})
+	ui.Text(fmt.Sprintf("映像の高さが360論理ピクセルのときの標準コメントの文字サイズです（%d～%dの整数、既定%d）。映像の高さに合わせて拡縮し、big・smallにも反映します。", minDanmakuFontSize, maxDanmakuFontSize, defaultDanmakuFontSize))
+	ui.Show(func() bool { return notice.Get() != "" }, func() { ui.Text(notice).Role(ui.RoleStatus) })
 	if b.nativeDisplayNotice != "" {
-		ui.Text(c, b.nativeDisplayNotice).Wrap()
+		ui.Text(b.nativeDisplayNotice)
 	}
 }

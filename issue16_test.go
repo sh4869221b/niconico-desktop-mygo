@@ -23,8 +23,7 @@ func TestRankingFailureShowsRecoveryWithoutChangingOrder(t *testing.T) {
 	if b.navigation[0] != r {
 		t.Fatal("ranking silently replaced")
 	}
-	b.resultErr = nil
-	b.result.searchMode = "スナップショット検索"
+	b.presentNativeResult(catalogPage{searchMode: "スナップショット検索"}, nil)
 	v.Frame()
 	if !v.HasText("検索インデックスの更新には時差") {
 		t.Fatal(v.Texts())

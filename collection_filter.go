@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 )
@@ -216,36 +217,50 @@ type collectionFilterControls struct {
 	open, focusInput, focusButton bool
 }
 
-func (b *browser) drawCollectionFilter(c *ui.Context, r screenRoute, p catalogPage, state *collectionFilterControls) {
-	controls := ui.Row(c.Key(collectionFilterKey{r.kind, r.key, r.collectionQuery})).Gap(8).Wrap().AlignItems(ui.Center)
-	query := ui.Local(controls, "collection title", func() string { return r.collectionQuery })
+func (b *browser) drawCollectionFilter(r screenRoute, p catalogPage, state *collectionFilterControls) {
+	controls := ui.Row().Key(collectionFilterKey{r.kind, r.key, r.collectionQuery}).Style(s.Gap(8), s.Wrap(true), s.Align(s.Center))
+	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
+	query := ui.NewSignal(r.collectionQuery)
 	controls.Children(func() {
-		input := ui.TextInput(c, query).Label("一覧全体の動画タイトル").Placeholder("動画タイトル").Width(230)
+		term := func() string { return strings.TrimSpace(query.Get()) }
+		apply := func() {
+			if text := term(); text != "" && text != r.collectionQuery {
+				next := r.withPage(0)
+				next.collectionQuery = text
+				b.openNative(next, true)
+			}
+		}
+		input := ui.TextInput(query).Placeholder("動画タイトル").OnSubmit(apply).Label("一覧全体の動画タイトル").Style(s.Width(230))
 		if state.focusInput {
 			state.focusInput = false
-			input.Focus()
+			input.AutoFocus()
 		}
-		term := strings.TrimSpace(*query)
-		canFilter := term != "" && term != r.collectionQuery
-		if ui.Button(c, "絞り込む").Disabled(!canFilter).Clicked() || input.Submitted() && canFilter {
-			next := r.withPage(0)
-			next.collectionQuery = term
-			b.openNative(next, true)
-		}
-		if r.collectionQuery != "" && ui.Button(c, "絞り込みを解除").Clicked() {
-			next := r.withPage(0)
-			next.collectionQuery = ""
-			state.open, state.focusButton = false, true
-			b.openNative(next, true)
-		}
-		if r.collectionQuery == "" && ui.Button(c, "閉じる").Label("絞り込み欄を閉じる").Clicked() {
-			state.open, state.focusButton = false, true
+		ui.Button("絞り込む").Disabled(func() bool {
+			text := term()
+			return text == "" || text == r.collectionQuery
+		}).OnClick(apply)
+		if r.collectionQuery != "" {
+			ui.Button("絞り込みを解除").OnClick(func() {
+				next := r.withPage(0)
+				next.collectionQuery = ""
+				state.open = false
+				ui.Batch(func() {
+					b.openNative(next, true)
+					b.nativeVisit().filter.focusButton = true
+				})
+			})
+		} else {
+			ui.Button("閉じる").Label("絞り込み欄を閉じる").OnClick(func() {
+				state.open, state.focusButton = false, true
+				b.catalogChanged()
+			})
 		}
 	})
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if r.collectionQuery != "" && !b.busy && b.resultErr == nil {
-		ui.Text(c, fmt.Sprintf("一覧全体から %d 件", len(p.items))).Role(ui.RoleStatus)
+		ui.Textf("一覧全体から %d 件", len(p.items)).Role(ui.RoleStatus)
 		if p.collectionRefiltered {
-			ui.Text(c, "直前に取得した公開一覧から絞り込みました。「更新」で最新の一覧を取得できます。").Wrap()
+			ui.Text("直前に取得した公開一覧から絞り込みました。「更新」で最新の一覧を取得できます。")
 		}
 	}
 }

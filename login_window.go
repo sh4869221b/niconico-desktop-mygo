@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 )
@@ -14,8 +15,9 @@ type loginWindow struct {
 	win       *mygo.Window
 	view      *mygo.WebView
 	visit     officialLoginVisit
-	status    string
-	failed    bool
+	status    *ui.Signal[string]
+	failed    *ui.Signal[bool]
+	page      *ui.Signal[*mygo.WebView]
 	confirmed bool
 }
 
@@ -79,11 +81,11 @@ func (b *browser) openLoginWindow() {
 	if b.closed || b.loginWindow != nil {
 		return
 	}
-	w := &loginWindow{status: "ニコニコ公式ログインを読み込んでいます…"}
+	w := &loginWindow{status: ui.NewSignal("ニコニコ公式ログインを読み込んでいます…"), failed: ui.NewSignal(false), page: ui.NewSignal[*mygo.WebView](nil)}
 	b.loginWindow = w
 	w.win = mygo.NewWindow(mygo.WindowOptions{
 		Parent: b.win, Title: loginWindowTitle, Width: 740, Height: 700, MinWidth: 420, MinHeight: 400,
-		Content: ui.View(func(c *ui.Context) { b.drawLoginWindow(c, w) }),
+		Content: ui.View(func() { b.drawLoginWindow(w) }),
 	})
 	_ = w.win.SetIcon(appIconPNG)
 	w.win.OnClosed(func() { b.closeLoginWindow(w) })
@@ -108,7 +110,8 @@ func (b *browser) loadLoginWindow(w *loginWindow) {
 	if b.closed || b.loginWindow != w {
 		return
 	}
-	w.status, w.failed = "ニコニコ公式ログインを読み込んでいます…", false
+	w.status.Set("ニコニコ公式ログインを読み込んでいます…")
+	w.failed.Set(false)
 	b.trackOfficialLogin(&w.visit, login)
 	if w.view == nil {
 		view, err := w.win.NewWebView(b.officialWebViewOptions(""))
@@ -123,6 +126,7 @@ func (b *browser) loadLoginWindow(w *loginWindow) {
 			return
 		}
 		w.view = view
+		w.page.Set(view)
 		p := view.Page()
 		active := func() bool { return !b.closed && b.loginWindow == w && w.view == view }
 		p.OnWillNavigate(func(e *mygo.NavigateEvent) {
@@ -144,7 +148,8 @@ func (b *browser) loadLoginWindow(w *loginWindow) {
 			if !active() || !officialLoginWindowURL(p.URL()) {
 				return
 			}
-			w.status, w.failed = loginWindowPageStatus(p.URL()), false
+			w.status.Set(loginWindowPageStatus(p.URL()))
+			w.failed.Set(false)
 			w.win.Invalidate()
 			if w.visit.finish(p.URL()) {
 				b.verifyLoginWindow(w)
@@ -158,6 +163,7 @@ func (b *browser) loadLoginWindow(w *loginWindow) {
 		p.OnRenderProcessGone(func(string) {
 			if active() {
 				w.view = nil
+				w.page.Set(nil)
 				w.fail("公式ログイン画面が終了しました。再試行してください。")
 				go mygo.RunOnMain(view.Destroy)
 			}
@@ -170,7 +176,8 @@ func (b *browser) loadLoginWindow(w *loginWindow) {
 }
 
 func (w *loginWindow) fail(message string) {
-	w.status, w.failed = message, true
+	w.status.Set(message)
+	w.failed.Set(true)
 	w.win.Invalidate()
 }
 
@@ -178,7 +185,7 @@ func (b *browser) verifyLoginWindow(w *loginWindow) {
 	if b.closed || b.loginWindow != w {
 		return
 	}
-	w.status = "ログイン状態を確認しています…"
+	w.status.Set("ログイン状態を確認しています…")
 	w.win.Invalidate()
 	b.checkLoginWindowSession(w, func(state loginState) {
 		if state == loginAuthenticated {
@@ -208,27 +215,21 @@ func (b *browser) checkLoginWindowSession(w *loginWindow, complete func(loginSta
 	})
 }
 
-func (b *browser) drawLoginWindow(c *ui.Context, w *loginWindow) {
-	ui.Column(c).Fill().Background(c.Theme().Surface).Children(func() {
-		ui.Row(c).FillWidth().Padding(8, 12).Gap(8).Wrap().Children(func() {
-			ui.Text(c, "ニコニコ公式ログイン").Bold()
-			if ui.Button(c, "閉じる").Clicked() {
-				go mygo.RunOnMain(w.win.Close)
-			}
-			if w.failed && ui.Button(c, "再試行").Clicked() {
-				go mygo.RunOnMain(func() { b.loadLoginWindow(w) })
-			}
-			if w.view != nil && ui.Button(c, "ログイン状態を確認").Clicked() {
-				b.verifyLoginWindow(w)
+func (b *browser) drawLoginWindow(w *loginWindow) {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Surface)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Padding(8, 12), s.Gap(8), s.Wrap(true)).Children(func() {
+			ui.Text("ニコニコ公式ログイン").Style(s.FontWeight(s.Bold))
+			ui.Button("閉じる").OnClick(func() { go mygo.RunOnMain(w.win.Close) })
+			ui.Show(w.failed, func() { ui.Button("再試行").OnClick(func() { go mygo.RunOnMain(func() { b.loadLoginWindow(w) }) }) })
+			ui.Show(func() bool { return w.page.Get() != nil }, func() { ui.Button("ログイン状態を確認").OnClick(func() { b.verifyLoginWindow(w) }) })
+		})
+		ui.Text(w.status).Role(ui.RoleStatus)
+		ui.DynamicOn(w.page.Get, func(view *mygo.WebView) {
+			if view != nil {
+				ui.WebView(view).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0))
+			} else {
+				ui.Text("Windowsでは Microsoft Edge WebView2 Runtime が必要です。")
 			}
 		})
-		if w.status != "" {
-			ui.Text(c, w.status).Wrap().Role(ui.RoleStatus)
-		}
-		if w.view != nil {
-			ui.WebView(c, w.view).Grow(1).FillWidth().MinHeight(0)
-		} else {
-			ui.Text(c, "Windowsでは Microsoft Edge WebView2 Runtime が必要です。").Wrap()
-		}
 	})
 }

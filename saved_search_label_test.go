@@ -20,16 +20,16 @@ func TestSavedSearchSidebarShowsEffectiveOrder(t *testing.T) {
 	chooseSavedSearchOption(t, v, "並べ替え", 4)
 	chooseSavedSearchOption(t, v, "並び順", 1)
 	want := "[タグ検索の登録] kitty（コメント日時・昇順 / 1ページ）"
-	if _, ok := v.Access(want); !ok {
+	if _, ok := v.AccessNamed(want); !ok {
 		t.Fatalf("stale saved sidebar: %v", v.Texts())
 	}
-	if _, ok := v.Access("kitty（コメント日時・昇順 / 1ページ）を登録から削除"); !ok {
+	if _, ok := v.AccessNamed("kitty（コメント日時・昇順 / 1ページ）を登録から削除"); !ok {
 		t.Fatal("delete accessibility name uses old order")
 	}
-	if _, ok := v.Access("kitty（再生数・降順 / 1ページ）を登録から削除"); ok {
+	if _, ok := v.AccessNamed("kitty（再生数・降順 / 1ページ）を登録から削除"); ok {
 		t.Fatal("stale delete accessibility name remains")
 	}
-	if _, ok := v.Access(old); ok {
+	if _, ok := v.AccessNamed(old); ok {
 		t.Fatal("old order label remains")
 	}
 	if err := v.Click(want); err != nil {

@@ -26,13 +26,13 @@ func TestCommentListFollowsSeekAndSuspendsForReading(t *testing.T) {
 	}
 	n.applyCommentNG(nil)
 	p, b := &playerWindow{native: n}, &browser{}
-	view := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560)
+	view := ui.NewTester(func() { b.drawPlayer(p) }, 960, 560)
 	stream.Seek(30 * time.Second)
 	view.Frame()
 	if first, _ := n.commentList.Visible(); first != 30 || stream.Playing() {
 		t.Fatalf("paused forward seek led to row %d", first)
 	}
-	view.Scroll(820, 260, 0, -120)
+	view.Scroll(ui.Point{X: 820, Y: 260}, 0, -120)
 	if !n.follow.manual {
 		t.Fatal("manual scrolling kept auto-follow enabled")
 	}
@@ -57,7 +57,7 @@ func TestDenseStartCommentsAreStagedUntilVideoCanDisplay(t *testing.T) {
 		rows[i] = timedComment{Body: "冒頭", VposMs: 0}
 	}
 	n.stagedComments = &nativeCommentData{rows: rows, cues: makeDanmakuCues(rows)}
-	view := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560)
+	view := ui.NewTester(func() { b.drawPlayer(p) }, 960, 560)
 	if err := view.Click("一時停止"); err != nil {
 		t.Fatal(err)
 	}
@@ -72,6 +72,7 @@ func TestDenseStartCommentsAreStagedUntilVideoCanDisplay(t *testing.T) {
 	defer n.stream.Close()
 	n.loadingStream = false
 	n.stream.Pause()
+	p.updateNativeView()
 	view.Frame()
 	if len(n.commentRows) != len(rows) || n.stagedComments != nil || n.follow.lastRow != 0 {
 		t.Fatal("dense, same-time comments did not appear at the initial position")

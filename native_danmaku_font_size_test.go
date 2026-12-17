@@ -65,7 +65,8 @@ func TestDanmakuRelativeFontSizes(t *testing.T) {
 				if height == 360 && tc.old == 26 && got.fontSize != logical {
 					t.Fatalf("standard comment uses %g logical pixels, want %g", got.fontSize, logical)
 				}
-				width, h := ui.ShapeText("TEST", ui.Font{Family: "Arial", Size: want, Weight: 700, Lang: "ja", LineHeight: 1.15}, 0).Size()
+				layout := referenceDanmakuLayout("TEST", want, 0, false)
+				width, h := layout.Width, layout.Height
 				if got.width != width || got.height != h {
 					t.Fatalf("standard %d, %q: measured %gx%g, want %gx%g", base, tc.command, got.width, got.height, width, h)
 				}
@@ -100,7 +101,7 @@ func TestDanmakuFontSizeFromSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	opts := ui.TesterOptions{Now: time.Unix(1, 0)}
-	view := ui.NewTesterWith(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 620, opts)
+	view := ui.NewTesterWith(func() { b.drawPlayer(p) }, 960, 620, opts)
 	view.SetScale(1.25)
 	settings := ui.NewTesterWith(b.draw, 1200, 1050, opts)
 	click := func(label string) {
@@ -119,7 +120,7 @@ func TestDanmakuFontSizeFromSettings(t *testing.T) {
 		}
 	}
 	click("設定")
-	if a, ok := settings.Access(sizeLabel); !ok || a.Value != "26" {
+	if a, ok := settings.AccessNamed(sizeLabel); !ok || a.Value != "26" {
 		t.Fatalf("initial size input: %+v, found=%v", a, ok)
 	}
 	if len(n.danmaku.active) != 2 {
@@ -130,7 +131,7 @@ func TestDanmakuFontSizeFromSettings(t *testing.T) {
 	current := stream.Position()
 	for _, bad := range []string{"", "abc", "11", "73", "20.5"} {
 		enter(bad)
-		if a, ok := settings.Access(applyLabel); !ok || !a.Disabled {
+		if a, ok := settings.AccessNamed(applyLabel); !ok || !a.Disabled {
 			t.Fatalf("apply enabled for %q", bad)
 		}
 		settings.Key(0, ui.KeyEnter)
@@ -176,7 +177,7 @@ func TestDanmakuFontSizeFromSettings(t *testing.T) {
 	}
 	restarted := &browser{danmakuFontSize: prefs.DanmakuFontSize}
 	reopened := ui.NewTester(restarted.drawNativeDisplaySettings, 850, 200)
-	if a, ok := reopened.Access(sizeLabel); !ok || a.Value != "39" {
+	if a, ok := reopened.AccessNamed(sizeLabel); !ok || a.Value != "39" {
 		t.Fatalf("reopened size input: %+v", a)
 	}
 	large := slices.Clone(d.active)
@@ -198,7 +199,7 @@ func TestDanmakuFontSizeFromSettings(t *testing.T) {
 	if !slices.Equal(d.active, original) || !bytes.Equal(view.Image().Pix, pixels) {
 		t.Fatal("default did not restore original lanes and pixels")
 	}
-	if a, ok := settings.Access(sizeLabel); !ok || a.Value != "26" {
+	if a, ok := settings.AccessNamed(sizeLabel); !ok || a.Value != "26" {
 		t.Fatalf("reset input: %+v", a)
 	}
 	data, err := os.ReadFile(b.playbackPath)

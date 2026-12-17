@@ -33,15 +33,28 @@ try {
     tar -xf "$tmp/base.tar" -C "$tmp/base"
     if ($LASTEXITCODE) { throw 'Cannot unpack reference commit' }
 
-    # Both sides use the same harness, clock and GPU builder fixture.
-    Copy-Item native_danmaku_pipeline_bench_test.go "$tmp/base/"
-    Copy-Item native_danmaku_clock_test.go "$tmp/base/"
-    Copy-Item native_danmaku_clock_windows_test.go "$tmp/base/"
-    Copy-Item dependencies/mygo/internal/gpu/glyph_test.go "$tmp/base/dependencies/mygo/internal/gpu/"
-    Copy-Item native_danmaku_d3d11_windows_test.go "$tmp/base/"
-    Copy-Item native_danmaku_mixed_test.go "$tmp/base/"
-    Copy-Item dependencies/mygo/ui/mixed_testscene.go "$tmp/base/dependencies/mygo/ui/"
-    Copy-Item dependencies/mygo/ui/d3d11_testframes_windows.go "$tmp/base/dependencies/mygo/ui/"
+    $fixtures = @(
+        'native_danmaku_pipeline_bench_test.go'
+        'native_danmaku_clock_test.go'
+        'native_danmaku_clock_windows_test.go'
+        'dependencies/mygo/internal/gpu/glyph_test.go'
+        'native_danmaku_d3d11_windows_test.go'
+        'native_danmaku_mixed_test.go'
+        'dependencies/mygo/ui/mixed_testscene.go'
+        'dependencies/mygo/ui/d3d11_testframes_windows.go'
+    )
+    if (Select-String -Quiet -Path "$tmp/base/go.mod" -Pattern '^\s*github\.com/egoist/mygo\s+v0\.11\.1\s*$') {
+        # The pre-#210 reference still uses immediate-mode MyGo. Use the
+        # same scenarios from #212 with that API, keeping every check below.
+        $harness = 'ad843cc29f1cbfc465c86e3f4841e10a443c92b9'
+        Write-Output "MyGo v0.11.1 baseline fixtures: $harness"
+        git archive -o "$tmp/fixtures.tar" $harness -- @fixtures
+        if ($LASTEXITCODE) { throw "Cannot export fixtures from $harness" }
+        tar -xf "$tmp/fixtures.tar" -C "$tmp/base"
+        if ($LASTEXITCODE) { throw 'Cannot unpack reference fixtures' }
+    } else {
+        foreach ($file in $fixtures) { Copy-Item $file "$tmp/base/$file" }
+    }
     $env:GOMAXPROCS = '2'
     $env:CGO_ENABLED = '0'
     go version

@@ -593,7 +593,7 @@ func oleFormat(f uint16) transfer.Format {
 		return transfer.FileList
 	case uint16(cfHTML):
 		return transfer.HTML
-	case uint16(cfPNG):
+	case uint16(cfPNG), cfDIBV5, cfDIB:
 		return transfer.PNG
 	}
 	name := oleRegisteredFormatName(f)
@@ -623,6 +623,7 @@ func oleOffer(data uintptr, allowed uint32, keys uintptr) (*platform.DataDragEve
 	} else if keys&4 != 0 {
 		d.Offer.Suggested = transfer.Move
 	}
+	inProcess := dragObjects[data] != nil
 	formats := map[transfer.Format]uint16{}
 	add := func(f uint16) {
 		canonical := oleFormat(f)
@@ -630,6 +631,7 @@ func oleOffer(data uintptr, allowed uint32, keys uintptr) (*platform.DataDragEve
 			return
 		}
 		if canonical == platform.DragSessionFormat {
+			inProcess = true
 			if b, err := oleDataBytes(data, f); err == nil {
 				d.Session = strings.TrimRight(string(b), "\x00")
 			}
@@ -638,7 +640,10 @@ func oleOffer(data uintptr, allowed uint32, keys uintptr) (*platform.DataDragEve
 		if !slices.Contains(d.Offer.Formats, canonical) {
 			d.Offer.Formats = append(d.Offer.Formats, canonical)
 		}
-		formats[canonical] = f
+		if canonical != transfer.PNG || formats[canonical] == 0 || f == uint16(cfPNG) ||
+			(f == cfDIBV5 && formats[canonical] == cfDIB) {
+			formats[canonical] = f
+		}
 		if canonical == transfer.FileList {
 			d.HasFiles = true
 			formats[transfer.URIList] = f
@@ -664,10 +669,15 @@ func oleOffer(data uintptr, allowed uint32, keys uintptr) (*platform.DataDragEve
 		}
 	}
 	// Some sources do not enumerate. Query common formats too.
-	for _, f := range []uint16{cfUnicodeText, cfHDrop, uint16(cfHTML), uint16(cfPNG), uint16(registerClipboardFormat("UniformResourceLocatorW")), uint16(registerClipboardFormat(string(platform.DragSessionFormat)))} {
+	for _, f := range []uint16{cfUnicodeText, cfHDrop, uint16(cfHTML), uint16(cfPNG), cfDIBV5, cfDIB, uint16(registerClipboardFormat("UniformResourceLocatorW")), uint16(registerClipboardFormat(string(platform.DragSessionFormat)))} {
 		format := nativeFormat(f)
 		if comCall(data, dataQueryGetData, uintptr(unsafe.Pointer(&format))) == sOK {
 			add(f)
+		}
+	}
+	if d.HasFiles && !inProcess {
+		if paths := droppedPaths(data); len(paths) > 0 {
+			d.Offer.Files = paths
 		}
 	}
 	return d, formats

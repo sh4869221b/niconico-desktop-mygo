@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/png"
 	"math"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -44,6 +45,10 @@ type macDataProvider struct {
 }
 
 func registerDataDragClasses() {
+	if objc.GetClass("MyGoDragSource") != 0 {
+		// Made already, as tests make them apart from the surface's.
+		return
+	}
 	purego.RegisterFunc(&msgDraggingFrame, msgSendAddr)
 	purego.RegisterFunc(&msgDragKeyEvent, msgSendAddr)
 	classDef("MyGoDragSource", "NSObject", []string{"NSDraggingSource"}, []objc.MethodDef{
@@ -180,6 +185,9 @@ func (s *surface) SetDropFormats(formats []transfer.Format) {
 	for _, f := range formats {
 		types = append(types, nsString(macType(f)))
 	}
+	if slices.Contains(formats, transfer.PNG) {
+		types = append(types, nsString(utTIFF))
+	}
 	if slices.Contains(formats, transfer.URIList) {
 		types = append(types, nsString("public.url"))
 	}
@@ -293,11 +301,18 @@ func (s *surface) nativeDataEvent(info id, kind platform.SurfaceEventKind) bool 
 	pb := send(info, "draggingPasteboard")
 	d := &platform.DataDragEvent{Offer: transfer.Offer{Operations: goOperations(uint(send(info, "draggingSourceOperationMask")))}}
 	d.Session = goString(send(pb, "stringForType:", uintptr(nsString(macType(platform.DragSessionFormat)))))
+	inProcess := d.Session != "" || len(macDragSources) > 0 || len(macDragProviders) > 0 ||
+		(sendBool(info, "respondsToSelector:", uintptr(sel("draggingSource"))) && send(info, "draggingSource") != 0)
 	items := arrayItems(send(pb, "pasteboardItems"))
 	for _, item := range items {
 		for _, t := range arrayItems(send(item, "types")) {
-			f := macFormat(goString(t))
+			name := goString(t)
+			f := macClipboardFormat(name)
+			if name == utTIFF {
+				f = transfer.PNG
+			}
 			if f == platform.DragSessionFormat {
+				inProcess = true
 				continue
 			}
 			if !slices.Contains(d.Offer.Formats, f) {
@@ -319,7 +334,14 @@ func (s *surface) nativeDataEvent(info id, kind platform.SurfaceEventKind) bool 
 	}
 	x, y := s.dragPoint(info)
 	if kind == platform.DataDragLeave {
+		s.clearDragFiles()
 		return s.send(platform.SurfaceEvent{Kind: kind, Drag: d})
+	}
+	if kind == platform.DataDrop {
+		defer s.clearDragFiles()
+	}
+	if d.HasFiles && !inProcess {
+		d.Offer.Files = s.hoverFiles(pb, items)
 	}
 	if !s.send(platform.SurfaceEvent{Kind: platform.DataDragOver, X: x, Y: y, Drag: d}) {
 		return false
@@ -331,24 +353,9 @@ func (s *surface) nativeDataEvent(info id, kind platform.SurfaceEventKind) bool 
 	// The native pasteboard is only read after the content accepted formats.
 	var dataItems []transfer.Item
 	for _, item := range items {
-		var reps []transfer.Representation
-		for _, f := range d.Formats {
-			t := macType(f)
-			available := send(item, "dataForType:", uintptr(nsString(t)))
-			if available == 0 && f == transfer.URIList {
-				available = send(item, "dataForType:", uintptr(nsString("public.url")))
-				if available == 0 {
-					t = "public.file-url"
-					available = send(item, "dataForType:", uintptr(nsString(t)))
-				}
-			}
-			if available != 0 {
-				b := goBytes(available)
-				if t == "public.file-url" {
-					b = filePathURLBytes(b)
-				}
-				reps = append(reps, transfer.Bytes(f, b))
-			}
+		reps, err := macClipboardReadItem(item, d.Formats)
+		if err != nil {
+			return false
 		}
 		if len(reps) > 0 {
 			dataItems = append(dataItems, transfer.NewItem(reps...))
@@ -457,4 +464,59 @@ func (s *surface) pageDrop(wv *window, info id) bool {
 		taken = objc.Send[bool](wv.web, objc.RegisterName("performDragOperation:"), uintptr(info))
 	})
 	return taken
+}
+
+func (s *surface) clearDragFiles() {
+	s.dragFilesPB = 0
+	s.dragFilesChange = 0
+	s.dragFiles = nil
+}
+
+func (s *surface) hoverFiles(pb id, items []id) []string {
+	change := sendInt(pb, "changeCount")
+	if s.dragFilesPB == pb && s.dragFilesChange == change {
+		return slices.Clone(s.dragFiles)
+	}
+	paths := macPasteboardFiles(pb, items)
+	s.dragFilesPB, s.dragFilesChange, s.dragFiles = pb, change, paths
+	return slices.Clone(paths)
+}
+
+func macPasteboardFiles(pb id, items []id) []string {
+	if len(macDragSources) > 0 || len(macDragProviders) > 0 {
+		return nil
+	}
+	sessionType := nsString(macType(platform.DragSessionFormat))
+	var paths []string
+	addPath := func(p string) {
+		if filepath.IsAbs(p) && !slices.Contains(paths, p) {
+			paths = append(paths, p)
+		}
+	}
+	for _, item := range items {
+		if send(item, "availableTypeFromArray:", uintptr(nsArray(sessionType))) != 0 {
+			return nil
+		}
+		available := send(item, "dataForType:", uintptr(nsString("public.file-url")))
+		if available == 0 {
+			continue
+		}
+		b := filePathURLBytes(goBytes(available))
+		if files, err := transfer.New(transfer.NewItem(transfer.Bytes(transfer.FileList, b))).Files(); err == nil {
+			for _, p := range files {
+				addPath(p)
+			}
+		}
+	}
+	if len(paths) == 0 {
+		if list := send(pb, "propertyListForType:", uintptr(nsString("NSFilenamesPboardType"))); list != 0 && sendBool(list, "isKindOfClass:", uintptr(class("NSArray"))) {
+			strClass := uintptr(class("NSString"))
+			for _, e := range arrayItems(list) {
+				if e != 0 && sendBool(e, "isKindOfClass:", strClass) {
+					addPath(goString(e))
+				}
+			}
+		}
+	}
+	return paths
 }

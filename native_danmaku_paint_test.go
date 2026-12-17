@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -19,18 +20,19 @@ func TestDanmakuHeldLayoutsExpireWithLabels(t *testing.T) {
 	})
 	var d danmakuOverlay
 	ms := int64(1500)
-	rec := ui.NewRecorder(func(c *ui.Context) {
-		d.draw(c, ui.Rect{W: 640, H: 360}, cues, ms)
+	var layer ui.Element
+	rec := ui.NewRecorder(func() {
+		layer = danmakuTestLayer(func(p *ui.Painter) { d.paint(p, ui.Rect{W: 640, H: 360}, cues, ms) })
 	}, ui.RecorderOptions{Width: 640, Height: 360})
 	defer rec.Close()
-	rec.Frame(0)
+	rec.Frame(0, func() { layer.Repaint() })
 	old := d.layouts
 	if len(old) != 3 || slices.Contains(old, ui.LabelLayout{}) {
 		t.Fatal("missing active layouts")
 	}
 	last := old[2]
 	ms = 3000
-	rec.Frame(time.Second)
+	rec.Frame(time.Second, func() { layer.Repaint() })
 	if len(d.layouts) != 1 || d.active[0].body != "残る" || d.layouts[0] != last ||
 		old[1] != (ui.LabelLayout{}) || old[2] != (ui.LabelLayout{}) {
 		t.Fatal("compaction lost a visible layout or held expired labels")
@@ -40,12 +42,12 @@ func TestDanmakuHeldLayoutsExpireWithLabels(t *testing.T) {
 		t.Fatal("invalidated layout retained")
 	}
 	ms = 1500
-	rec.Frame(2 * time.Second)
+	rec.Frame(2*time.Second, func() { layer.Repaint() })
 	if len(d.layouts) != 3 || slices.Contains(d.layouts, ui.LabelLayout{}) {
 		t.Fatal("did not restore layouts on seek")
 	}
 	ms = 4300
-	rec.Frame(3 * time.Second)
+	rec.Frame(3*time.Second, func() { layer.Repaint() })
 	if len(d.layouts) != 0 || len(d.active) != 0 {
 		t.Fatal("labels remained after all cues expired")
 	}
@@ -83,11 +85,12 @@ func TestDanmakuLargeRebuildUsesOriginalRows(t *testing.T) {
 	n.applyCommentNG(nil)
 	d := &n.danmaku
 	ms := int64(1000)
-	rec := ui.NewRecorder(func(c *ui.Context) {
-		d.draw(c, ui.Rect{W: 640, H: 360}, n.comments, ms)
+	var layer ui.Element
+	rec := ui.NewRecorder(func() {
+		layer = danmakuTestLayer(func(p *ui.Painter) { d.paint(p, ui.Rect{W: 640, H: 360}, n.comments, ms) })
 	}, ui.RecorderOptions{Width: 640, Height: 360})
 	defer rec.Close()
-	rec.Frame(0)
+	rec.Frame(0, func() { layer.Repaint() })
 	if len(d.active) != len(rows) || slices.Contains(d.layouts, ui.LabelLayout{}) {
 		t.Fatal("missing initial layouts")
 	}
@@ -97,7 +100,7 @@ func TestDanmakuLargeRebuildUsesOriginalRows(t *testing.T) {
 	}
 	ms = 500
 	n.applyCommentNG(map[commentAuthor]bool{block: true})
-	rec.Frame(time.Second)
+	rec.Frame(time.Second, func() { layer.Repaint() })
 	if len(d.active) != len(n.commentRows) || len(d.active) == len(rows) {
 		t.Fatal("NG did not filter the active burst")
 	}
@@ -136,21 +139,23 @@ func TestDanmakuPaintMatchesTextElements(t *testing.T) {
 	cues := makeDanmakuCues(rows)
 	var d danmakuOverlay
 	r := ui.Rect{X: 8.25, Y: 12.75, W: 317.5, H: 179.25}
-	var phase int
+	phase := ui.NewSignal(0)
 	var ms int64
-	view := ui.NewTesterWith(func(c *ui.Context) {
-		ui.Box(c).Fill().Background(ui.RGB(10, 20, 30)).Children(func() {
-			switch phase {
-			case 1:
-				d.draw(c, r, cues, ms)
-			case 2:
-				drawDanmakuElements(c, r, &d, ms)
-			}
+	view := ui.NewTesterWith(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(10, 20, 30))).Children(func() {
+			ui.DynamicOn(phase.Get, func(phase int) {
+				switch phase {
+				case 1:
+					danmakuTestLayer(func(p *ui.Painter) { d.paint(p, r, cues, ms) })
+				case 2:
+					drawDanmakuElements(r, &d, ms)
+				}
+			})
 		})
 	}, 420, 250, ui.TesterOptions{Now: time.Unix(1, 0)})
 	for i, at := range []int64{0, 16, 50, 179, 450, 1001, 2666, 2999, 3011, 3990, 4010, 444, 500, 500, 3200, 4200, 1200, 1250, 2998, 3001, 990, 995} {
 		ms = at
-		phase = 0
+		phase.Set(0)
 		switch i {
 		case 3:
 			view.SetScale(1.25)
@@ -177,12 +182,12 @@ func TestDanmakuPaintMatchesTextElements(t *testing.T) {
 			d.setFontSize(defaultDanmakuFontSize)
 		}
 		view.Frame()
-		phase = 1
+		phase.Set(1)
 		view.Frame()
 		got := slices.Clone(view.Image().Pix)
-		phase = 0
+		phase.Set(0)
 		view.Frame()
-		phase = 2
+		phase.Set(2)
 		view.Frame()
 		if !bytes.Equal(got, view.Image().Pix) {
 			t.Fatalf("different pixels at frame %d, %d ms", i, at)
@@ -191,11 +196,11 @@ func TestDanmakuPaintMatchesTextElements(t *testing.T) {
 }
 
 // Reference path used before the overlay was batched.
-func drawDanmakuElements(ctx *ui.Context, r ui.Rect, d *danmakuOverlay, ms int64) {
+func drawDanmakuElements(r ui.Rect, d *danmakuOverlay, ms int64) {
 	// The toolkit draws a single cached stroke glyph and a fill. Its width
 	// includes both sides of the outline, so double the old outward offset.
 	stroke := 2 * max(1, r.H/280)
-	ui.Box(ctx).Absolute().Left(r.X).Top(r.Y).Size(r.W, r.H).Clip().IgnoreInput(true).AccessHidden(true).Children(func() {
+	ui.Box().Style(s.Position(s.Absolute), s.Left(r.X), s.Top(r.Y), s.Width(r.W), s.Height(r.H), s.Overflow(s.Clip)).IgnoreInput(true).AccessHidden(true).Children(func() {
 		for i := range d.active {
 			item := &d.active[i]
 			x := (r.W - item.width) / 2
@@ -206,18 +211,16 @@ func drawDanmakuElements(ctx *ui.Context, r ui.Rect, d *danmakuOverlay, ms int64
 				continue
 			}
 			rgb := item.style.rgb
-			color := ui.RGB(uint8(rgb>>16), uint8(rgb>>8), uint8(rgb))
-			border := ui.RGB(0, 0, 0)
+			color := s.RGB(uint8(rgb>>16), uint8(rgb>>8), uint8(rgb))
+			border := s.RGB(0, 0, 0)
 			if rgb == 0 {
-				border = ui.RGB(255, 255, 255)
+				border = s.RGB(255, 255, 255)
 			}
 			// Reuse the box measured for lane placement so moving the label
 			// does not ask layout for its natural height again.
-			label := ui.Text(ctx, item.body).Absolute().Left(x).Top(item.y).Size(item.width+0.5, item.height).
-				Font("Arial").FontSize(item.fontSize).FontWeight(700).Lang("ja").LineHeight(1.15).
-				NoWrap().TextColor(color).TextStroke(stroke, border).IgnoreInput(true)
+			label := ui.Text(item.body).Lang("ja").Style(s.Position(s.Absolute), s.Left(x), s.Top(item.y), s.Width(item.width+0.5), s.Height(item.height), s.Font("Arial"), s.FontSize(item.fontSize), s.FontWeight(s.Bold), s.LineHeight(1.15), s.NoWrap(true), s.TextColor(color), ui.TextStroke(stroke, border)).IgnoreInput(true)
 			if item.style.position != scrollComment {
-				label.TextAlign(ui.Center)
+				label.Style(s.TextAlign(s.Center))
 			}
 		}
 	})

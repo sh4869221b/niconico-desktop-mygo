@@ -257,20 +257,20 @@ func benchmarkNativeCommentReplay(b *testing.B, width, height int, sustained boo
 					n := &nativePlayer{stream: stream, recorded: true, showComments: true}
 					p := &playerWindow{native: n}
 					app := &browser{player: p}
-					rec := ui.NewRecorder(func(c *ui.Context) { app.drawPlayer(p, c) }, ui.RecorderOptions{Width: width, Height: height})
+					rec := ui.NewRecorder(func() { app.drawPlayer(p) }, ui.RecorderOptions{Width: width, Height: height})
 					b.StartTimer()
 					t0 := now()
 					rows, err := nativeComments(b.Context(), w)
 					if err != nil || len(rows) != count {
 						b.Fatal(len(rows), err)
 					}
-					n.stagedComments = &nativeCommentData{rows: rows, cues: makeDanmakuCues(rows)}
+					data := &nativeCommentData{rows: rows, cues: makeDanmakuCues(rows)}
 					for i := range rows {
 						rows[i].Commands = nil
 					}
 					t1 := now()
 					load += t1 - t0
-					frame := rec.Frame(0)
+					frame := rec.Frame(0, func() { n.acceptCommentData(data, nil) })
 					first += now() - t1
 					counts[0] = replayFrameCounts(&n.danmaku, len(frame.Glyphs))
 					firstLabels += int(counts[0][1])
@@ -280,7 +280,7 @@ func benchmarkNativeCommentReplay(b *testing.B, width, height int, sustained boo
 					initial += len(n.danmaku.active)
 					for i := 1; i <= frames; i++ {
 						start := now()
-						scene := rec.Frame(time.Duration(i) * time.Second / 60)
+						scene := rec.Frame(time.Duration(i)*time.Second/60, nil)
 						durations = append(durations, now()-start)
 						counts[i] = replayFrameCounts(&n.danmaku, len(scene.Glyphs))
 						peakLabels = max(peakLabels, int(counts[i][1]))
@@ -413,7 +413,7 @@ func BenchmarkNativeCommentRebuild(b *testing.B) {
 			n.seek(6*time.Second, "comment")
 			p := &playerWindow{native: n}
 			app := &browser{player: p}
-			rec := ui.NewRecorder(func(c *ui.Context) { app.drawPlayer(p, c) }, ui.RecorderOptions{Width: 1280, Height: 720})
+			rec := ui.NewRecorder(func() { app.drawPlayer(p) }, ui.RecorderOptions{Width: 1280, Height: 720})
 			defer rec.Close()
 			blocked := map[commentAuthor]bool{{ID: "1"}: true}
 			run := func(i int) {
@@ -421,7 +421,7 @@ func BenchmarkNativeCommentRebuild(b *testing.B) {
 				case "Seek":
 					n.seek(time.Duration(12-6*(i%2))*time.Second, "comment")
 				case "Font":
-					n.danmaku.setFontSize(danmakuFontSize(39 - 13*(i%2)))
+					n.setDanmakuFontSize(danmakuFontSize(39 - 13*(i%2)))
 				case "NG":
 					if i%2 == 0 {
 						app.commentNG.blocked = blocked
@@ -430,7 +430,7 @@ func BenchmarkNativeCommentRebuild(b *testing.B) {
 					}
 					n.applyCommentNG(app.commentNG.blocked)
 				}
-				rec.Frame(time.Duration(i) * time.Second / 60)
+				rec.Frame(time.Duration(i)*time.Second/60, nil)
 			}
 			run(0)
 			run(1)
@@ -481,13 +481,10 @@ func checkPlayerTimeline(t *testing.T, data string) {
 		stagedComments: &nativeCommentData{rows: rows, cues: makeDanmakuCues(rows)}}
 	p := &playerWindow{native: n}
 	app := &browser{player: p}
-	view := ui.NewTesterWith(func(c *ui.Context) { app.drawPlayer(p, c) }, 960, 540, ui.TesterOptions{Now: time.Unix(1, 0)})
+	view := ui.NewTesterWith(func() { app.drawPlayer(p) }, 960, 540, ui.TesterOptions{Now: time.Unix(1, 0)})
 	check := func(delta, wantMS int64) {
 		t.Helper()
-		if delta != 0 {
-			view.Advance(time.Duration(delta) * time.Millisecond)
-		}
-		view.Frame()
+		view.FrameAfter(time.Duration(delta) * time.Millisecond)
 		d := &n.danmaku
 		if d.last != wantMS || stream.Position().Milliseconds() != wantMS {
 			t.Fatalf("at %d ms, player %v, overlay %d ms", wantMS, stream.Position(), d.last)
@@ -519,11 +516,11 @@ func checkPlayerTimeline(t *testing.T, data string) {
 	n.setPlaybackRate(0.5)
 	check(500, 1250)
 	stream.Pause()
-	view.Frame()
+	view.FrameAfter(0)
 	check(400, 1250)
 	n.seek(8*time.Second, "comment")
 	check(0, 8000)
-	n.danmaku.setFontSize(39)
+	n.setDanmakuFontSize(39)
 	check(0, 8000)
 	app.commentNG.blocked = map[commentAuthor]bool{{ID: "1"}: true}
 	n.applyCommentNG(app.commentNG.blocked)
@@ -534,7 +531,7 @@ func checkPlayerTimeline(t *testing.T, data string) {
 	check(0, 700)
 	n.setPlaybackRate(1)
 	stream.Play()
-	view.Frame()
+	view.FrameAfter(0)
 	check(500, 1200)
 }
 
@@ -567,9 +564,9 @@ func BenchmarkDanmakuPreparedStart(b *testing.B) {
 		closeMeasure()
 		worker += now() - t
 		batch := &danmakuStartBatch{entries: w.snapshot(), throughMS: startMetricsWindow.Milliseconds()}
-		rec := ui.NewRecorder(func(c *ui.Context) { d.drawWithStartMetrics(c, r, cues, 0, batch) }, ui.RecorderOptions{Width: 960, Height: 540})
+		rec := ui.NewRecorder(func() { danmakuTestLayer(func(p *ui.Painter) { d.paintWithStart(p, r, cues, 0, batch) }) }, ui.RecorderOptions{Width: 960, Height: 540})
 		t = now()
-		rec.Frame(0)
+		rec.Frame(0, nil)
 		first += now() - t
 		rec.Close()
 		if w.published.Load() != startMetricsLimit || len(batch.entries) != 0 || len(d.active) != 133 {
@@ -625,16 +622,17 @@ func BenchmarkDanmakuLyrics(b *testing.B) {
 	var d danmakuOverlay
 	ms := int64(600)
 	r := ui.Rect{W: 960, H: 540}
-	rec := ui.NewRecorder(func(c *ui.Context) { d.draw(c, r, cues, ms) }, ui.RecorderOptions{Width: 960, Height: 540})
+	var layer ui.Element
+	rec := ui.NewRecorder(func() { layer = danmakuTestLayer(func(p *ui.Painter) { d.paint(p, r, cues, ms) }) }, ui.RecorderOptions{Width: 960, Height: 540})
 	defer rec.Close()
-	frame := rec.Frame(0)
+	frame := rec.Frame(0, nil)
 	glyphs := len(frame.Glyphs)
 	b.ReportAllocs()
 	i := 0
 	for b.Loop() {
 		i++
 		ms = 600 + int64(i%1600)
-		frame = rec.Frame(time.Duration(i) * time.Second / 60)
+		frame = rec.Frame(time.Duration(i)*time.Second/60, func() { layer.Repaint() })
 		if len(d.active) != len(rows) || len(frame.Glyphs) != glyphs {
 			b.Fatal("different lyric count")
 		}
@@ -682,13 +680,13 @@ func BenchmarkNativeCommentLimit(b *testing.B) {
 				n := &nativePlayer{stream: stream, recorded: true, showComments: true, stagedComments: &nativeCommentData{rows: rows, cues: cues}}
 				p := &playerWindow{native: n}
 				app := &browser{player: p}
-				rec := ui.NewRecorder(func(c *ui.Context) { app.drawPlayer(p, c) }, ui.RecorderOptions{Width: 1920, Height: 1080})
+				rec := ui.NewRecorder(func() { app.drawPlayer(p) }, ui.RecorderOptions{Width: 1920, Height: 1080})
 				b.StartTimer()
 				start := now()
-				frame := rec.Frame(0)
+				frame := rec.Frame(0, nil)
 				one := now()
 				a, g := len(n.danmaku.active), len(frame.Glyphs)
-				frame = rec.Frame(time.Second)
+				frame = rec.Frame(time.Second, nil)
 				two := now()
 				b.StopTimer()
 				first += one - start
@@ -701,24 +699,24 @@ func BenchmarkNativeCommentLimit(b *testing.B) {
 				// Report overlapping seeks and NG edits separately from
 				// the timed first two frames and their allocations.
 				stream.Pause()
-				rec.Frame(time.Second) // settle pause before advancing the recorder clock
+				rec.Frame(time.Second, nil) // settle pause before advancing the recorder clock
 				at := now()
 				n.seek(500*time.Millisecond, "comment")
-				rec.Frame(2 * time.Second)
+				rec.Frame(2*time.Second, nil)
 				seek += now() - at
 				if len(n.danmaku.active) != nativeCommentLimit || n.danmaku.last != 500 {
 					b.Fatal("backward seek lost visible cues", n.danmaku.last, len(n.danmaku.active), stream.Position(), stream.Paused())
 				}
 				at = now()
 				n.applyCommentNG(blocked)
-				rec.Frame(3 * time.Second)
+				rec.Frame(3*time.Second, nil)
 				filter += now() - at
 				if remaining == nativeCommentLimit || len(n.danmaku.active) != remaining || len(n.commentRows) != remaining {
 					b.Fatal("incorrect NG count")
 				}
 				at = now()
 				n.applyCommentNG(nil)
-				restored := rec.Frame(4 * time.Second)
+				restored := rec.Frame(4*time.Second, nil)
 				restore += now() - at
 				if !stream.Paused() || n.danmaku.last != 500 || len(n.danmaku.active) != nativeCommentLimit {
 					b.Fatal("NG restore changed playback or visible cues")
@@ -789,9 +787,9 @@ func BenchmarkDanmakuSubtitles(b *testing.B) {
 			for range b.N {
 				b.StopTimer()
 				var d danmakuOverlay
-				rec := ui.NewRecorder(func(c *ui.Context) { d.draw(c, r, cues, 0) }, ui.RecorderOptions{Width: 960, Height: 540})
+				rec := ui.NewRecorder(func() { danmakuTestLayer(func(p *ui.Painter) { d.paint(p, r, cues, 0) }) }, ui.RecorderOptions{Width: 960, Height: 540})
 				b.StartTimer()
-				frame := rec.Frame(0)
+				frame := rec.Frame(0, nil)
 				b.StopTimer()
 				if len(d.active) != len(rows) {
 					b.Fatalf("active=%d", len(d.active))

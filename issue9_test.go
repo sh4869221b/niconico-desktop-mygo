@@ -13,7 +13,7 @@ func TestHomeSearchExample(t *testing.T) {
 	}
 	v.Frame()
 	const label = "キーワード、タグ、動画IDまたはURL"
-	input, ok := v.Access(label)
+	input, ok := v.AccessNamed(label)
 	if !ok || input.Value != "初音ミク" || !v.Focused(label) {
 		t.Fatalf("search example did not fill and focus the toolbar: %+v", input)
 	}

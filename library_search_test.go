@@ -53,15 +53,15 @@ func TestLibraryFilterRestartsTheScrollPosition(t *testing.T) {
 	first := libraryEntryLabel(b.data.Pins[0], false)
 	later := libraryEntryLabel(b.data.Pins[20], false)
 	v := ui.NewTester(b.draw, 1260, 850)
-	start, ok := v.Access(first)
+	start, ok := v.AccessNamed(first)
 	if !ok || start.Offscreen {
 		t.Fatal("missing first saved item")
 	}
 	for range 3 {
-		v.Scroll(start.Bounds.X+20, start.Bounds.Y+10, 0, 370)
+		v.Scroll(ui.Point{X: start.Bounds.X + 20, Y: start.Bounds.Y + 10}, 0, 370)
 	}
-	passed, built := v.Access(first)
-	shown, visible := v.Access(later)
+	passed, built := v.AccessNamed(first)
+	shown, visible := v.AccessNamed(later)
 	if built && !passed.Offscreen || !visible || shown.Offscreen {
 		t.Fatalf("test did not scroll the library: first=%+v later=%+v", passed, shown)
 	}
@@ -69,7 +69,7 @@ func TestLibraryFilterRestartsTheScrollPosition(t *testing.T) {
 		t.Fatal(err)
 	}
 	v.Type("対象")
-	fresh, ok := v.Access(first)
+	fresh, ok := v.AccessNamed(first)
 	if !ok || fresh.Offscreen || fresh.Bounds.Y < start.Bounds.Y-4 || fresh.Bounds.Y > start.Bounds.Y+4 {
 		t.Fatalf("new filter inherited the old offset: first row %+v, want y=%v", fresh, start.Bounds.Y)
 	}

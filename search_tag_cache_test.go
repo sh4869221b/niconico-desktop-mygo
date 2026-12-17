@@ -65,7 +65,7 @@ func TestSignedInSearchReusesPublicTagsAcrossQueries(t *testing.T) {
 				}
 				time.Sleep(latency)
 				pump()
-				if _, found := view.Access("タグ検索 indexed-sm100"); !found || time.Since(firstStart) != latency {
+				if _, found := view.AccessNamed("タグ検索 indexed-sm100"); !found || time.Since(firstStart) != latency {
 					t.Fatal("first search did not render its tags after the fixture response")
 				}
 				clickTagBackFixture(t, view, "キーワード、タグ、動画IDまたはURL", pump)
@@ -76,7 +76,7 @@ func TestSignedInSearchReusesPublicTagsAcrossQueries(t *testing.T) {
 				if !slices.Equal(queries, []string{"first", "second"}) || len(b.result.items) != 24 {
 					t.Fatalf("both primary searches must run: %v, %d rows", queries, len(b.result.items))
 				}
-				_, immediate := view.Access("タグ検索 indexed-sm100")
+				_, immediate := view.AccessNamed("タグ検索 indexed-sm100")
 				if immediate != (overlap != 0) {
 					t.Fatal("warm public tags were not immediately available where expected")
 				}

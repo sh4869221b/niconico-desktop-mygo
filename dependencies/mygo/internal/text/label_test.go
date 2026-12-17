@@ -47,8 +47,8 @@ func TestCachedLabelUsesSamePlacementAndClip(t *testing.T) {
 	}
 	for i := 0; i < 2; i++ {
 		g := line.Glyphs[got[i].Index]
-		wantFill := s.Glyph(f, g.ID, 1, g.X, 0, true)
-		wantStroke := s.StrokeGlyph(f, g.ID, 1, g.X, 0, true, 2)
+		wantFill := s.Glyph(f, g.ID, 1, g.X, 0, true, true)
+		wantStroke := s.StrokeGlyph(f, g.ID, 1, g.X, 0, true, true, 2)
 		if got[i].Pen != g.X || got[i].Baseline != s.Baseline(box.Y+g.Y) || got[i].Fill != wantFill || got[i].Stroke != wantStroke {
 			t.Fatalf("different placement for %d: %+v", i, got[i])
 		}

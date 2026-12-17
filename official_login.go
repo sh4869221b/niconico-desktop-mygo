@@ -88,6 +88,7 @@ func (b *browser) invalidateLoginEvidence() {
 	}
 	b.loginCheck = 0
 	b.loginBusy = false
+	b.loginToolbarChanged()
 }
 
 func (b *browser) finishOfficialLogin(visit *officialLoginVisit, raw string) {

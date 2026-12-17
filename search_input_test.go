@@ -15,15 +15,15 @@ func TestSearchInputFollowsTagsAndHistory(t *testing.T) {
 	view := ui.NewTester(b.draw, 960, 650)
 	check := func(q string, byTag bool) {
 		t.Helper()
-		input, ok := view.Access(field)
-		button, tagged := view.Access("タグ検索")
+		input, ok := view.AccessNamed(field)
+		button, tagged := view.AccessNamed("タグ検索")
 		if !ok || input.Value != q || !tagged || button.Checked != byTag {
 			t.Fatalf("field %q, tag button checked %t, want %q, %t", input.Value, button.Checked, q, byTag)
 		}
 	}
 	check("初音ミク", false)
 	b.navigate(home + "watch/sm9")
-	b.result = catalogPage{title: "動画詳細", tags: []string{tag}}
+	b.presentNativeResult(catalogPage{title: "動画詳細", tags: []string{tag}}, nil)
 	view.Frame()
 	if err := view.Click("タグ検索 " + tag); err != nil {
 		t.Fatal(err)
@@ -47,8 +47,8 @@ func TestSearchInputFollowsTagsAndHistory(t *testing.T) {
 		}
 	}
 	check(tag, true)
-	player := ui.NewTester(func(c *ui.Context) {
-		b.drawVideoTags(c, []string{"プレーヤーのタグ"}, "")
+	player := ui.NewTester(func() {
+		b.drawVideoTags([]string{"プレーヤーのタグ"}, "")
 	}, 640, 120)
 	if err := player.Click("タグ検索 プレーヤーのタグ"); err != nil {
 		t.Fatal(err)
@@ -67,14 +67,14 @@ func TestSearchInputPreservesAnUnsubmittedDraft(t *testing.T) {
 	view.Type("保存していない下書き")
 	b.navigate(home + "tag/another")
 	view.Frame()
-	if input, _ := view.Access(field); input.Value != "another" {
+	if input, _ := view.AccessNamed(field); input.Value != "another" {
 		t.Fatalf("draft obscured the current tag: %q", input.Value)
 	}
 	view.Key(ui.Ctrl, ui.KeyL)
 	view.Key(0, ui.KeyEnter)
 	b.navigate(home)
 	view.Frame()
-	if input, _ := view.Access(field); input.Value != "保存していない下書き" {
+	if input, _ := view.AccessNamed(field); input.Value != "保存していない下書き" {
 		t.Fatalf("draft was lost: %q", input.Value)
 	}
 }

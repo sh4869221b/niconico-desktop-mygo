@@ -38,12 +38,14 @@ func TestLabelRetryOwnsFailedGlyphUntilNewFrame(t *testing.T) {
 		if _, _, ok := a.Alloc(15, 15); !ok {
 			t.Fatal("could not fill atlas")
 		}
-		if g := s.Glyph(f, 3, 1, 0, 0, true); g.OK || !s.Full() {
+		// Mark this atlas as populated so its first-glyph sizing cannot grow it.
+		a.Put(0, 0, 1, 1, make([]byte, 4), 4)
+		if g := s.Glyph(f, 3, 1, 0, 0, true, true); g.OK || !s.Full() {
 			t.Fatal("missing full-atlas retry")
 		}
 		clear(e.scratch[:])
 		s.MakeRoom()
-		g := s.Glyph(f, 3, scale, 0, 0, true)
+		g := s.Glyph(f, 3, scale, 0, 0, true, true)
 		calls, want := 1, []byte{10, 20, 30, 20}
 		if scale != 1 {
 			calls, want[0] = 2, 42
@@ -188,7 +190,7 @@ func TestGlyphHintsRespectCollisionsAndEviction(t *testing.T) {
 			t.Fatal("reused a different rendering")
 		}
 	}
-	s.frame = 10
+	s.frame = keptGlyphFrames + 1
 	s.makeRoom(false, 0, image.Point{}, false)
 	if edge, fill := s.lookupLabel(k); edge != nil || fill != nil {
 		t.Fatal("stale hint after atlas eviction")

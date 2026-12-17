@@ -16,7 +16,7 @@ func TestPlayerKeysAndDiscoverableControls(t *testing.T) {
 	n := &nativePlayer{stream: s, recorded: true}
 	p := &playerWindow{native: n}
 	b := &browser{}
-	v := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560)
+	v := ui.NewTester(func() { b.drawPlayer(p) }, 960, 560)
 	v.Key(0, ui.KeySpace)
 	if s.Playing() {
 		t.Fatal("Space did not pause")
@@ -53,12 +53,12 @@ func TestCommentListKeysKeepPriority(t *testing.T) {
 	n.applyCommentNG(nil)
 	p := &playerWindow{native: n}
 	b := &browser{}
-	focused := false
-	v := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c); focused = n.commentList.Focused(c) }, 960, 560)
-	for i := 0; i < 40 && !focused; i++ {
+	v := ui.NewTester(func() { b.drawPlayer(p) }, 960, 560)
+	focused := func() bool { return n.commentList != nil && n.commentList.Focused() }
+	for i := 0; i < 40 && !focused(); i++ {
 		v.Key(0, ui.KeyTab)
 	}
-	if !focused {
+	if !focused() {
 		t.Fatal("list not reachable")
 	}
 	v.Key(0, ui.KeySpace)
@@ -75,7 +75,7 @@ func TestPlayerToggleShortcutsIgnoreRepeat(t *testing.T) {
 	defer s.Close()
 	p := &playerWindow{native: &nativePlayer{stream: s, recorded: true}}
 	b := &browser{nativeVolume: 80, playbackPath: filepath.Join(t.TempDir(), "playback.json")}
-	v := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560)
+	v := ui.NewTester(func() { b.drawPlayer(p) }, 960, 560)
 	for _, control := range []struct {
 		key    ui.Key
 		active func() bool
@@ -83,7 +83,7 @@ func TestPlayerToggleShortcutsIgnoreRepeat(t *testing.T) {
 		{ui.KeySpace, func() bool { return !s.Playing() }},
 		{ui.KeyM, s.Muted},
 	} {
-		v.KeyDown(control.key)
+		v.KeyPress(0, control.key)
 		if !control.active() {
 			t.Fatalf("key %v did not toggle", control.key)
 		}
@@ -97,7 +97,7 @@ func TestPlayerToggleShortcutsIgnoreRepeat(t *testing.T) {
 				t.Fatalf("keyboard mute preferences: %+v (%v)", prefs, err)
 			}
 		}
-		v.KeyUp(control.key)
+		v.KeyRelease(0, control.key)
 		v.Key(0, control.key)
 		if control.active() {
 			t.Fatalf("second press of key %v did not toggle", control.key)
@@ -106,7 +106,7 @@ func TestPlayerToggleShortcutsIgnoreRepeat(t *testing.T) {
 	if err := v.Click("一時停止"); err != nil {
 		t.Fatal(err)
 	}
-	v.KeyDown(ui.KeySpace)
+	v.KeyPress(0, ui.KeySpace)
 	if !s.Playing() {
 		t.Fatal("Space did not activate the focused play button")
 	}
@@ -114,5 +114,5 @@ func TestPlayerToggleShortcutsIgnoreRepeat(t *testing.T) {
 	if !s.Playing() {
 		t.Fatal("repeat of Space toggled the focused play button again")
 	}
-	v.KeyUp(ui.KeySpace)
+	v.KeyRelease(0, ui.KeySpace)
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -115,7 +116,7 @@ func TestCachedTagLookupRestartsAfterBack(t *testing.T) {
 				clickTagBackFixture(t, v, "検索", pump)
 				visit := b.nativeVisit()
 				ranking := slices.Clone(b.result.items)
-				visit.list.ScrollTo(19, ui.Start)
+				visit.list.ScrollTo(19, s.Start)
 				v.Frame()
 				clickTagBackFixture(t, v, "作品 20", pump)
 				history := slices.Clone(b.navigation)
@@ -151,7 +152,7 @@ func TestCachedTagLookupRestartsAfterBack(t *testing.T) {
 					!slices.EqualFunc(ranking, b.result.items, func(a, d card) bool { return a.link == d.link }) {
 					t.Fatalf("lookup changed scroll, focus, history, or order: first=%d to %d, focus=%v", firstBefore, firstAfter, v.Focused("作品 20"))
 				}
-				if _, ok := v.Access("タグ検索 再開のタグ"); !ok || v.HasText("古い応答") {
+				if _, ok := v.AccessNamed("タグ検索 再開のタグ"); !ok || v.HasText("古い応答") {
 					t.Fatal(v.Texts())
 				}
 				for range 3 {

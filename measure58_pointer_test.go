@@ -63,16 +63,16 @@ func TestMeasure58PointerSequenceUsesNativeSeekSlider(t *testing.T) {
 				x, y := seekPointerPosition58(bounds, inset, false, event.position, source.Duration())
 				switch event.kind {
 				case "down":
-					window.Press(x, y)
+					window.Press(ui.Point{X: x, Y: y}, 0)
 				case "move":
-					window.Move(x, y)
+					window.MoveTo(ui.Point{X: x, Y: y})
 				case "up":
 					preview, ok := p.native.scrub.Preview()
 					previewLabel := formatPlaybackTime(time.Duration(preview*float64(time.Second))) + " / 10:00"
 					if !ok || math.Abs(preview-target.Seconds()) > .01 || !window.HasText(previewLabel) {
 						t.Fatalf("preview = %v (%t); display %v", preview, ok, window.Texts())
 					}
-					window.Release(x, y)
+					window.Release(ui.Point{X: x, Y: y})
 				}
 				if event.kind != "up" && len(source.seeks) != 0 {
 					t.Fatal("preview issued a decoder seek while held")
@@ -84,7 +84,7 @@ func TestMeasure58PointerSequenceUsesNativeSeekSlider(t *testing.T) {
 			if p.native.stream.Paused() != tc.paused {
 				t.Fatal("seeking changed playback intent")
 			}
-			window.Move(bounds.X+bounds.W/2, bounds.Y+bounds.H/2)
+			window.MoveTo(ui.Point{X: bounds.X + bounds.W/2, Y: bounds.Y + bounds.H/2})
 			if len(source.seeks) != 1 {
 				t.Fatal("moving after release issued another seek")
 			}
@@ -116,7 +116,7 @@ func newNativeScrubTest(t *testing.T, paused bool) (*ui.Tester, *playerWindow, *
 	}
 	p := &playerWindow{native: &nativePlayer{stream: stream, recorded: true, cancel: func() {}}}
 	b := &browser{player: p}
-	return ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 1000, 700), p, source
+	return ui.NewTester(func() { b.drawPlayer(p) }, 1000, 700), p, source
 }
 
 func TestNativeSeekPreviewCanceledByNewerInput(t *testing.T) {
@@ -128,8 +128,8 @@ func TestNativeSeekPreviewCanceledByNewerInput(t *testing.T) {
 				t.Fatal("missing seek slider")
 			}
 			y := r.Y + r.H/2
-			window.Press(r.X+r.W/4, y)
-			window.Move(r.X+r.W/2, y)
+			window.Press(ui.Point{X: r.X + r.W/4, Y: y}, 0)
+			window.MoveTo(ui.Point{X: r.X + r.W/2, Y: y})
 			preview, ok := p.native.scrub.Preview()
 			if !ok || preview < 200 || len(source.seeks) != 0 {
 				t.Fatalf("seek preview not isolated: %v %t, seeks %v", preview, ok, source.seeks)
@@ -163,7 +163,7 @@ func TestNativeSeekPreviewCanceledByNewerInput(t *testing.T) {
 				window.Key(0, ui.KeyEnd)
 				want = []time.Duration{source.Duration()}
 			}
-			window.Release(r.X+r.W*3/4, y)
+			window.Release(ui.Point{X: r.X + r.W*3/4, Y: y})
 			if !slices.Equal(source.seeks, want) {
 				t.Errorf("old release sought %v, want %v", source.seeks, want)
 			}
@@ -182,8 +182,8 @@ func TestNativeSeekUsesReleasePositionAfterEarlierSeek(t *testing.T) {
 		t.Fatal("missing seek slider")
 	}
 	y := r.Y + r.H/2
-	window.Press(r.X+r.W/4, y)
-	window.Move(r.X+r.W/2, y)
+	window.Press(ui.Point{X: r.X + r.W/4, Y: y}, 0)
+	window.MoveTo(ui.Point{X: r.X + r.W/2, Y: y})
 	before, confirmed := p.native.stream.ConfirmedPosition()
 	if !confirmed {
 		t.Fatal("test did not start with a confirmed playback position")
@@ -202,7 +202,7 @@ func TestNativeSeekUsesReleasePositionAfterEarlierSeek(t *testing.T) {
 	if !slices.Equal(source.seeks, []time.Duration{42 * time.Second}) {
 		t.Fatalf("stationary held pointer issued decoder seeks: %v", source.seeks)
 	}
-	window.Release(r.X+r.W+10, y)
+	window.Release(ui.Point{X: r.X + r.W + 10, Y: y})
 	if want := []time.Duration{42 * time.Second, source.Duration()}; !slices.Equal(source.seeks, want) {
 		t.Errorf("seeks = %v, want earlier seek then actual clamped release %v", source.seeks, want)
 	}

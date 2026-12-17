@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -187,17 +187,20 @@ func (b *browser) chooseProfileCopy(file profileFile, recovery bool) {
 				b.storageNotice = notice
 			}
 			if !b.closed && b.win != nil {
+				// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 				b.win.Invalidate()
 			}
 		})
 	}()
 }
-func (b *browser) drawStorageSettings(c *ui.Context) {
+func (b *browser) drawStorageSettings() {
+	c := ui.Current()
 	label := "保存先と復旧を表示"
 	if b.storageOpen {
 		label = "保存先と復旧を閉じる"
 	}
-	if ui.Button(c, label).Clicked() {
+	// TODO(mygo 1.0): this handler changes b.storageOpen, b.storageBusy, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+	ui.Button(label).OnClick(func() {
 		b.storageOpen = !b.storageOpen
 		if b.storageOpen && !b.storageBusy {
 			root := filepath.Dir(b.libraryPath)
@@ -207,42 +210,46 @@ func (b *browser) drawStorageSettings(c *ui.Context) {
 				mygo.RunOnMain(func() {
 					b.storageFiles, b.storageBusy = files, false
 					if !b.closed && b.win != nil {
+						// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
 						b.win.Invalidate()
 					}
 				})
 			}()
 		}
-	}
+	})
 	if !b.storageOpen {
 		return
 	}
-	ui.Text(c, "保存先・読み込み状態").Bold()
-	ui.Text(c, "復旧手順: 元ファイルを別名でバックアップ → 手元の復元用JSONを検証して別名保存 → アプリ終了後にコピーを配置 → 再起動。既存ファイルは自動で上書きしません。").Wrap()
+	ui.Text("保存先・読み込み状態").Style(s.FontWeight(s.Bold))
+	ui.Text("復旧手順: 元ファイルを別名でバックアップ → 手元の復元用JSONを検証して別名保存 → アプリ終了後にコピーを配置 → 再起動。既存ファイルは自動で上書きしません。")
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(b.storageFiles) == 0 && b.storageBusy {
-		ui.Text(c, "保存ファイルを確認しています…").Role(ui.RoleStatus)
+		ui.Text("保存ファイルを確認しています…").Role(ui.RoleStatus)
 	} else if len(b.storageFiles) == 0 {
-		ui.Text(c, "保存先を取得できません。")
+		ui.Text("保存先を取得できません。")
 	}
+	// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	for i, file := range b.storageFiles {
-		row := c.Key(fmt.Sprintf("storage-%d", i))
-		ui.Column(row).FillWidth().Gap(4).Children(func() {
-			ui.Text(row, file.name+": "+file.state).Wrap()
-			ui.Text(row, "フォルダー: "+filepath.Dir(file.path)).Wrap()
-			ui.Text(row, "ファイル: "+file.path).Wrap()
-			ui.Row(row).Wrap().Gap(6).Children(func() {
-				if ui.Button(row, "保存先をコピー").Label(file.name + "の保存先をコピー").Clicked() {
-					row.WriteClipboard(file.path)
-				}
-				if ui.Button(row, "バックアップを別名保存").Label(file.name + "のバックアップを別名保存").Disabled(b.storageBusy).Clicked() {
+		// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
+		ui.Column().Key(i).Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			ui.Text(file.name + ": " + file.state)
+			ui.Text("フォルダー: " + filepath.Dir(file.path))
+			ui.Text("ファイル: " + file.path)
+			ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
+				ui.Button("保存先をコピー").Label(file.name + "の保存先をコピー").OnClick(func() {
+					c.WriteClipboard(file.path)
+				})
+				ui.Button("バックアップを別名保存").Label(file.name + "のバックアップを別名保存").Disabled(b.storageBusy).OnClick(func() {
 					b.chooseProfileCopy(file, false)
-				}
-				if ui.Button(row, "復元用コピーを保存").Label(file.name + "の復元用コピーを保存").Disabled(b.storageBusy).Clicked() {
+				})
+				ui.Button("復元用コピーを保存").Label(file.name + "の復元用コピーを保存").Disabled(b.storageBusy).OnClick(func() {
 					b.chooseProfileCopy(file, true)
-				}
+				})
 			})
 		})
 	}
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if b.storageNotice != "" {
-		ui.Text(c, b.storageNotice).Wrap().Role(ui.RoleStatus)
+		ui.Text(b.storageNotice).Role(ui.RoleStatus)
 	}
 }

@@ -34,7 +34,7 @@ func TestPlayerSharesOnlyVerifiedPosition(t *testing.T) {
 	r := routeFor(home + "watch/sm9")
 	p := &playerWindow{target: r.target, webVideo: r.link, playedWatch: r, playedVideo: "sm9", playedPosition: &webPlaybackPosition{seconds: 123.9}, document: playerDocument{video: r.link, loaded: true}}
 	live := reopenPage{url: r.target}
-	v := ui.NewTester(func(c *ui.Context) { p.drawSharing(c, live) }, 800, 300)
+	v := ui.NewTester(func() { p.drawSharing(live) }, 800, 300)
 	if err := v.Click("この時点のURLをコピー"); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestPlayerSharingRejectsOldWebViewStateDuringNavigation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := &playerWindow{target: next, webVideo: next, playedWatch: routeFor(old), playedVideo: "sm9", playedPosition: &webPlaybackPosition{seconds: 40}, document: playerDocument{video: old, loaded: true}}
 			tc.setup(p)
-			v := ui.NewTester(func(c *ui.Context) { p.drawSharing(c, tc.live) }, 800, 300)
+			v := ui.NewTester(func() { p.drawSharing(tc.live) }, 800, 300)
 			if err := v.Click("動画URLをコピー"); err != nil || v.Clipboard() != tc.want {
 				t.Fatalf("ordinary copy = %q (%v), want %q", v.Clipboard(), err, tc.want)
 			}
@@ -100,7 +100,7 @@ func TestNativeSharingUsesTheVideoAndPositionAtClick(t *testing.T) {
 	stream.Pause()
 	p := &playerWindow{target: "https://nico.ms/SM9?from=4", native: &nativePlayer{loadingStream: true, recorded: true}}
 	b := &browser{player: p}
-	v := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 1280, 700)
+	v := ui.NewTester(func() { b.drawPlayer(p) }, 1280, 700)
 	if err := v.Click("動画URLをコピー"); err != nil || v.Clipboard() != home+"watch/sm9" {
 		t.Fatalf("ordinary loading URL = %q, %v", v.Clipboard(), err)
 	}
@@ -109,6 +109,7 @@ func TestNativeSharingUsesTheVideoAndPositionAtClick(t *testing.T) {
 		t.Fatal("unready player copied a timestamp")
 	}
 	p.native.stream, p.native.loadingStream = stream, false
+	p.updateNativeView()
 	stream.Seek(17*time.Second + 900*time.Millisecond)
 	v.Frame()
 	if err := v.Click("この時点のURLをコピー"); err != nil || v.Clipboard() != home+"watch/sm9?from=17" {
@@ -126,8 +127,8 @@ func TestShareButtonsReadTheTimestampOnlyForTimedCopy(t *testing.T) {
 	seconds := 12.5
 	p := &playerWindow{}
 	base := home + "watch/sm9"
-	v := ui.NewTester(func(c *ui.Context) {
-		p.drawShareButtons(c, base, true, func() string {
+	v := ui.NewTester(func() {
+		p.drawShareButtons(func() string { return base }, func() bool { return true }, func() string {
 			reads++
 			return timedPlayerShareURL(base, seconds)
 		})

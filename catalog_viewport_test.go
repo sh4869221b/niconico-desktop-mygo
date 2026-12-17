@@ -30,7 +30,7 @@ func TestNarrowSearchKeepsResultsReachableDuringTagLookup(t *testing.T) {
 		defer func() { b.cancelLoad(); pump() }()
 		b.showLibrary = true
 		b.searchInput.field = strings.Repeat("長い動画のタイトル", 12)
-		view.SetSize(640, 520)
+		view.Resize(640, 520)
 		view.SetScale(1.5)
 		view.SetDark(true)
 		clickTagBackFixture(t, view, "検索", pump)
@@ -41,11 +41,11 @@ func TestNarrowSearchKeepsResultsReachableDuringTagLookup(t *testing.T) {
 		if err := view.Click("結果へ移動"); err != nil || !view.Focused(b.searchInput.term) {
 			t.Fatal("could not focus the full search heading")
 		}
-		heading, ok := view.Access(b.searchInput.term)
+		heading, ok := view.AccessNamed(b.searchInput.term)
 		if !ok || heading.Description != b.searchInput.term {
 			t.Fatal("the abbreviated heading lost its full query")
 		}
-		page, ok := view.Access("移動先ページ")
+		page, ok := view.AccessNamed("移動先ページ")
 		if !ok || page.Offscreen || page.Bounds.H <= 0 {
 			t.Fatal("the long query pushed the page controls out of view")
 		}
@@ -56,7 +56,7 @@ func TestNarrowSearchKeepsResultsReachableDuringTagLookup(t *testing.T) {
 			}
 			view.Key(0, ui.KeyTab)
 		}
-		page, ok = view.Access("移動先ページ")
+		page, ok = view.AccessNamed("移動先ページ")
 		if !ok || !page.Focused || page.Offscreen || page.Bounds.H <= 0 {
 			t.Fatalf("page control unreachable: %+v", page)
 		}
@@ -68,7 +68,7 @@ func TestNarrowSearchKeepsResultsReachableDuringTagLookup(t *testing.T) {
 			if ok && selected.Bounds.H >= 20 {
 				break
 			}
-			view.Scroll(title.Bounds.X+20, title.Bounds.Y+10, 0, 12)
+			view.Scroll(ui.Point{X: title.Bounds.X + 20, Y: title.Bounds.Y + 10}, 0, 12)
 		}
 		clickTagBackFixture(t, view, selectedTitle, pump)
 		clickTagBackFixture(t, view, "戻る", pump)
@@ -79,7 +79,7 @@ func TestNarrowSearchKeepsResultsReachableDuringTagLookup(t *testing.T) {
 		close(release)
 		pump()
 		after, _ := visit.list.Visible()
-		button, ok := view.Access("タグ検索 " + longTag)
+		button, ok := view.AccessNamed("タグ検索 " + longTag)
 		selected, shown := view.AccessByRole(ui.RoleButton, selectedTitle)
 		if !ok || button.Description != longTag || !shown || selected.Offscreen ||
 			!view.Focused(selectedTitle) || selected.Bounds.H <= 0 || after < before || after > before+1 {

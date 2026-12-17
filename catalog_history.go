@@ -8,15 +8,20 @@ import (
 
 const publicDetailHistoryTTL = 30 * time.Second
 
+// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
 type catalogVisit struct {
+	filter                    collectionFilterControls
 	page                      catalogPage
 	hasPage                   bool
 	searchTags                *searchTagLookup
 	searchPin                 string
-	list                      ui.ListState
+	list                      *ui.ListElement[catalogListRow, catalogRowKey]
+	listScroll                *ui.ScrollState
 	focusLink                 string
 	restoreFocus, revealFocus bool
 	revealUpdatedTitle        bool
+	focusedTitle              ui.Element
+	focusedLink               string
 	keyedItems                []card
 	rowKeys                   []catalogRowKey
 }
@@ -32,6 +37,7 @@ func (b *browser) nativeVisit() *catalogVisit {
 }
 
 func (b *browser) presentNativeResult(p catalogPage, err error) {
+	defer b.catalogChanged()
 	b.result, b.resultErr, b.busy, b.status = p, err, false, p.searchMode
 	if err != nil {
 		return
@@ -61,10 +67,16 @@ func (b *browser) trimCatalogHistory(includeLists bool) {
 }
 
 func (v *catalogVisit) dropPage() {
-	v.page, v.hasPage, v.list = catalogPage{}, false, ui.ListState{}
+	// TODO(mygo 1.0): ui.ListState is gone: List takes items, a key and a row function; selection is a *ui.Signal[K] or a *ui.Set[K]
+	v.page, v.hasPage, v.list, v.listScroll = catalogPage{}, false, nil, nil
 	v.searchTags = nil
 	v.keyedItems, v.rowKeys = nil, nil
 	v.revealFocus = true
+}
+
+type catalogListRow struct {
+	key   catalogRowKey
+	index int
 }
 
 type catalogRowKey struct {
