@@ -44,7 +44,7 @@ jobs:
         run: go vet -mod=readonly ./...
       - name: Build and package
         env:
-          VERIFY_PACKAGE: ${{ github.event_name == 'pull_request' && (github.head_ref == 'codex/issue-150-release-zip-size' || github.head_ref == 'codex/official-login-window') }}
+          VERIFY_PACKAGE: ${{ github.event_name == 'pull_request' && (github.head_ref == 'codex/issue-150-release-zip-size' || github.head_ref == 'codex/issue-215-settings-and-fullscreen' || github.head_ref == 'codex/official-login-window') }}
         shell: pwsh
         run: ./tools/releasecheck/package.ps1
       - name: Verify the packaged official login window
