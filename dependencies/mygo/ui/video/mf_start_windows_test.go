@@ -113,3 +113,51 @@ func TestMediaFoundationAcceptsTargetFrameBeforeSeekNotification(t *testing.T) {
 		t.Fatal("the normal playback seek did not arm its frame step")
 	}
 }
+
+func TestMediaFoundationRetriesRepeatedPostPrerollFrameOnce(t *testing.T) {
+	s := mfStart{phase: startSeeking, prerolled: true}
+	const clock, pts = 0.033333, 333333
+	if s.needsReseek(clock, pts) {
+		t.Fatal("interrupted a pending seek")
+	}
+	s.phase = startPaused
+	if s.acceptPicture(clock, pts, func() bool {
+		t.Fatal("transferred a frame after the requested start")
+		return true
+	}) || s.needsReseek(clock, pts) {
+		t.Fatal("did not wait for the engine to settle")
+	}
+	if !s.needsReseek(clock, pts) {
+		t.Fatal("ignored repeated fresh frame after seek to zero completed")
+	}
+	s.reseeked = true
+	if s.needsReseek(clock, pts) || s.needsReseek(clock, pts) {
+		t.Fatal("retried more than once")
+	}
+	s.phase = startSeeking
+	if !s.acceptPicture(0, 0, func() bool { return true }) || s.phase != startReady {
+		t.Fatal("did not accept the initial frame on retry")
+	}
+}
+
+func TestMediaFoundationKeepsNormalStartAndResume(t *testing.T) {
+	s := mfStart{phase: startPaused, prerolled: true}
+	for _, pts := range []int64{333333, 666666, 999999} {
+		if s.needsReseek(0.033333, pts) {
+			t.Fatal("retried while frames were changing")
+		}
+	}
+	for range 2 {
+		if s.needsReseek(0.016, 999999) {
+			t.Fatal("retried with the clock inside tolerance")
+		}
+	}
+	s.target = time.Second
+	if s.needsReseek(1.033333, 10333333) || s.needsReseek(1.033333, 10333333) {
+		t.Fatal("changed the resume seek")
+	}
+	s.stepped = true
+	if !s.needsReseek(1.033333, 10333333) {
+		t.Fatal("lost recovery after a frame step")
+	}
+}

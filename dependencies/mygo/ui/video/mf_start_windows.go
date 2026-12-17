@@ -21,13 +21,16 @@ const (
 	startReady
 )
 
+const mfStartClockTolerance = 0.016
+
 type mfStart struct {
-	target     time.Duration
-	phase      mfStartPhase
-	seekBefore uint64
-	prerolled  bool
-	stepped    bool
-	reseeked   bool
+	target      time.Duration
+	phase       mfStartPhase
+	seekBefore  uint64
+	prerolled   bool
+	stepped     bool
+	reseeked    bool
+	rejectedPTS int64
 }
 
 func (e *mfEngine) PrepareStart(at time.Duration) {
@@ -143,15 +146,34 @@ func (e *mfEngine) startFrame() (media.Picture, bool, bool) {
 		// still has to match both the requested clock and the frame time.
 		s.stepped = true
 		call(e.ex, engineExFrameStep, 1)
-	} else if fresh && s.stepped && !s.reseeked {
-		// FrameStep can advance the clock. With the decoder now warm, seek
-		// again and require a new picture from the initial position.
+	} else if fresh && !seeking && !s.reseeked && call(e.engine, engineIsPaused) != 0 &&
+		s.needsReseek(callGetDouble(e.engine, engineGetCurrentTime), pts) {
 		s.reseeked = true
 		if !e.seekStart(s) {
-			return e.startError("Media Foundation could not restore the initial position after stepping")
+			return e.startError("Media Foundation could not retry the initial seek")
 		}
 	}
 	return media.Picture{}, false, false
+}
+
+// A paused engine can report the same post-preroll frame as fresh on every
+// tick even after a seek to zero completed. No empty tick will trigger
+// FrameStep in that case. Retry once without relaxing the start position.
+func (s *mfStart) needsReseek(clock float64, pts int64) bool {
+	if s.phase != startPaused || !s.prerolled || s.reseeked {
+		return false
+	}
+	if s.stepped {
+		// FrameStep itself can move the clock, including at a resume point.
+		return true
+	}
+	if s.target != 0 || pts <= 0 || !(clock > mfStartClockTolerance) {
+		s.rejectedPTS = 0
+		return false
+	}
+	repeated := s.rejectedPTS == pts
+	s.rejectedPTS = pts
+	return repeated
 }
 
 func (e *mfEngine) captureStart(s *mfStart, pts int64) bool {
@@ -176,7 +198,7 @@ func (s *mfStart) acceptPicture(clock float64, pts int64, transfer func() bool) 
 func mfStartMatches(target time.Duration, seconds float64, pts int64) bool {
 	// GetCurrentTime is the paused clock; the decoded frame can begin
 	// before it (the requested time can lie inside that frame).
-	nearClock := math.Abs(seconds-target.Seconds()) <= 0.016
+	nearClock := math.Abs(seconds-target.Seconds()) <= mfStartClockTolerance
 	offset := float64(pts)/10_000_000 - target.Seconds()
 	return nearClock && pts >= 0 && offset >= -0.25 && offset <= 0.10
 }
