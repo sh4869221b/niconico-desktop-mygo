@@ -320,12 +320,8 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 				ui.Text(c, "独自プレーヤー（試験版）").Bold()
 				b.drawNativeQuality(c, p, n, b.switchNativeQuality)
 				n.drawPlaybackRate(c)
-				fullscreen := "全画面"
-				if p.win != nil && p.win.IsFullScreen() {
-					fullscreen = "全画面を解除"
-				}
-				fullscreenButton := ui.Button(c, fullscreen).Tooltip("F11: 全画面切替 / Esc: 解除").Disabled(p.win == nil)
-				if playerToggleButton(c, fullscreenButton) {
+				fullscreen := fullscreenButton(c, p.win != nil && p.win.IsFullScreen()).Disabled(p.win == nil)
+				if playerToggleButton(c, fullscreen) {
 					p.win.ToggleFullScreen()
 				}
 				if ui.Button(c, "操作キー").Checked(n.showKeys).Clicked() {
@@ -357,11 +353,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 				}
 				p.drawNativeSharing(c, n)
 				if n.loadingStream {
-					label := "一時停止"
-					if n.pauseRequested {
-						label = "再生"
-					}
-					if playerToggleButton(c, ui.Button(c, label).Tooltip("Space: 再生・一時停止")) {
+					if playerToggleButton(c, playbackButton(c, !n.pauseRequested)) {
 						n.pauseRequested = !n.pauseRequested
 					}
 				}
@@ -460,11 +452,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 		})
 		ui.Scroll(c.Key("player-controls")).FillWidth().MaxHeight(h * 0.15).Shrink(0).Children(func() {
 			ui.Row(c).FillWidth().Padding(8, 12).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
-				label := "再生"
-				if s.Playing() {
-					label = "一時停止"
-				}
-				if playerToggleButton(c, ui.Button(c, label).Tooltip("Space: 再生・一時停止")) {
+				if playerToggleButton(c, playbackButton(c, s.Playing())) {
 					n.togglePlayback()
 				}
 				if target, changed := drawNativeSeekSlider(c, current, duration, s.Preparing(), &n.scrub); changed {
@@ -476,17 +464,13 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 				}
 				ui.Text(c, formatPlaybackTime(displayAt)+" / "+formatPlaybackDuration(duration))
 				volume := s.Volume() * 100
-				if ui.Slider(c, &volume, 0, 100).Step(1).Width(94).Label("音量").Changed() {
+				if ui.Slider(c, &volume, 0, 100).Step(1).Width(94).Label("音量").Tooltip("音量").Changed() {
 					b.nativeVolume = volume
 					s.SetVolume(volume / 100)
 					b.saveNativeAudio()
 				}
-				ui.Text(c, "音量 "+strconv.Itoa(int(volume+0.5))+"%").Width(68).TextAlign(ui.End)
-				mute := "ミュート"
-				if s.Muted() {
-					mute = "ミュート解除"
-				}
-				if playerToggleButton(c, ui.Button(c, mute).Tooltip("M: ミュート切替")) {
+				ui.Text(c, strconv.Itoa(int(volume+0.5))+"%").Width(c.Theme().Rem(3)).TextAlign(ui.End)
+				if playerToggleButton(c, muteButton(c, s.Muted())) {
 					b.toggleNativeMute(s)
 				}
 			})
