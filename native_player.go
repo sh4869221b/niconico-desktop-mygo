@@ -38,6 +38,7 @@ type nativePlayer struct {
 	allCues               []danmakuCue
 	filteredCues          []danmakuCue
 	commentRows           []int
+	heatmap               commentHeatmap
 	commentList           ui.ListState
 	commentTimes          [16]commentTime
 	manageNG              bool
@@ -455,7 +456,7 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 				if playerToggleButton(c, playbackButton(c, s.Playing())) {
 					n.togglePlayback()
 				}
-				if target, changed := drawNativeSeekSlider(c, current, duration, s.Preparing(), &n.scrub); changed {
+				if target, changed := n.drawNativeSeekSlider(c, current, duration, s.Preparing(), !b.nativeDisplay.HideHeatmap); changed {
 					n.seek(target, "slider-adjustment")
 				}
 				displayAt := current
@@ -513,7 +514,8 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 	}
 }
 
-func drawNativeSeekSlider(c *ui.Context, current, duration time.Duration, preparing bool, scrub *ui.SliderScrub) (time.Duration, bool) {
+func (n *nativePlayer) drawNativeSeekSlider(c *ui.Context, current, duration time.Duration, preparing, showHeatmap bool) (time.Duration, bool) {
+	scrub := &n.scrub
 	if preparing || duration <= 0 || !c.WindowActive() {
 		scrub.Cancel()
 	}
@@ -521,7 +523,14 @@ func drawNativeSeekSlider(c *ui.Context, current, duration time.Duration, prepar
 		return 0, false
 	}
 	seconds := current.Seconds()
-	slider := ui.ScrubSlider(c, &seconds, 0, duration.Seconds(), scrub).Grow(1).MinWidth(50).Label("再生位置").Value(formatPlaybackTime(current)).Tooltip("矢印: 5秒移動 / Page Up・Down: 30秒移動 / Home・End: 先頭・末尾").Disabled(preparing).KeyboardStep(5, 30)
+	slider := ui.ScrubSlider(c, &seconds, 0, duration.Seconds(), scrub).Grow(1).MinWidth(50).Label("再生位置").Value(formatPlaybackTime(current)).Disabled(preparing).KeyboardStep(5, 30)
+	hint := "矢印: 5秒移動 / Page Up・Down: 30秒移動 / Home・End: 先頭・末尾"
+	if showHeatmap {
+		if info := n.drawHeatmap(c, slider, duration); info != "" {
+			hint = info + "\n" + hint
+		}
+	}
+	slider.Tooltip(hint)
 	traceSeekSlider58(c, slider)
 	changed := slider.Changed()
 	return time.Duration(seconds * float64(time.Second)), changed
