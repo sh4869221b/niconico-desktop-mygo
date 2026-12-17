@@ -113,3 +113,54 @@ func TestMediaFoundationAcceptsTargetFrameBeforeSeekNotification(t *testing.T) {
 		t.Fatal("the normal playback seek did not arm its frame step")
 	}
 }
+
+func TestMediaFoundationRestartsStuckLocalStart(t *testing.T) {
+	const clock, pts = 0.033333, 333333
+	s := mfStart{phase: startSeeking, prerolled: true}
+	if s.retryLocalStart(clock, pts) {
+		t.Fatal("reloaded during a pending seek")
+	}
+	s.phase = startPaused
+	if s.acceptPicture(clock, pts, func() bool {
+		t.Fatal("transferred the rejected frame")
+		return true
+	}) || s.retryLocalStart(clock, pts) {
+		t.Fatal("did not wait for a repeated frame")
+	}
+	if !s.retryLocalStart(clock, pts) || s != (mfStart{reloads: 1}) {
+		t.Fatal("did not restart muted preparation after the completed, stuck seek")
+	}
+	if !s.acceptPicture(0, pts, func() bool { return true }) || s.phase != startReady {
+		t.Fatal("failed to accept the initial picture after reload")
+	}
+}
+
+func TestMediaFoundationLimitsLocalStartReloads(t *testing.T) {
+	const clock, pts = 0.033333, 333333
+	for _, s := range []mfStart{
+		{phase: startPaused}, {phase: startPaused, prerolled: true, stepped: true},
+		{phase: startPaused, prerolled: true, target: time.Second},
+		{phase: startPreroll, prerolled: true}, {phase: startReady, prerolled: true},
+	} {
+		if s.retryLocalStart(clock, pts) || s.retryLocalStart(clock, pts) {
+			t.Fatalf("unexpected reload in %+v", s)
+		}
+	}
+	s := mfStart{phase: startPaused, prerolled: true}
+	for range 2 {
+		if s.retryLocalStart(0.016, 160000) || s.retryLocalStart(clock, 0) || s.retryLocalStart(0.5, 5000000) {
+			t.Fatal("reloaded a different clock or frame condition")
+		}
+	}
+	for _, stamp := range []int64{333333, 666666, 999999} {
+		if s.retryLocalStart(float64(stamp)/10_000_000, stamp) {
+			t.Fatal("reloaded while frames were changing")
+		}
+	}
+	for i := range 3 {
+		s.phase, s.prerolled = startPaused, true
+		if s.retryLocalStart(clock, pts) || s.retryLocalStart(clock, pts) != (i < 2) {
+			t.Fatalf("wrong reload limit at attempt %d", i+1)
+		}
+	}
+}
