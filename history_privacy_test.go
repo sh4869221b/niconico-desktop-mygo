@@ -9,8 +9,8 @@ import (
 )
 
 func TestHistoryRecordingChoiceIsVisible(t *testing.T) {
-	b := &browser{index: -1, showPlaybackSettings: true, closed: true}
-	v := ui.NewTester(b.draw, 1000, 850)
+	b := &browser{index: -1, closed: true}
+	v := ui.NewTester(b.drawSettingsWindow, 1000, 850)
 	if _, ok := v.Find("今後の履歴を記録"); !ok {
 		t.Fatal("no history recording preference")
 	}
@@ -112,10 +112,10 @@ func TestHistoryStopAlsoProtectsAgainstAnotherOpenInstance(t *testing.T) {
 func TestHistorySettingReflectsAnotherInstance(t *testing.T) {
 	dir := t.TempDir()
 	p := &playerWindow{}
-	first := &browser{index: -1, closed: true, closeHelpAcknowledged: true, showPlaybackSettings: true, player: p, libraryPath: filepath.Join(dir, "library.json"), historySettingsPath: filepath.Join(dir, "history.json")}
+	first := &browser{index: -1, closed: true, closeHelpAcknowledged: true, player: p, libraryPath: filepath.Join(dir, "library.json"), historySettingsPath: filepath.Join(dir, "history.json")}
 	second := &browser{libraryPath: first.libraryPath, historySettingsPath: first.historySettingsPath}
 	const label = "今後の履歴を記録"
-	v := ui.NewTester(first.draw, 1000, 850)
+	v := ui.NewTester(first.drawSettingsWindow, 1000, 850)
 	assertChecked := func(want bool) {
 		t.Helper()
 		box, found := v.Access(label)

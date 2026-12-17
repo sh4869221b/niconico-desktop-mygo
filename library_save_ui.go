@@ -67,6 +67,7 @@ func (b *browser) receiveLibrarySave(s *librarySaveSession, result librarySaveRe
 		}
 	}
 	b.finishLibraryClose(s)
+	b.invalidateSettings()
 	if b.win != nil && !b.closed {
 		b.win.Invalidate()
 	}

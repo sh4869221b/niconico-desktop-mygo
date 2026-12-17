@@ -144,16 +144,17 @@ func (b *browser) chooseProfileCopy(file profileFile, recovery bool) {
 		return
 	}
 	b.storageBusy = true
+	parent := b.settingsWindow
 	go func() {
 		source := file.path
 		var destination, notice string
 		mygo.RunOnMain(func() {
-			if b.closed {
+			if b.closed || parent == nil || b.settingsWindow != parent {
 				return
 			}
 			suffix, title := ".backup.json", "元ファイルのバックアップを別名で保存"
 			if recovery {
-				paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: b.win, Title: "復元に使うJSONファイルを選択"})
+				paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: parent, Title: "復元に使うJSONファイルを選択"})
 				if err != nil {
 					notice = "ファイルを選べませんでした。"
 					return
@@ -164,7 +165,10 @@ func (b *browser) chooseProfileCopy(file profileFile, recovery bool) {
 				source = paths[0]
 				suffix, title = ".recovered.json", "検証済みの復元用コピーの保存先を選択"
 			}
-			path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: b.win, Title: title, DefaultPath: file.path + suffix})
+			if b.closed || b.settingsWindow != parent {
+				return
+			}
+			path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: parent, Title: title, DefaultPath: file.path + suffix})
 			if err != nil {
 				notice = "保存先を選べませんでした。"
 				return
@@ -186,9 +190,7 @@ func (b *browser) chooseProfileCopy(file profileFile, recovery bool) {
 			if notice != "" {
 				b.storageNotice = notice
 			}
-			if !b.closed && b.win != nil {
-				b.win.Invalidate()
-			}
+			b.invalidateSettings()
 		})
 	}()
 }
@@ -206,9 +208,7 @@ func (b *browser) drawStorageSettings(c *ui.Context) {
 				files := inspectProfileFiles(root)
 				mygo.RunOnMain(func() {
 					b.storageFiles, b.storageBusy = files, false
-					if !b.closed && b.win != nil {
-						b.win.Invalidate()
-					}
+					b.invalidateSettings()
 				})
 			}()
 		}

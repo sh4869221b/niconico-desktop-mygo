@@ -49,11 +49,12 @@ func (b *browser) fetchVisibleNativeComments(p *playerWindow, n *nativePlayer) {
 	if n.commentGeneration != 0 {
 		return
 	}
-	show := n.showComments || !n.hideCommentPanel
+	show := n.showComments || n.commentsVisible()
 	if n.displayPending {
 		// The first draw resolves the system motion preference. Start early
 		// only when the saved settings guarantee a visible surface.
-		show = !b.nativeDisplay.HideComments || b.nativeDisplay.Danmaku == "show"
+		full := p != nil && p.win != nil && p.win.IsFullScreen()
+		show = !full && !b.nativeDisplay.HideComments || b.nativeDisplay.Danmaku == "show"
 	}
 	if show {
 		b.fetchNativeComments(p, n)

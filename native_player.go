@@ -14,6 +14,11 @@ import (
 )
 
 type nativePlayer struct {
+	fullScreen                    *fullScreenPanels
+	commentPanel, commentButton   ui.Handle
+	overviewPanel, overviewButton ui.Handle
+	followButton, ngButton        ui.Handle
+
 	cancel                context.CancelFunc
 	stream                *ui.VideoPlayer
 	relay                 *hlsRelay
@@ -295,15 +300,34 @@ func readPlaybackCookie(list func(mygo.CookieFilter) ([]mygo.Cookie, error), now
 }
 
 func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
+	var screen playerScreen
+	if p.win != nil {
+		screen = p.win
+	}
+	b.drawPlayerContent(p, c, screen)
+}
+
+func (b *browser) drawPlayerContent(p *playerWindow, c *ui.Context, screen playerScreen) {
 	c.SetTheme(p.themeCache.theme(c.Theme()))
 	n := p.native
 	if n == nil {
 		p.draw(c, func(mode playbackMode) { b.recoverPlayer(p, mode) })
 		return
 	}
-	if n.displayPending {
-		b.applyNativeDisplay(n, c.Preferences().ReduceMotion)
-		n.displayPending = false
+	full := screen != nil && screen.IsFullScreen()
+	changed := full != (n.fullScreen != nil)
+	if changed {
+		if full {
+			n.enterFullScreen(c)
+		} else {
+			n.leaveFullScreen(c)
+		}
+	}
+	if n.displayPending || changed {
+		if n.displayPending {
+			b.applyNativeDisplay(n, c.Preferences().ReduceMotion)
+			n.displayPending = false
+		}
 		b.fetchVisibleNativeComments(p, n)
 	}
 	t := c.Theme()
@@ -321,9 +345,10 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 				ui.Text(c, "独自プレーヤー（試験版）").Bold()
 				b.drawNativeQuality(c, p, n, b.switchNativeQuality)
 				n.drawPlaybackRate(c)
-				fullscreen := fullscreenButton(c, p.win != nil && p.win.IsFullScreen()).Disabled(p.win == nil)
+				fullscreen := fullscreenButton(c, full).Disabled(screen == nil)
 				if playerToggleButton(c, fullscreen) {
-					p.win.ToggleFullScreen()
+					screen.SetFullScreen(!full)
+					c.Invalidate()
 				}
 				if ui.Button(c, "操作キー").Checked(n.showKeys).Clicked() {
 					n.showKeys = !n.showKeys
@@ -343,14 +368,8 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 					}
 					b.saveNativeDisplay()
 				}
-				if n.stream != nil && ui.Button(c, "コメント一覧").Checked(!n.hideCommentPanel).Clicked() {
-					n.hideCommentPanel = !n.hideCommentPanel
-					if !n.hideCommentPanel {
-						b.fetchVisibleNativeComments(p, n)
-					}
-					b.nativeDisplay.HideComments = n.hideCommentPanel
-					b.saveNativeDisplay()
-					n.follow.positioned = false
+				if n.stream != nil && ui.Button(c, "コメント一覧").Bind(&n.commentButton).Checked(n.commentsVisible()).Clicked() {
+					b.toggleCommentPanel(p, n)
 				}
 				p.drawNativeSharing(c, n)
 				if n.loadingStream {
@@ -436,10 +455,10 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 				b.drawNativeVideoInfo(c, n, h, p.previousViewAt)
 				drawNativeVideo(c, n, current, b.commentNG.blocked)
 			})
-			if n.hideCommentPanel {
+			if !n.commentsVisible() {
 				return
 			}
-			panel := ui.Column(c).Padding(6, 8).Gap(5).Border(1, t.Border).Radius(6).Background(t.Background)
+			panel := ui.Column(c).Bind(&n.commentPanel).Padding(6, 8).Gap(5).Border(1, t.Border).Radius(6).Background(t.Background)
 			if compact {
 				commentsHeight := h * 0.21
 				if h < 520 {
@@ -495,12 +514,14 @@ func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 			b.toggleNativeMute(n.stream)
 		}
 	}
-	if p.win != nil {
+	if screen != nil {
 		if playerToggleShortcut(c, ui.KeyF11) {
-			p.win.ToggleFullScreen()
+			screen.SetFullScreen(!full)
+			c.Invalidate()
 		}
-		if p.win.IsFullScreen() && playerToggleShortcut(c, ui.KeyEscape) {
-			p.win.SetFullScreen(false)
+		if full && playerToggleShortcut(c, ui.KeyEscape) {
+			screen.SetFullScreen(false)
+			c.Invalidate()
 		}
 	}
 	// Process keyboard, comment and playback actions before a pointer release
@@ -681,13 +702,11 @@ func (b *browser) drawNativeVideoInfo(c *ui.Context, n *nativePlayer, height flo
 		ui.Column(c).FillWidth().Gap(4).Padding(3, 0).Children(func() {
 			ui.Row(c).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
 				label := "概要欄を表示"
-				if n.showOverview {
+				if n.overviewVisible() {
 					label = "概要欄を非表示"
 				}
-				if ui.Button(c.Key("overview-toggle"), label).Checked(n.showOverview).Clicked() {
-					n.showOverview = !n.showOverview
-					b.nativeDisplay.ShowOverview = n.showOverview
-					b.saveNativeDisplay()
+				if ui.Button(c.Key("overview-toggle"), label).Bind(&n.overviewButton).Checked(n.overviewVisible()).Clicked() {
+					b.toggleOverview(n)
 				}
 				if p := n.publisher; p != (videoPublisher{}) {
 					if p.name != "" {
@@ -700,7 +719,7 @@ func (b *browser) drawNativeVideoInfo(c *ui.Context, n *nativePlayer, height flo
 						b.browseInMain(target)
 					}
 				}
-				if !n.showOverview {
+				if !n.overviewVisible() {
 					drawPreviousView(c, previousView)
 				}
 				s := n.stream
@@ -716,8 +735,8 @@ func (b *browser) drawNativeVideoInfo(c *ui.Context, n *nativePlayer, height flo
 			}
 		})
 	})
-	if n.showOverview {
-		ui.Scroll(c.Key("overview")).FillWidth().MaxHeight(min(160, overviewHeight)).Shrink(0).Focusable().Label("概要欄").Children(func() {
+	if n.overviewVisible() {
+		ui.Scroll(c.Key("overview")).Bind(&n.overviewPanel).FillWidth().MaxHeight(min(160, overviewHeight)).Shrink(0).Focusable().Label("概要欄").Children(func() {
 			ui.Column(c).FillWidth().Padding(6, 8).Background(c.Theme().Background).Children(func() {
 				drawPreviousView(c, previousView)
 				if len(n.description) == 0 {

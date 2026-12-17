@@ -55,11 +55,14 @@ func TestMainActionIcons(t *testing.T) {
 		}
 		focusActionIcon(t, v, "設定")
 		v.Key(0, ui.KeySpace)
-		checkActionIcon(t, v, "設定", "設定を閉じる", true)
-		if !v.HasText("再生プレーヤー") {
-			t.Fatal("settings not opened")
+		if v.HasText("再生プレーヤー") || !v.HasText("星") {
+			t.Fatal("settings displaced the search results")
 		}
-		v.Key(0, ui.KeyEnter)
+		settings := ui.NewTesterWith(b.drawSettingsWindow, 720, 680, ui.TesterOptions{Dark: dark})
+		checkActionIcon(t, settings, "閉じる", "設定を閉じる", false)
+		if !settings.Focused("再生プレーヤー") {
+			t.Fatal("settings did not focus the player choice")
+		}
 		checkActionIcon(t, v, "設定", "設定を開く", false)
 	}
 }
