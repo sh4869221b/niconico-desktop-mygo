@@ -797,7 +797,7 @@ func (b *browser) toolbar(c *ui.Context) {
 		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 			back := b.loginHelp || b.official || b.index > 0
 			forward := p != nil && p.CanGoForward() || !b.official && b.index+1 < len(b.navigation)
-			if ui.Button(c, "‹").Label("戻る").Disabled(!back).Clicked() || back && c.Shortcut(ui.Alt, ui.KeyLeft) {
+			if iconButton(c, ui.Button(c, ""), backIcon, "戻る", "戻る（Alt + ←）").Disabled(!back).Clicked() || back && c.Shortcut(ui.Alt, ui.KeyLeft) {
 				b.libraryExpanded = false
 				b.loginHelp = false
 				if p != nil && p.CanGoBack() {
@@ -808,7 +808,7 @@ func (b *browser) toolbar(c *ui.Context) {
 					b.moveNative(-1)
 				}
 			}
-			if ui.Button(c, "›").Label("進む").Disabled(!forward).Clicked() || forward && c.Shortcut(ui.Alt, ui.KeyRight) {
+			if iconButton(c, ui.Button(c, ""), forwardIcon, "進む", "進む（Alt + →）").Disabled(!forward).Clicked() || forward && c.Shortcut(ui.Alt, ui.KeyRight) {
 				b.libraryExpanded = false
 				b.loginHelp = false
 				if p != nil {
@@ -817,7 +817,7 @@ func (b *browser) toolbar(c *ui.Context) {
 					b.moveNative(1)
 				}
 			}
-			if ui.Button(c, "更新").Clicked() || c.Shortcut(0, ui.KeyF5) {
+			if iconButton(c, ui.Button(c, ""), refreshIcon, "更新", "更新（F5）").Clicked() || c.Shortcut(0, ui.KeyF5) {
 				if p != nil {
 					b.beginOfficialLoading()
 					p.Reload()
@@ -827,7 +827,7 @@ func (b *browser) toolbar(c *ui.Context) {
 					b.refreshNative()
 				}
 			}
-			if ui.Button(c, "ホーム").Clicked() {
+			if iconButton(c, ui.Button(c, ""), homeIcon, "ホーム", "ホーム").Clicked() {
 				b.navigate(home)
 			}
 			input := ui.TextInput(c, &b.searchInput.field).Bind(&b.searchFocus).Label("キーワード、タグ、動画IDまたはURL").Placeholder("キーワード・タグ・動画ID・URL").Grow(1).MinWidth(0)
@@ -835,7 +835,12 @@ func (b *browser) toolbar(c *ui.Context) {
 				b.focusSearch = false
 				input.Focus()
 			}
-			keyword := ui.PrimaryButton(c, "検索").Tooltip("キーワード検索").Checked(b.searchInput.active && !b.searchInput.byTag)
+			searching := b.searchInput.active && !b.searchInput.byTag
+			icon := searchIcon
+			if searching {
+				icon = activeSearchIcon
+			}
+			keyword := iconButton(c, ui.PrimaryButton(c, "").Checked(searching), icon, "検索", "キーワード検索")
 			tag := ui.Button(c, "タグ検索").Checked(b.searchInput.active && b.searchInput.byTag)
 			switch {
 			case keyword.Clicked():
@@ -880,7 +885,11 @@ func (b *browser) toolbar(c *ui.Context) {
 			if notice := mylistCopyCondition(b.current()); notice != "" {
 				ui.Text(c, notice).Wrap().TextColor(t.TextMuted)
 			}
-			if ui.Button(c, "設定").Clicked() {
+			icon, hint := settingsIcon, "設定を開く"
+			if b.showPlaybackSettings {
+				icon, hint = closeSettingsIcon, "設定を閉じる"
+			}
+			if iconButton(c, ui.Button(c, "").Checked(b.showPlaybackSettings), icon, "設定", hint).Clicked() {
 				b.showPlaybackSettings = !b.showPlaybackSettings
 			}
 			if b.loginState == loginAuthenticated && ui.Button(c, "アカウント").Clicked() {
