@@ -85,10 +85,7 @@ func TestHeatmapOnNativeSeekSlider(t *testing.T) {
 	if s.Position() != 30*time.Second || s.Playing() {
 		t.Fatalf("drag: %v", s.Position())
 	}
-	settings := ui.NewTester(b.draw, 1200, 1050)
-	if err := settings.Click("設定"); err != nil {
-		t.Fatal(err)
-	}
+	settings := ui.NewTester(b.drawSettingsWindow, 1200, 1050)
 	if err := settings.Click("独自プレーヤーのシークバーにコメント密度を表示"); err != nil {
 		t.Fatal(err)
 	}

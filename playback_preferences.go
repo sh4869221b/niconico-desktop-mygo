@@ -76,14 +76,14 @@ func (b *browser) changePlayback(m playbackMode) {
 func (b *browser) drawPlaybackSettings(c *ui.Context) {
 	b.applyPendingCommentNG(&b.settingsNG)
 	ui.Column(c).FillWidth().Padding(8, 14).Gap(6).Children(func() {
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).FillWidth().Wrap().Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "再生プレーヤー").Bold()
 			names := []string{"公式 WebView（既定）", "独自プレーヤー（試験版）"}
 			current := names[0]
 			if b.playMode == nativePlayback {
 				current = names[1]
 			}
-			if ui.Select(c, &current, names).Label("再生プレーヤー").Width(235).Changed() {
+			if ui.Select(c, &current, names).Label("再生プレーヤー").Width(235).AutoFocus().Changed() {
 				mode := webPlayback
 				if current == names[1] {
 					mode = nativePlayback

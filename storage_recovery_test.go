@@ -11,8 +11,8 @@ import (
 )
 
 func TestSettingsOfferStorageRecovery(t *testing.T) {
-	b := &browser{index: -1, closed: true, showPlaybackSettings: true}
-	v := ui.NewTester(b.draw, 1000, 850)
+	b := &browser{index: -1, closed: true}
+	v := ui.NewTester(b.drawSettingsWindow, 1000, 850)
 	if _, ok := v.Find("保存先と復旧を表示"); !ok {
 		t.Fatal("settings do not expose storage recovery")
 	}

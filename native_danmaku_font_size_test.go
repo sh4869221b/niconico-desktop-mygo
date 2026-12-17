@@ -102,7 +102,7 @@ func TestDanmakuFontSizeFromSettings(t *testing.T) {
 	opts := ui.TesterOptions{Now: time.Unix(1, 0)}
 	view := ui.NewTesterWith(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 620, opts)
 	view.SetScale(1.25)
-	settings := ui.NewTesterWith(b.draw, 1200, 1050, opts)
+	settings := ui.NewTesterWith(b.drawSettingsWindow, 1200, 1050, opts)
 	click := func(label string) {
 		t.Helper()
 		if err := settings.Click(label); err != nil {
@@ -118,7 +118,6 @@ func TestDanmakuFontSizeFromSettings(t *testing.T) {
 			settings.Type(value)
 		}
 	}
-	click("設定")
 	if a, ok := settings.Access(sizeLabel); !ok || a.Value != "26" {
 		t.Fatalf("initial size input: %+v, found=%v", a, ok)
 	}

@@ -99,7 +99,9 @@ type browser struct {
 	player                       *playerWindow
 	playbackRequest              uint64
 	playMode                     playbackMode
-	showPlaybackSettings         bool
+	settingsWindow               *mygo.Window
+	settingsButton               ui.Handle
+	settingsTheme                appThemeCache
 	playbackPath, playbackNotice string
 	commentNG                    commentNG
 	settingsNG                   nativePlayer
@@ -235,6 +237,9 @@ func (b *browser) start(initial string) {
 	})
 	b.win.OnClosed(func() {
 		b.closed = true
+		if w := b.settingsWindow; w != nil {
+			w.Close()
+		}
 		if w := b.loginWindow; w != nil {
 			w.win.Close()
 		}
@@ -716,12 +721,6 @@ func (b *browser) draw(c *ui.Context) {
 		if !b.closeHelpAcknowledged {
 			b.drawCloseHelp(c)
 		}
-		if b.showPlaybackSettings {
-			_, height := c.Size()
-			ui.Scroll(c.Key("settings-panel")).FillWidth().MaxHeight(height * 0.45).Children(func() { b.drawPlaybackSettings(c) })
-		} else {
-			b.historySettingsChecked = time.Time{}
-		}
 		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
 			if b.showLibrary {
 				b.sidebar(c)
@@ -885,12 +884,12 @@ func (b *browser) toolbar(c *ui.Context) {
 			if notice := mylistCopyCondition(b.current()); notice != "" {
 				ui.Text(c, notice).Wrap().TextColor(t.TextMuted)
 			}
-			icon, hint := settingsIcon, "設定を開く"
-			if b.showPlaybackSettings {
-				icon, hint = closeSettingsIcon, "設定を閉じる"
+			hint := "設定を開く"
+			if b.settingsWindow != nil {
+				hint = "設定を前面に表示"
 			}
-			if iconButton(c, ui.Button(c, "").Checked(b.showPlaybackSettings), icon, "設定", hint).Clicked() {
-				b.showPlaybackSettings = !b.showPlaybackSettings
+			if iconButton(c, ui.Button(c, "").Bind(&b.settingsButton), settingsIcon, "設定", hint).Clicked() && b.win != nil {
+				go mygo.RunOnMain(b.openSettingsWindow)
 			}
 			if b.loginState == loginAuthenticated && ui.Button(c, "アカウント").Clicked() {
 				b.navigate(accountSettings)

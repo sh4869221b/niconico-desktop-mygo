@@ -181,6 +181,7 @@ func (b *browser) finishCommentNGSave(n *nativePlayer, edit commentNGEdit, lates
 }
 
 func (b *browser) invalidateCommentNGViews() {
+	b.invalidateSettings()
 	if b.win != nil {
 		b.win.Invalidate()
 	}
@@ -203,14 +204,14 @@ func (b *browser) drawNativeComments(c *ui.Context, n *nativePlayer, at time.Dur
 			if n.follow.manual {
 				action = "再生位置に追従"
 			}
-			if ui.Button(c, action).Clicked() {
+			if ui.Button(c, action).Bind(&n.followButton).Clicked() {
 				n.follow.manual = !n.follow.manual
 				n.follow.positioned = false
 				b.nativeDisplay.StopCommentFollow = n.follow.manual
 				b.saveNativeDisplay()
 			}
 		}
-		if ui.Button(c, switchLabel).Clicked() {
+		if ui.Button(c, switchLabel).Bind(&n.ngButton).Clicked() {
 			n.manageNG = !n.manageNG
 			n.follow.positioned = false
 		}
