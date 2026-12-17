@@ -46,6 +46,7 @@ type nativeDisplayPreferences struct {
 	Danmaku           string `json:"danmaku"`
 	HideComments      bool   `json:"hideComments"`
 	ShowOverview      bool   `json:"showOverview"`
+	HideHeatmap       bool   `json:"hideHeatmap,omitempty"`
 	StopCommentFollow bool   `json:"stopCommentFollow,omitempty"`
 }
 
@@ -131,6 +132,14 @@ func (b *browser) drawNativeDisplaySettings(c *ui.Context) {
 			b.saveNativeDisplay()
 		}
 	})
+	showHeatmap := !b.nativeDisplay.HideHeatmap
+	if ui.Checkbox(c, &showHeatmap, "独自プレーヤーのシークバーにコメント密度を表示").Changed() {
+		b.nativeDisplay.HideHeatmap = !showHeatmap
+		b.saveNativeDisplay()
+		if p := b.player; p != nil && p.native != nil && p.win != nil {
+			p.win.Invalidate()
+		}
+	}
 	row := ui.Row(c.Key("danmaku-font-size")).Wrap().Gap(8).AlignItems(ui.Center)
 	draft := ui.Local(row, "size", func() string { return strconv.Itoa(int(b.danmakuFontSize.effective())) })
 	row.Children(func() {

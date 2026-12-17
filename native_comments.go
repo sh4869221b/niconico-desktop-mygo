@@ -45,6 +45,7 @@ func (n *nativePlayer) applyCommentNG(blocked map[commentAuthor]bool) {
 }
 
 func (n *nativePlayer) filterCommentNG(blocked map[commentAuthor]bool) {
+	n.heatmap = commentHeatmap{}
 	// A single NG entry can be compared directly.
 	var single commentAuthor
 	var enabled bool
