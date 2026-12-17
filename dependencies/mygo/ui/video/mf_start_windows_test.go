@@ -114,50 +114,53 @@ func TestMediaFoundationAcceptsTargetFrameBeforeSeekNotification(t *testing.T) {
 	}
 }
 
-func TestMediaFoundationRetriesRepeatedPostPrerollFrameOnce(t *testing.T) {
-	s := mfStart{phase: startSeeking, prerolled: true}
+func TestMediaFoundationRestartsStuckLocalStart(t *testing.T) {
 	const clock, pts = 0.033333, 333333
-	if s.needsReseek(clock, pts) {
-		t.Fatal("interrupted a pending seek")
+	s := mfStart{phase: startSeeking, prerolled: true}
+	if s.retryLocalStart(clock, pts) {
+		t.Fatal("reloaded during a pending seek")
 	}
 	s.phase = startPaused
 	if s.acceptPicture(clock, pts, func() bool {
-		t.Fatal("transferred a frame after the requested start")
+		t.Fatal("transferred the rejected frame")
 		return true
-	}) || s.needsReseek(clock, pts) {
-		t.Fatal("did not wait for the engine to settle")
+	}) || s.retryLocalStart(clock, pts) {
+		t.Fatal("did not wait for a repeated frame")
 	}
-	if !s.needsReseek(clock, pts) {
-		t.Fatal("ignored repeated fresh frame after seek to zero completed")
+	if !s.retryLocalStart(clock, pts) || s != (mfStart{reloads: 1}) {
+		t.Fatal("did not restart muted preparation after the completed, stuck seek")
 	}
-	s.reseeked = true
-	if s.needsReseek(clock, pts) || s.needsReseek(clock, pts) {
-		t.Fatal("retried more than once")
-	}
-	s.phase = startSeeking
-	if !s.acceptPicture(0, 0, func() bool { return true }) || s.phase != startReady {
-		t.Fatal("did not accept the initial frame on retry")
+	if !s.acceptPicture(0, pts, func() bool { return true }) || s.phase != startReady {
+		t.Fatal("failed to accept the initial picture after reload")
 	}
 }
 
-func TestMediaFoundationKeepsNormalStartAndResume(t *testing.T) {
+func TestMediaFoundationLimitsLocalStartReloads(t *testing.T) {
+	const clock, pts = 0.033333, 333333
+	for _, s := range []mfStart{
+		{phase: startPaused}, {phase: startPaused, prerolled: true, stepped: true},
+		{phase: startPaused, prerolled: true, target: time.Second},
+		{phase: startPreroll, prerolled: true}, {phase: startReady, prerolled: true},
+	} {
+		if s.retryLocalStart(clock, pts) || s.retryLocalStart(clock, pts) {
+			t.Fatalf("unexpected reload in %+v", s)
+		}
+	}
 	s := mfStart{phase: startPaused, prerolled: true}
-	for _, pts := range []int64{333333, 666666, 999999} {
-		if s.needsReseek(0.033333, pts) {
-			t.Fatal("retried while frames were changing")
-		}
-	}
 	for range 2 {
-		if s.needsReseek(0.016, 999999) {
-			t.Fatal("retried with the clock inside tolerance")
+		if s.retryLocalStart(0.016, 160000) || s.retryLocalStart(clock, 0) || s.retryLocalStart(0.5, 5000000) {
+			t.Fatal("reloaded a different clock or frame condition")
 		}
 	}
-	s.target = time.Second
-	if s.needsReseek(1.033333, 10333333) || s.needsReseek(1.033333, 10333333) {
-		t.Fatal("changed the resume seek")
+	for _, stamp := range []int64{333333, 666666, 999999} {
+		if s.retryLocalStart(float64(stamp)/10_000_000, stamp) {
+			t.Fatal("reloaded while frames were changing")
+		}
 	}
-	s.stepped = true
-	if !s.needsReseek(1.033333, 10333333) {
-		t.Fatal("lost recovery after a frame step")
+	for i := range 3 {
+		s.phase, s.prerolled = startPaused, true
+		if s.retryLocalStart(clock, pts) || s.retryLocalStart(clock, pts) != (i < 2) {
+			t.Fatalf("wrong reload limit at attempt %d", i+1)
+		}
 	}
 }

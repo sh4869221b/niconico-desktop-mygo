@@ -258,6 +258,7 @@ type mfEngine struct {
 	shown      int
 	w, h       int
 	start      *mfStart
+	localPath  string // only Open(path), never OpenURL or OpenData
 	userMuted  bool
 	measure58  measure58SeekState
 	pausedSeek pausedSeekFrame // UI thread only
@@ -364,16 +365,23 @@ func newEngine(s source) (media.Engine, error) {
 		src := s.url
 		if s.path != "" {
 			src = s.path
+			if len(src) >= 3 && src[1] == ':' {
+				e.localPath = src
+			}
 		}
-		url := bstr(src)
-		hr := call(e.engine, engineSetSource, url)
-		procSysFreeString.Call(url)
-		if failed(hr) {
+		if hr := e.setSource(src); failed(hr) {
 			return nil, fmt.Errorf("video: cannot open %s: %#x", s.url, uint32(hr))
 		}
 	}
 	ok = true
 	return e, nil
+}
+
+func (e *mfEngine) setSource(src string) uintptr {
+	url := bstr(src)
+	hr := call(e.engine, engineSetSource, url)
+	procSysFreeString.Call(url)
+	return hr
 }
 
 // setData has the engine read the video from bytes in memory, through a
