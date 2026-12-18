@@ -27,13 +27,17 @@ if ($LASTEXITCODE) { throw 'The debug build does not match the distribution.' }
 foreach ($binary in $dist, $debug) {
   $info = go version -m -json $binary | ConvertFrom-Json
   if ($LASTEXITCODE) { throw "Cannot inspect $binary." }
-  $dependency = @($info.Deps | Where-Object { $_.Path -ceq $shared })
-  if ($dependency.Count -ne 1 -or $dependency[0].Version -cne $expected.Version -or
-      $dependency[0].Sum -cne $expected.Sum -or $info.Deps.Replace -or
-      $info.Deps.Path -contains 'github.com/egoist/mygo') {
-    throw "Unexpected MyGo dependency in $binary."
+  foreach ($dep in $info.Deps) {
+    if ($dep.Replace -or $dep.Path -ceq 'github.com/egoist/mygo') {
+      throw "Unexpected module or replacement in $binary for $($dep.Path)."
+    }
   }
-  Write-Output "$(Split-Path $binary -Leaf) uses $shared $($expected.Version) $($expected.Sum)"
+  $dependency = @($info.Deps | Where-Object { $_.Path -ceq $shared })
+  if ($dependency.Count -ne 1) { throw "Expected exactly one $shared dependency in $binary." }
+  Write-Output "$(Split-Path $binary -Leaf) uses $shared $($dependency[0].Version) $($dependency[0].Sum)"
+  if ($dependency[0].Version -cne $expected.Version -or $dependency[0].Sum -cne $expected.Sum) {
+    throw "Expected $shared $($expected.Version) $($expected.Sum)."
+  }
 }
 
 $distributionZip = 'NiconicoDesktopMyGo-win-x64.zip'
