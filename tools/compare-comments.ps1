@@ -8,6 +8,7 @@ param(
     [ValidateRange(1, 99)][int]$Rounds = 5,
     [switch]$RenderD3D11,
     [switch]$FullHD,
+    [switch]$FramesOnly,
     [ValidatePattern('\A[0-9a-fA-F]{40}\z')]
     [string]$Baseline = '613a92ff28423c769edd134ce9aa4a414b216835'
 )
@@ -25,6 +26,7 @@ try {
     Write-Output "Candidate: $head"
     $flags = if ($RenderD3D11) { ' -RenderD3D11' } else { '' }
     if ($FullHD) { $flags += ' -FullHD' }
+    if ($FramesOnly) { $flags += ' -FramesOnly' }
     Write-Output "To reproduce, check out $head and run ./tools/compare-comments.ps1 -Baseline $base -Rounds $Rounds$flags"
 
     New-Item -ItemType Directory "$tmp/base" -Force | Out-Null
@@ -34,6 +36,7 @@ try {
     if ($LASTEXITCODE) { throw 'Cannot unpack reference commit' }
 
     # Both sides use the same harness, clock and GPU builder fixture.
+    Copy-Item native_danmaku_video_test.go "$tmp/base/"
     Copy-Item native_danmaku_pipeline_bench_test.go "$tmp/base/"
     Copy-Item native_danmaku_clock_test.go "$tmp/base/"
     Copy-Item native_danmaku_clock_windows_test.go "$tmp/base/"
@@ -51,6 +54,7 @@ try {
         try {
             go test -mod=readonly -buildvcs=false -tags mygo_danmaku_render -c -o "$tmp/$arm.exe" .
             if ($LASTEXITCODE) { throw "Cannot build $arm" }
+            if ($FramesOnly) { continue }
             go test -mod=readonly -buildvcs=false -c -o "$tmp/gpu-$arm.exe" github.com/egoist/mygo/internal/gpu
             if ($LASTEXITCODE) { throw "Cannot build GPU test $arm" }
             if ($windowsMixed) {
@@ -98,35 +102,39 @@ try {
     $images = @{}
     foreach ($pass in $passes) {
         $exe = if ($pass -eq 'head') { 'head' } else { 'base' }
-        $lines = & "$tmp/$exe.exe" '-test.run' '^TestDanmaku(FrameSequence|PlayerTimeline)$' '-test.v'
+        $lines = & "$tmp/$exe.exe" '-test.run' '^TestDanmaku(FrameSequence|PlayerTimeline|MovingVideo)$' '-test.v'
         if ($LASTEXITCODE) { $lines; throw "Failed rendering $pass" }
-        $frames = @($lines | Where-Object { $_ -match 'image=' } | ForEach-Object { $_ -replace '^.*scale=', 'scale=' })
-        if ($frames.Count -ne 60 -or ($frames -cnotmatch ' image=[0-9a-f]{64}$')) {
+        $frames = @($lines | Where-Object { $_ -match 'image=' } | ForEach-Object { $_ -replace '^.*(scale=|moving=)', '$1' })
+        if ($frames.Count -ne 93 -or ($frames -cnotmatch ' image=[0-9a-f]{64}$')) {
             throw "Incomplete danmaku sequence in $pass"
         }
         $images[$pass] = $frames
     }
     if ($images.ContainsKey('warmup')) {
         $changed = 0
-        for ($i = 0; $i -lt 60; $i++) {
+        for ($i = 0; $i -lt 93; $i++) {
             $cold, $warm = $images.warmup[$i], $images.base[$i]
             if (($cold -split ' image=')[0] -cne ($warm -split ' image=')[0]) {
                 throw "Different danmaku timing, dimensions or active count during warmup at frame $i"
             }
             if ($cold -cne $warm) { $changed++ }
         }
-        Write-Output "Native reference pixel differences between warmup and base: $changed/60"
+        Write-Output "Native reference pixel differences between warmup and base: $changed/93"
         if (($images.base -join '|') -cne ($images.repeat -join '|')) {
             throw 'The reference danmaku sequence is not reproducible after warmup'
         }
-        Write-Output 'Native reference repeat matched all 60 frames.'
+        Write-Output 'Native reference repeat matched all 93 frames.'
     }
     if (($images.base -join '|') -cne ($images.head -join '|')) {
         $images.base
         $images.head
         throw 'Different danmaku sequence'
     }
-    Write-Output 'All 60 frame hashes and active counts match.'
+    Write-Output 'All 93 frame hashes and active counts match (including 33 moving video frames at 1x and 2x).'
+    if ($FramesOnly) {
+        $images.head
+        return
+    }
 
     if ($FullHD) {
         $mixed = @{}

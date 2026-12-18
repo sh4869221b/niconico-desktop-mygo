@@ -19,6 +19,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 permissions:
   contents: read
+env:
+  GOWORK: "off"
 jobs:
   windows:
     runs-on: windows-latest
@@ -32,6 +34,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - name: Verify modules
+        run: go mod verify
       - name: Test
         run: go test -mod=readonly ./... github.com/egoist/mygo/internal/windows github.com/egoist/mygo/ui github.com/egoist/mygo/internal/text github.com/egoist/mygo/internal/gpu github.com/egoist/mygo/internal/scene
       - name: Test player media bridge
@@ -40,15 +44,24 @@ jobs:
         run: go test -mod=readonly -v github.com/egoist/mygo/ui/video
       - name: Test WebView2 compatibility
         run: go test -mod=readonly -tags mygo_webview_regression -v github.com/egoist/mygo
+      - name: Test HLS measurement hooks and compile tagged players
+        shell: pwsh
+        run: |
+          go test -mod=readonly -tags mygo_measure58 -run '^TestMeasure58FlushesCallbackWithoutCallingSinkFromWorker$' github.com/egoist/mygo/ui/video
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($tag in 'mygo_measure58','mygo_measure60','mygo_danmaku_render') {
+            go test -mod=readonly -tags $tag -c -o "$env:RUNNER_TEMP/$tag.exe" .
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
       - name: Vet
         run: go vet -mod=readonly ./...
       - name: Build and package
         env:
-          VERIFY_PACKAGE: ${{ github.event_name == 'pull_request' && (github.head_ref == 'codex/issue-150-release-zip-size' || github.head_ref == 'codex/issue-215-settings-and-fullscreen' || github.head_ref == 'codex/official-login-window') }}
+          VERIFY_PACKAGE: ${{ github.event_name == 'workflow_dispatch' && inputs.tag == '' || github.event_name == 'pull_request' && (github.head_ref == 'codex/shared-mygo-desktop' || github.head_ref == 'codex/issue-150-release-zip-size' || github.head_ref == 'codex/issue-215-settings-and-fullscreen' || github.head_ref == 'codex/official-login-window') }}
         shell: pwsh
         run: ./tools/releasecheck/package.ps1
       - name: Verify the packaged official login window
-        if: github.event_name == 'pull_request' && github.head_ref == 'codex/official-login-window'
+        if: github.event_name == 'workflow_dispatch' && inputs.tag == '' || github.event_name == 'pull_request' && (github.head_ref == 'codex/official-login-window' || github.head_ref == 'codex/shared-mygo-desktop')
         shell: pwsh
         run: |
           Get-Content SHA256SUMS.txt
@@ -72,8 +85,6 @@ jobs:
         if: github.event_name == 'pull_request' && github.head_ref == 'codex/issue-58-hls-measurement'
         shell: pwsh
         run: |
-          go test -mod=readonly -tags mygo_measure58 -run '^TestMeasure58FlushesCallbackWithoutCallingSinkFromWorker$' github.com/egoist/mygo/ui/video
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           New-Item -ItemType Directory measure58-package | Out-Null
           go test -mod=readonly -trimpath -buildvcs=false -tags mygo_measure58 -c -o measure58-package/measure58.test.exe .
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
