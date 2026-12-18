@@ -7,7 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/playback"
 )
 
 const pointerInterval58 = 100 * time.Millisecond
@@ -68,7 +69,7 @@ func TestMeasure58PointerSequenceUsesNativeSeekSlider(t *testing.T) {
 					window.Move(x, y)
 				case "up":
 					preview, ok := p.native.scrub.Preview()
-					previewLabel := formatPlaybackTime(time.Duration(preview*float64(time.Second))) + " / 10:00"
+					previewLabel := playback.FormatTime(time.Duration(preview*float64(time.Second))) + " / 10:00"
 					if !ok || math.Abs(preview-target.Seconds()) > .01 || !window.HasText(previewLabel) {
 						t.Fatalf("preview = %v (%t); display %v", preview, ok, window.Texts())
 					}

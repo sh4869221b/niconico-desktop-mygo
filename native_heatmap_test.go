@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 )
 
 func TestCommentDensityUsesVisibleVideoTimes(t *testing.T) {
@@ -15,14 +15,14 @@ func TestCommentDensityUsesVisibleVideoTimes(t *testing.T) {
 	n.applyCommentNG(nil)
 	d := 100500 * time.Millisecond
 	h := n.commentDensity(d)
-	if h.step != 2*time.Second || len(h.counts) != 51 || h.counts[0] != 2 || h.counts[1] != 1 || h.counts[50] != 2 || h.peak != 2 {
+	if h.Step != 2*time.Second || len(h.Counts) != 51 || h.Counts[0] != 2 || h.Counts[1] != 1 || h.Counts[50] != 2 || h.Peak != 2 {
 		t.Fatalf("wrong time bins: %+v", h)
 	}
 	n.applyCommentNG(map[commentAuthor]bool{blocked: true})
-	if n.commentDensity(d).counts[1] != 0 {
+	if n.commentDensity(d).Counts[1] != 0 {
 		t.Fatal("NG edit did not invalidate the cache")
 	}
-	if h := n.commentDensity(2 * time.Second); len(h.counts) != 2 || h.counts[1] != 1 {
+	if h := n.commentDensity(2 * time.Second); len(h.Counts) != 2 || h.Counts[1] != 1 {
 		t.Fatalf("duration changed: %+v", h)
 	}
 }
@@ -59,11 +59,11 @@ func TestHeatmapOnNativeSeekSlider(t *testing.T) {
 	n.stagedComments = &nativeCommentData{rows: rows, cues: makeDanmakuCues(rows)}
 	v.Frame()
 	hover("0:15～0:16  2件")
-	cached := &n.heatmap.counts[0]
+	cached := &n.heatmap.Counts[0]
 	s.SetRate(2)
 	v.SetSize(1140, 640)
 	x, y := hover("0:15～0:16  2件")
-	if cached != &n.heatmap.counts[0] {
+	if cached != &n.heatmap.Counts[0] {
 		t.Fatal("resize rebuilt time bins")
 	}
 	img := v.Image()

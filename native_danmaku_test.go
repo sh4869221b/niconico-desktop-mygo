@@ -7,22 +7,24 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/danmaku"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/playback"
 )
 
 func TestDanmakuCommands(t *testing.T) {
 	for _, tc := range []struct {
 		command string
-		want    commentStyle
+		want    danmaku.Style
 	}{
-		{"", commentStyle{scrollComment, 26, 0xffffff}},
-		{"UE big red", commentStyle{topComment, 38, 0xff0000}},
-		{"shita small marineblue", commentStyle{bottomComment, 15, 0x3399ff}},
-		{"naka medium #31A2DE", commentStyle{scrollComment, 26, 0x31a2de}},
-		{"ue shita small big pink orange", commentStyle{topComment, 15, 0xff8080}},
-		{"184 #ab invalid", commentStyle{scrollComment, 26, 0xffffff}},
+		{"", danmaku.Style{Position: danmaku.Scroll, Size: 26, RGB: 0xffffff}},
+		{"UE big red", danmaku.Style{Position: danmaku.Top, Size: 38, RGB: 0xff0000}},
+		{"shita small marineblue", danmaku.Style{Position: danmaku.Bottom, Size: 15, RGB: 0x3399ff}},
+		{"naka medium #31A2DE", danmaku.Style{Position: danmaku.Scroll, Size: 26, RGB: 0x31a2de}},
+		{"ue shita small big pink orange", danmaku.Style{Position: danmaku.Top, Size: 15, RGB: 0xff8080}},
+		{"184 #ab invalid", danmaku.Style{Position: danmaku.Scroll, Size: 26, RGB: 0xffffff}},
 	} {
-		if got := parseCommentStyle(strings.Fields(tc.command)); got != tc.want {
+		if got := danmaku.ParseStyle(strings.Fields(tc.command)); got != tc.want {
 			t.Errorf("%q: got %+v, want %+v", tc.command, got, tc.want)
 		}
 	}
@@ -31,20 +33,20 @@ func TestDanmakuCommands(t *testing.T) {
 func TestDanmakuScrollAvoidsOvertake(t *testing.T) {
 	var l commentLanes
 	l.reset(360)
-	a := commentBox{start: 0, end: scrollLifetime, width: 64, height: 26}
-	b := commentBox{start: 800, end: 800 + scrollLifetime, width: 350, height: 26}
-	y := l.place(a, scrollComment, 640, 360)
+	a := commentBox{start: 0, end: danmaku.ScrollLifetime, width: 64, height: 26}
+	b := commentBox{start: 800, end: 800 + danmaku.ScrollLifetime, width: 350, height: 26}
+	y := l.place(a, danmaku.Scroll, 640, 360)
 	if b.x(b.start, 640) <= a.x(b.start, 640)+a.width {
 		t.Fatal("test setup: no initial gap")
 	}
 	if b.x(a.end, 640) >= 4 {
 		t.Fatal("test setup: does not overtake")
 	}
-	if got := l.place(b, scrollComment, 640, 360); got < y+a.height {
+	if got := l.place(b, danmaku.Scroll, 640, 360); got < y+a.height {
 		t.Fatalf("catch-up in same lane: y=%v", got)
 	}
-	c := commentBox{start: 1800, end: 1800 + scrollLifetime, width: 50, height: 26}
-	if got := l.place(c, scrollComment, 640, 360); got != y {
+	c := commentBox{start: 1800, end: 1800 + danmaku.ScrollLifetime, width: 50, height: 26}
+	if got := l.place(c, danmaku.Scroll, 640, 360); got != y {
 		t.Fatalf("available first lane not reused: y=%v", got)
 	}
 	if a.x(a.start, 640) != 640 || a.x(a.end, 640) != -a.width {
@@ -55,25 +57,25 @@ func TestDanmakuScrollAvoidsOvertake(t *testing.T) {
 func TestDanmakuFixedStackAndSaturation(t *testing.T) {
 	var l commentLanes
 	l.reset(360)
-	a := commentBox{start: 0, end: fixedLifetime, width: 85, height: 30}
-	top := l.place(a, topComment, 640, 360)
-	bottom := l.place(a, bottomComment, 640, 360)
+	a := commentBox{start: 0, end: danmaku.FixedLifetime, width: 85, height: 30}
+	top := l.place(a, danmaku.Top, 640, 360)
+	bottom := l.place(a, danmaku.Bottom, 640, 360)
 	if top != 0 || bottom != 330 {
 		t.Fatalf("fixed anchors top=%v bottom=%v", top, bottom)
 	}
-	if got := l.place(a, topComment, 640, 360); got < a.height {
+	if got := l.place(a, danmaku.Top, 640, 360); got < a.height {
 		t.Fatalf("fixed overlap y=%v", got)
 	}
-	if got := l.place(a, bottomComment, 640, 360); got+a.height > bottom {
+	if got := l.place(a, danmaku.Bottom, 640, 360); got+a.height > bottom {
 		t.Fatalf("fixed overlap y=%v", got)
 	}
 	last := a
-	last.start, last.end = a.end, a.end+fixedLifetime
-	if got := l.place(last, bottomComment, 640, 360); got != bottom {
+	last.start, last.end = a.end, a.end+danmaku.FixedLifetime
+	if got := l.place(last, danmaku.Bottom, 640, 360); got != bottom {
 		t.Fatalf("expired fixed lane not reused: y=%v", got)
 	}
 	for range 100 {
-		if got := l.place(last, bottomComment, 640, 360); got < 0 || got+last.height > 360 {
+		if got := l.place(last, danmaku.Bottom, 640, 360); got < 0 || got+last.height > 360 {
 			t.Fatalf("overflow clipped y=%v", got)
 		}
 	}
@@ -81,17 +83,17 @@ func TestDanmakuFixedStackAndSaturation(t *testing.T) {
 
 func TestDanmakuCrossesPillarbox(t *testing.T) {
 	view := ui.Rect{X: 10, Y: 15, W: 700, H: 360}
-	picture := videoBounds(view, 320, 240)
-	got := danmakuBounds(view, picture)
+	picture := playback.VideoBounds(view, 320, 240)
+	got := danmaku.Bounds(view, picture)
 	if got.X != 40 || got.Y != 15 || got.W != 640 || got.H != 360 {
 		t.Fatalf("4:3 canvas: %+v", got)
 	}
-	hd := videoBounds(view, 1920, 1080)
-	if got := danmakuBounds(view, hd); got != hd {
+	hd := playback.VideoBounds(view, 1920, 1080)
+	if got := danmaku.Bounds(view, hd); got != hd {
 		t.Fatalf("16:9 canvas: %+v, want %+v", got, hd)
 	}
 	narrow := ui.Rect{X: 0, Y: 0, W: 420, H: 360}
-	if got := danmakuBounds(narrow, videoBounds(narrow, 320, 240)); got.X != 0 || got.W != 420 {
+	if got := danmaku.Bounds(narrow, playback.VideoBounds(narrow, 320, 240)); got.X != 0 || got.W != 420 {
 		t.Fatalf("overflowed viewport: %+v", got)
 	}
 }
@@ -102,7 +104,7 @@ func TestDanmakuEntranceAndOrder(t *testing.T) {
 		{Body: "scroll", VposMs: 2100},
 		{Body: "bottom", VposMs: 2400, Commands: []string{"shita"}},
 	})
-	if len(cues) != 3 || cues[0].body != "scroll" || cues[0].start != 1100 || cues[0].end != 5100 || cues[1].start != 1500 || cues[2].end != 5400 {
+	if len(cues) != 3 || cues[0].Body != "scroll" || cues[0].Start != 1100 || cues[0].End != 5100 || cues[1].Start != 1500 || cues[2].End != 5400 {
 		t.Fatalf("unexpected cue schedule: %+v", cues)
 	}
 }
@@ -134,7 +136,7 @@ func TestDanmakuCueStyleChangesAndListLimits(t *testing.T) {
 		} else if i == 9 {
 			want = strings.Repeat("歌\n", 11) + "歌"
 		}
-		if cue.body != want || cue.style != parseCommentStyle(rows[i].Commands) {
+		if cue.Body != want || cue.Style != danmaku.ParseStyle(rows[i].Commands) {
 			t.Fatalf("cue %d lost its own body or commands: %+v", i, cue)
 		}
 	}
@@ -182,9 +184,9 @@ func TestDanmakuFirstFreeRun(t *testing.T) {
 		for slots := 2; slots <= rows; slots++ {
 			var lanes commentLanes
 			lanes.reset(16)
-			for k := range lanes.rows[topComment] {
+			for k := range lanes.rows[danmaku.Top] {
 				if mask&(1<<k) != 0 {
-					lanes.rows[topComment][k].end = 100
+					lanes.rows[danmaku.Top][k].end = 100
 				}
 			}
 			want := -1
@@ -195,12 +197,12 @@ func TestDanmakuFirstFreeRun(t *testing.T) {
 				}
 			}
 			box := commentBox{start: 0, end: 100, width: 16, height: float32(slots*2 - 2)}
-			y := lanes.place(box, topComment, 64, 16)
+			y := lanes.place(box, danmaku.Top, 64, 16)
 			if want < 0 {
-				if lanes.overflow[topComment] != 1 || y != 0 {
+				if lanes.overflow[danmaku.Top] != 1 || y != 0 {
 					t.Fatalf("mask %08b, slots %d: missing overflow", mask, slots)
 				}
-			} else if y != float32(want*2) || lanes.overflow[topComment] != 0 {
+			} else if y != float32(want*2) || lanes.overflow[danmaku.Top] != 0 {
 				t.Fatalf("mask %08b, slots %d: got y=%v, want %d", mask, slots, y, want*2)
 			}
 		}
@@ -225,14 +227,14 @@ func TestDanmakuMergePreservesStableTies(t *testing.T) {
 		if reverse {
 			slices.Reverse(rows)
 		}
-		var want []danmakuCue
+		var want []danmaku.Cue
 		for i := range rows {
 			for _, c := range makeDanmakuCues(rows[i : i+1]) {
-				c.row = uint16(i)
+				c.Row = uint16(i)
 				want = append(want, c)
 			}
 		}
-		slices.SortStableFunc(want, func(a, b danmakuCue) int { return cmp.Compare(a.start, b.start) })
+		slices.SortStableFunc(want, func(a, b danmaku.Cue) int { return cmp.Compare(a.Start, b.Start) })
 		if got := makeDanmakuCues(rows); !slices.Equal(got, want) {
 			t.Fatalf("mixed cue order changed, reversed=%t", reverse)
 		}
@@ -275,7 +277,7 @@ func TestDanmakuLaneEntryMatchesPosition(t *testing.T) {
 	for _, width := range []float32{10, 640, 853.375, 1920, 3840} {
 		for _, gap := range []float32{4, 12, 18.75, 72} {
 			for _, w := range []float32{0.25, 52, 64, 317.625, 640, 1920, 24448.5} {
-				c := commentBox{start: 86_399_000, end: 86_399_000 + scrollLifetime, width: w}
+				c := commentBox{start: 86_399_000, end: 86_399_000 + danmaku.ScrollLifetime, width: w}
 				at := c.enteredAt(width, gap)
 				for ms := c.start; ms < c.end; ms++ {
 					if (ms < at) != (c.x(ms, width)+w+gap > width) {
@@ -295,11 +297,11 @@ func TestDanmakuLaneSpans(t *testing.T) {
 	var lanes commentLanes
 	for _, step := range []int64{0, 10, 25, 167, 473} {
 		lanes.reset(h)
-		rows := make([]commentBox, len(lanes.rows[scrollComment]))
+		rows := make([]commentBox, len(lanes.rows[danmaku.Scroll]))
 		overflow := 0
 		for i := range 3400 {
 			at := int64(i)*step - 1000
-			c := commentBox{start: at, end: at + scrollLifetime, width: float32(1+i*157%9600) / 8, height: float32(5 + i*17%95)}
+			c := commentBox{start: at, end: at + danmaku.ScrollLifetime, width: float32(1+i*157%9600) / 8, height: float32(5 + i*17%95)}
 			n := min(len(rows), max(1, int((c.height+2+lanes.rowHeight-0.001)/lanes.rowHeight)))
 			first, free := 0, 0
 			for _, prev := range rows {
@@ -320,9 +322,9 @@ func TestDanmakuLaneSpans(t *testing.T) {
 					rows[k] = c
 				}
 			}
-			got := lanes.place(c, scrollComment, w, h)
-			if got != float32(first)*lanes.rowHeight || lanes.overflow[scrollComment] != overflow {
-				t.Fatalf("step %d item %d: y=%g, want row %d, overflow %d, want %d", step, i, got, first, lanes.overflow[scrollComment], overflow)
+			got := lanes.place(c, danmaku.Scroll, w, h)
+			if got != float32(first)*lanes.rowHeight || lanes.overflow[danmaku.Scroll] != overflow {
+				t.Fatalf("step %d item %d: y=%g, want row %d, overflow %d, want %d", step, i, got, first, lanes.overflow[danmaku.Scroll], overflow)
 			}
 		}
 	}

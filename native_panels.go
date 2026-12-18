@@ -3,7 +3,7 @@ package main
 import (
 	"sort"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 )
 
 // The window is authoritative, including when MyGo restores it full screen.

@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 )
 
 func TestFillPinTitle(t *testing.T) {

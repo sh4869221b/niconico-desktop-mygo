@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/sh4869221b/niconico-mygo-shared/comment"
 )
 
 func FuzzNativeCommentRowTokens(f *testing.F) {
@@ -33,7 +35,7 @@ func FuzzNativeCommentRowTokens(f *testing.F) {
 		for _, keep := range []bool{false, true} {
 			d := jsontext.NewDecoder(bytes.NewBuffer(input), json.DefaultOptionsV1())
 			var row timedComment
-			threads := commentThreads{scope: scopeForVideo("sm9")}
+			threads := commentThreads{scope: scopeForVideo("sm9"), decoder: comment.Decoder{Mode: comment.Compatible}}
 			err := threads.readCommentRow(d, &row, keep)
 			_, end := d.ReadToken()
 			if (err == nil && end == io.EOF) != (wantErr == nil) {

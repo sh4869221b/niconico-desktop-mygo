@@ -8,7 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/danmaku"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 )
 
 func TestDanmakuHeldLayoutsExpireWithLabels(t *testing.T) {
@@ -52,9 +53,9 @@ func TestDanmakuHeldLayoutsExpireWithLabels(t *testing.T) {
 }
 
 func TestDanmakuBurstGrowsForAdmittedLabelsOnly(t *testing.T) {
-	cues := make([]danmakuCue, 200)
+	cues := make([]danmaku.Cue, 200)
 	for i := range cues {
-		cues[i] = danmakuCue{body: "123弾", start: int64(i), end: int64(i + 70)}
+		cues[i] = danmaku.Cue{Body: "123弾", Start: int64(i), End: int64(i + 70)}
 	}
 	var d danmakuOverlay
 	hint := d.reserveBurst(cues, 99)
@@ -169,12 +170,12 @@ func TestDanmakuPaintMatchesTextElements(t *testing.T) {
 		case 17:
 			view.SetDirection(ui.LeftToRight)
 			view.SetScale(2)
-			d.setFontSize(maxDanmakuFontSize)
+			d.setFontSize(danmaku.MaxFontSize)
 		case 19:
-			d.setFontSize(minDanmakuFontSize)
+			d.setFontSize(danmaku.MinFontSize)
 		case 20:
 			view.SetScale(1)
-			d.setFontSize(defaultDanmakuFontSize)
+			d.setFontSize(danmaku.DefaultFontSize)
 		}
 		view.Frame()
 		phase = 1
@@ -199,13 +200,13 @@ func drawDanmakuElements(ctx *ui.Context, r ui.Rect, d *danmakuOverlay, ms int64
 		for i := range d.active {
 			item := &d.active[i]
 			x := (r.W - item.width) / 2
-			if item.style.position == scrollComment {
+			if item.style.Position == danmaku.Scroll {
 				x = item.x(ms, r.W)
 			}
 			if x >= r.W || x+item.width <= 0 {
 				continue
 			}
-			rgb := item.style.rgb
+			rgb := item.style.RGB
 			color := ui.RGB(uint8(rgb>>16), uint8(rgb>>8), uint8(rgb))
 			border := ui.RGB(0, 0, 0)
 			if rgb == 0 {
@@ -216,7 +217,7 @@ func drawDanmakuElements(ctx *ui.Context, r ui.Rect, d *danmakuOverlay, ms int64
 			label := ui.Text(ctx, item.body).Absolute().Left(x).Top(item.y).Size(item.width+0.5, item.height).
 				Font("Arial").FontSize(item.fontSize).FontWeight(700).Lang("ja").LineHeight(1.15).
 				NoWrap().TextColor(color).TextStroke(stroke, border).IgnoreInput(true)
-			if item.style.position != scrollComment {
+			if item.style.Position != danmaku.Scroll {
 				label.TextAlign(ui.Center)
 			}
 		}

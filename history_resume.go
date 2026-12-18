@@ -5,7 +5,8 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/playback"
 )
 
 const historyProgressInterval = 15 * time.Second
@@ -165,9 +166,9 @@ func (b *browser) drawHistoryResume(c *ui.Context, e entry) {
 		ui.Text(c, "最終視聴: "+e.LastViewedAt.Local().Format("2006-01-02 15:04")).FontSize(12).Wrap()
 	}
 	if e.PositionKnown {
-		text := "視聴位置: " + formatPlaybackTime(time.Duration(e.PositionSeconds*float64(time.Second)))
+		text := "視聴位置: " + playback.FormatTime(time.Duration(e.PositionSeconds*float64(time.Second)))
 		if e.DurationSeconds > 0 {
-			text += " / " + formatPlaybackTime(time.Duration(e.DurationSeconds*float64(time.Second)))
+			text += " / " + playback.FormatTime(time.Duration(e.DurationSeconds*float64(time.Second)))
 		}
 		if e.Completed {
 			text = "視聴完了"

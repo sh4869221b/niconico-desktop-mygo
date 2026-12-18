@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sh4869221b/niconico-desktop-mygo/internal/commenttext"
+	"github.com/sh4869221b/niconico-mygo-shared/commenttext"
 )
 
 func TestCommentListPreservesLongTextSeparatelyFromOverlay(t *testing.T) {
@@ -16,7 +16,7 @@ func TestCommentListPreservesLongTextSeparatelyFromOverlay(t *testing.T) {
 			t.Fatalf("list lost tail: %q", list)
 		}
 		cues := makeDanmakuCues([]timedComment{{Body: list}})
-		if len(cues) != 1 || strings.Contains(cues[0].body, "終端") {
+		if len(cues) != 1 || strings.Contains(cues[0].Body, "終端") {
 			t.Fatal("overlay no longer uses its bounded text")
 		}
 	}

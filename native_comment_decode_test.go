@@ -149,7 +149,7 @@ func TestNativeCommentRequestCapsBeforeStableSortAndNG(t *testing.T) {
 	}
 	n := &nativePlayer{allComments: rows, allCues: makeDanmakuCues(rows)}
 	n.applyCommentNG(map[commentAuthor]bool{blocked: true})
-	if len(n.commentRows) != nativeCommentLimit-1 || len(n.comments) != nativeCommentLimit-1 || n.commentRows[0] != 1 || n.comments[0].body != "first tie" {
+	if len(n.commentRows) != nativeCommentLimit-1 || len(n.comments) != nativeCommentLimit-1 || n.commentRows[0] != 1 || n.comments[0].Body != "first tie" {
 		t.Fatal("list and overlay did not apply the same scoped NG entry after the cap")
 	}
 }

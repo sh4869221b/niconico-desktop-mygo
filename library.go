@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
+	"github.com/sh4869221b/niconico-mygo-shared/bounded"
 )
 
 const maxLibraryBytes = 2_000_000
@@ -162,7 +163,7 @@ func readLibrary(path string) ([]byte, error) {
 	if info, err := f.Stat(); err == nil {
 		size = info.Size()
 	}
-	raw, err := readBounded(f, size, maxLibraryBytes)
+	raw, err := bounded.Read(f, size, maxLibraryBytes)
 	if err != nil {
 		return nil, err
 	}

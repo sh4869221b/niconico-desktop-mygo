@@ -37,7 +37,7 @@ jobs:
       # The distributed EXE is x64 even on Windows on ARM.
       - name: Test x64 Media Foundation including first-frame recovery
         if: inputs.frames_only
-        run: go test -mod=readonly -count=1 -v github.com/egoist/mygo/ui/video
+        run: go test -mod=readonly -count=1 -v github.com/sh4869221b/niconico-mygo-shared/mygo/ui/video
       - name: Check native Windows ARM64 playback and comment order
         if: runner.arch == 'ARM64'
         env:

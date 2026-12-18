@@ -5,6 +5,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/sh4869221b/niconico-mygo-shared/danmaku"
 )
 
 func BenchmarkCommentLoad(b *testing.B) {
@@ -47,9 +49,9 @@ func BenchmarkCommentPreparation(b *testing.B) {
 		})
 	}
 	b.Run("WarmLookahead", func(b *testing.B) {
-		d := danmakuOverlay{measures: make(map[commentMeasureKey]commentMeasure)}
+		d := danmakuOverlay{measures: make(map[danmaku.MeasureKey]danmaku.Metrics)}
 		for _, cue := range cues {
-			d.measures[cue.measureKey()] = commentMeasure{}
+			d.measures[measureKey(cue)] = danmaku.Metrics{}
 		}
 		for b.Loop() {
 			d.prepareUpcoming(cues[300:], 0, func() bool { return true })

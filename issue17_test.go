@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 	"net/http"
 	"testing"
 )

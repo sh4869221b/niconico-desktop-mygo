@@ -1,4 +1,9 @@
 $ErrorActionPreference = 'Stop'
+$env:GOWORK = 'off'
+$shared = 'github.com/sh4869221b/niconico-mygo-shared'
+$expected = go list -mod=readonly -m -json $shared | ConvertFrom-Json
+if ($LASTEXITCODE -or $expected.Replace -or !$expected.Sum) { throw 'Expected a pinned shared module with a checksum.' }
+
 $tag = $env:RELEASE_TAG
 if ($env:GITHUB_REF_TYPE -eq 'tag') { $tag = $env:GITHUB_REF_NAME }
 if ($tag -and $tag -cnotmatch '\Av[0-9]+\.[0-9]+\.[0-9]+\z') { throw 'Expected vMAJOR.MINOR.PATCH.' }
@@ -18,6 +23,18 @@ go build -mod=readonly -trimpath "-ldflags=$link -s -w" -o $dist .
 if ($LASTEXITCODE) { throw 'Distribution build failed.' }
 go run -mod=readonly ./tools/releasecheck $dist $debug
 if ($LASTEXITCODE) { throw 'The debug build does not match the distribution.' }
+
+foreach ($binary in $dist, $debug) {
+  $info = go version -m -json $binary | ConvertFrom-Json
+  if ($LASTEXITCODE) { throw "Cannot inspect $binary." }
+  $dependency = @($info.Deps | Where-Object { $_.Path -ceq $shared })
+  if ($dependency.Count -ne 1 -or $dependency[0].Version -cne $expected.Version -or
+      $dependency[0].Sum -cne $expected.Sum -or $info.Deps.Replace -or
+      $info.Deps.Path -contains 'github.com/egoist/mygo') {
+    throw "Unexpected MyGo dependency in $binary."
+  }
+  Write-Output "$(Split-Path $binary -Leaf) uses $shared $($expected.Version) $($expected.Sum)"
+}
 
 $distributionZip = 'NiconicoDesktopMyGo-win-x64.zip'
 $debugZip = 'NiconicoDesktopMyGo-debug-win-x64.zip'

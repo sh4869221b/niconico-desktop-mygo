@@ -7,7 +7,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 )
 
 func TestPublicSearchFillsMissingTagsWithoutReplacingThePage(t *testing.T) {

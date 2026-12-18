@@ -1,6 +1,6 @@
 package main
 
-import "github.com/egoist/mygo/ui"
+import "github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 
 func ordinaryShareURL(raw string) (string, string) {
 	canonicalURL, kind := canonical(raw)

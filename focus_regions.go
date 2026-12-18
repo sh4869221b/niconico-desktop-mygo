@@ -1,6 +1,6 @@
 package main
 
-import "github.com/egoist/mygo/ui"
+import "github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 
 func (b *browser) focusRegionShortcut(c *ui.Context) {
 	back := c.Shortcut(ui.Shift, ui.KeyF6)

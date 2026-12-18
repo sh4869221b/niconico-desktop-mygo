@@ -7,8 +7,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 	"golang.org/x/net/html"
 	"golang.org/x/net/idna"
 )

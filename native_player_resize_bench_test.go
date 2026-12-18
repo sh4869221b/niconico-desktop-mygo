@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 )
 
 // Exercise the real player layout, comment list and software renderer while
@@ -48,7 +48,7 @@ func BenchmarkNativePlayerHorizontalResize(b *testing.B) {
 			narrow := n.danmaku.width
 			visible := 0
 			for _, cue := range n.allCues {
-				if cue.start <= 6000 && 6000 < cue.end {
+				if cue.Start <= 6000 && 6000 < cue.End {
 					visible++
 				}
 			}

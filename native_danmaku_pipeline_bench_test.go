@@ -14,7 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/danmaku"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 )
 
 // A synthetic response in thread order. Positions are sorted inside each
@@ -201,7 +202,7 @@ func replayFrameCounts(d *danmakuOverlay, glyphs int) [3]uint32 {
 	for i := range d.active {
 		item := &d.active[i]
 		x := (d.width - item.width) / 2
-		if item.style.position == scrollComment {
+		if item.style.Position == danmaku.Scroll {
 			x = item.x(d.last, d.width)
 		}
 		if x < d.width && x+item.width > 0 {
@@ -500,8 +501,8 @@ func checkPlayerTimeline(t *testing.T, data string) {
 			}
 		}
 		for _, c := range makeDanmakuCues(visible) {
-			if c.start <= wantMS && wantMS < c.end {
-				if i >= len(d.active) || d.active[i].body != c.body || d.active[i].style != c.style || d.active[i].start != c.start || d.active[i].end != c.end {
+			if c.Start <= wantMS && wantMS < c.End {
+				if i >= len(d.active) || d.active[i].body != c.Body || d.active[i].style != c.Style || d.active[i].start != c.Start || d.active[i].end != c.End {
 					t.Fatalf("at %d ms, missing or reordered cue %d", wantMS, i)
 				}
 				i++
@@ -590,7 +591,7 @@ func BenchmarkDanmakuSeekLanes(b *testing.B) {
 			boxes := make([]commentBox, 320)
 			for i := range boxes {
 				at := int64(i) * p.step
-				boxes[i] = commentBox{start: at, end: at + scrollLifetime, width: float32(150 + i%16*24), height: float32(36 + i%3*16)}
+				boxes[i] = commentBox{start: at, end: at + danmaku.ScrollLifetime, width: float32(150 + i%16*24), height: float32(36 + i%3*16)}
 			}
 			var lanes commentLanes
 			lanes.reset(540)
@@ -598,11 +599,11 @@ func BenchmarkDanmakuSeekLanes(b *testing.B) {
 			for b.Loop() {
 				lanes.reset(540)
 				for i, c := range boxes {
-					pos := scrollComment
+					pos := danmaku.Scroll
 					if i%13 == 0 {
-						pos = topComment
+						pos = danmaku.Top
 					} else if i%13 == 1 {
-						pos = bottomComment
+						pos = danmaku.Bottom
 					}
 					lanes.place(c, pos, 960, 540)
 				}
@@ -744,7 +745,7 @@ func BenchmarkNativeCommentLimit(b *testing.B) {
 				}
 				for i, c := range cues {
 					got := n.danmaku.active[i]
-					if got.body != c.body || got.style != c.style || got.start != c.start || got.end != c.end {
+					if got.body != c.Body || got.style != c.Style || got.start != c.Start || got.end != c.End {
 						b.Fatalf("reordered cue %d", i)
 					}
 					fmt.Fprintf(digest, "%q %v %d %d %g %g %g %g\n", got.body, got.style,

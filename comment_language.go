@@ -3,7 +3,7 @@ package main
 import (
 	"time"
 
-	"github.com/egoist/mygo"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo"
 )
 
 const commentLanguageWarning = "日本語コメントの設定に失敗しました。アプリを再起動してください。"

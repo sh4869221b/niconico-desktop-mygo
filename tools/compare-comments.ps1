@@ -29,39 +29,66 @@ try {
     if ($FramesOnly) { $flags += ' -FramesOnly' }
     Write-Output "To reproduce, check out $head and run ./tools/compare-comments.ps1 -Baseline $base -Rounds $Rounds$flags"
 
-    New-Item -ItemType Directory "$tmp/base" -Force | Out-Null
-    git archive -o "$tmp/base.tar" $base
-    if ($LASTEXITCODE) { throw "Cannot export $base. Fetch its history before comparing." }
-    tar -xf "$tmp/base.tar" -C "$tmp/base"
-    if ($LASTEXITCODE) { throw 'Cannot unpack reference commit' }
+    # Export both refs. Untimed diagnostic builds may need to overlay
+    # dependency files, which Go forbids directly in the module cache.
+    foreach ($arm in 'base','head') {
+        $ref = if ($arm -eq 'base') { $base } else { $head }
+        New-Item -ItemType Directory "$tmp/$arm" -Force | Out-Null
+        git archive -o "$tmp/$arm.tar" $ref
+        if ($LASTEXITCODE) { throw "Cannot export $ref. Fetch its history before comparing." }
+        tar -xf "$tmp/$arm.tar" -C "$tmp/$arm"
+        if ($LASTEXITCODE) { throw "Cannot unpack $ref" }
+    }
 
-    # Both sides use the same harness, clock and GPU builder fixture.
-    Copy-Item native_danmaku_video_test.go "$tmp/base/"
-    Copy-Item native_danmaku_pipeline_bench_test.go "$tmp/base/"
-    Copy-Item native_danmaku_clock_test.go "$tmp/base/"
-    Copy-Item native_danmaku_clock_windows_test.go "$tmp/base/"
-    Copy-Item dependencies/mygo/internal/gpu/glyph_test.go "$tmp/base/dependencies/mygo/internal/gpu/"
-    Copy-Item native_danmaku_d3d11_windows_test.go "$tmp/base/"
-    Copy-Item native_danmaku_mixed_test.go "$tmp/base/"
-    Copy-Item dependencies/mygo/ui/mixed_testscene.go "$tmp/base/dependencies/mygo/ui/"
-    Copy-Item dependencies/mygo/ui/d3d11_testframes_windows.go "$tmp/base/dependencies/mygo/ui/"
+    $sharedEngine = 'github.com/sh4869221b/niconico-mygo-shared/mygo'
+    $legacyEngine = 'github.com/egoist/mygo'
+    if (Test-Path "$tmp/base/dependencies/mygo/go.mod") {
+        # Pre-migration refs use private cue fields. Use the corresponding
+        # harness from the last bundled engine, even on pre-#210 baselines
+        # which did not yet have the rendering fixtures.
+        $bundled = 'e1c7fcf0a47072d45cbb71ab6aa7cb7101f62dac'
+        $fixtures = @(
+            'native_danmaku_pipeline_bench_test.go', 'native_danmaku_clock_test.go',
+            'native_danmaku_clock_windows_test.go', 'native_danmaku_d3d11_windows_test.go',
+            'native_danmaku_mixed_test.go', 'dependencies/mygo/internal/gpu/glyph_test.go',
+            'dependencies/mygo/ui/mixed_testscene.go', 'dependencies/mygo/ui/d3d11_testframes_windows.go'
+        )
+        git archive -o "$tmp/fixtures.tar" $bundled -- @fixtures
+        if ($LASTEXITCODE) { throw 'Cannot export bundled benchmark fixtures' }
+        tar -xf "$tmp/fixtures.tar" -C "$tmp/base"
+        if ($LASTEXITCODE) { throw 'Cannot unpack bundled fixtures' }
+        (Get-Content "$tmp/head/native_danmaku_video_test.go" -Raw).Replace($sharedEngine, $legacyEngine) |
+            Set-Content "$tmp/base/native_danmaku_video_test.go"
+    }
     $env:GOMAXPROCS = '2'
     $env:CGO_ENABLED = '0'
     go version
     $windowsMixed = $FullHD -and $env:OS -eq 'Windows_NT'
     foreach ($arm in 'base','head') {
-        if ($arm -eq 'base') { Push-Location "$tmp/base" }
+        Push-Location "$tmp/$arm"
         try {
             go test -mod=readonly -buildvcs=false -tags mygo_danmaku_render -c -o "$tmp/$arm.exe" .
             if ($LASTEXITCODE) { throw "Cannot build $arm" }
             if ($FramesOnly) { continue }
-            go test -mod=readonly -buildvcs=false -c -o "$tmp/gpu-$arm.exe" github.com/egoist/mygo/internal/gpu
+            $legacy = Test-Path 'dependencies/mygo/go.mod'
+            $engine = if ($legacy) { $legacyEngine } else { $sharedEngine }
+            go test -mod=readonly -buildvcs=false -c -o "$tmp/gpu-$arm.exe" "$engine/internal/gpu"
             if ($LASTEXITCODE) { throw "Cannot build GPU test $arm" }
+            $root = 'dependencies/mygo'
+            $mode = '-mod=readonly'
+            if (!$legacy -and ($windowsMixed -or $RenderD3D11)) {
+                # Only the two controlled comparisons use this disposable
+                # vendor tree. Timed builds above always resolve go.mod.
+                go mod vendor
+                if ($LASTEXITCODE) { throw "Cannot stage diagnostics for $arm" }
+                $root = "vendor/$engine"
+                $mode = '-mod=vendor'
+            }
             if ($windowsMixed) {
                 # Some DirectWrite masks vary across processes on the same
                 # host. Apply one fixed grid-fitting mode in BOTH additional,
                 # untimed test builds. The timed code keeps the system mode.
-                $dw = (Resolve-Path 'dependencies/mygo/internal/text/dwrite_windows.go').Path
+                $dw = (Resolve-Path "$root/internal/text/dwrite_windows.go").Path
                 $src = Get-Content $dw -Raw
                 $selection = 'mode, gridFit := e.mode(f, scale)'
                 if (!$src.Contains($selection)) { throw "Cannot fix grid fitting for $arm" }
@@ -70,14 +97,14 @@ try {
                 $overlay = @{}
                 $overlay[$dw] = "$tmp/dwrite-$arm.go"
                 @{Replace=$overlay} | ConvertTo-Json | Set-Content "$tmp/font-$arm.json"
-                go test -mod=readonly -buildvcs=false "-overlay=$tmp/font-$arm.json" -tags mygo_danmaku_render -c -o "$tmp/font-$arm.exe" .
+                go test $mode -buildvcs=false "-overlay=$tmp/font-$arm.json" -tags mygo_danmaku_render -c -o "$tmp/font-$arm.exe" .
                 if ($LASTEXITCODE) { throw "Cannot build fixed DirectWrite test $arm" }
             }
             if ($RenderD3D11) {
                 # Equal-sized rectangles inherit random map iteration order.
                 # For a second, untimed draw, give BOTH versions the same tie
                 # breaker. No edits to either checkout or the measured binaries.
-                $path = (Resolve-Path 'dependencies/mygo/internal/scene/atlas.go').Path
+                $path = (Resolve-Path "$root/internal/scene/atlas.go").Path
                 $src = Get-Content $path -Raw
                 $byWidth = 'cmp.Compare(rects[j].Dx(), rects[i].Dx())'
                 $byPosition = 'cmp.Compare(rects[i].Min.Y, rects[j].Min.Y), cmp.Compare(rects[i].Min.X, rects[j].Min.X)'
@@ -86,11 +113,11 @@ try {
                 $overlay = @{}
                 $overlay[$path] = "$tmp/atlas-$arm.go"
                 @{Replace=$overlay} | ConvertTo-Json | Set-Content "$tmp/order-$arm.json"
-                go test -mod=readonly -buildvcs=false "-overlay=$tmp/order-$arm.json" -tags mygo_danmaku_render -c -o "$tmp/ordered-$arm.exe" .
+                go test $mode -buildvcs=false "-overlay=$tmp/order-$arm.json" -tags mygo_danmaku_render -c -o "$tmp/ordered-$arm.exe" .
                 if ($LASTEXITCODE) { throw "Cannot build ordered $arm" }
             }
         } finally {
-            if ($arm -eq 'base') { Pop-Location }
+            Pop-Location
         }
     }
 

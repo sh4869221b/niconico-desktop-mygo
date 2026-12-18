@@ -12,7 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/danmaku"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 )
 
 func TestDanmakuFontSizePreferences(t *testing.T) {
@@ -56,18 +57,18 @@ func TestDanmakuRelativeFontSizes(t *testing.T) {
 				command string
 				old     float32
 			}{{"", 26}, {"medium big", 26}, {"small", 15}, {"big", 38}, {"ue big small", 38}, {"shita small big", 15}} {
-				style := parseCommentStyle(strings.Fields(tc.command))
-				got := d.measure(danmakuCue{body: "TEST", style: style})
+				style := danmaku.ParseStyle(strings.Fields(tc.command))
+				got := d.measure(danmaku.Cue{Body: "TEST", Style: style})
 				want := max(float32(6), tc.old*logical/26*height/360)
-				if math.Abs(float64(got.fontSize-want)) > 0.0001 {
-					t.Fatalf("standard %d, height %g, %q: font size %g, want %g", base, height, tc.command, got.fontSize, want)
+				if math.Abs(float64(got.FontSize-want)) > 0.0001 {
+					t.Fatalf("standard %d, height %g, %q: font size %g, want %g", base, height, tc.command, got.FontSize, want)
 				}
-				if height == 360 && tc.old == 26 && got.fontSize != logical {
-					t.Fatalf("standard comment uses %g logical pixels, want %g", got.fontSize, logical)
+				if height == 360 && tc.old == 26 && got.FontSize != logical {
+					t.Fatalf("standard comment uses %g logical pixels, want %g", got.FontSize, logical)
 				}
 				width, h := ui.ShapeText("TEST", ui.Font{Family: "Arial", Size: want, Weight: 700, Lang: "ja", LineHeight: 1.15}, 0).Size()
-				if got.width != width || got.height != h {
-					t.Fatalf("standard %d, %q: measured %gx%g, want %gx%g", base, tc.command, got.width, got.height, width, h)
+				if got.Width != width || got.Height != h {
+					t.Fatalf("standard %d, %q: measured %gx%g, want %gx%g", base, tc.command, got.Width, got.Height, width, h)
 				}
 			}
 		}
@@ -139,7 +140,7 @@ func TestDanmakuFontSizeFromSettings(t *testing.T) {
 	}
 	d := &n.danmaku
 	d.prepareUpcoming(cues, d.last, func() bool { return true })
-	future := cues[2].measureKey()
+	future := measureKey(cues[2])
 	prepared, ok := d.prewarm.prepared[future]
 	if !ok {
 		t.Fatal("missing old size in the speculative cache")
@@ -166,7 +167,7 @@ func TestDanmakuFontSizeFromSettings(t *testing.T) {
 		t.Fatal("stale paint callback repopulated cache")
 	}
 	d.prepareUpcoming(cues, d.last, func() bool { return true })
-	if got := d.prewarm.prepared[future]; got.fontSize <= prepared.fontSize {
+	if got := d.prewarm.prepared[future]; got.FontSize <= prepared.FontSize {
 		t.Fatalf("upcoming glyph still uses old measurement: %v vs %v", got, prepared)
 	}
 	prefs, err := loadPlayback(b.playbackPath)

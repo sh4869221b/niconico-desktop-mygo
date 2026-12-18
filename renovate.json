@@ -13,7 +13,6 @@
     "**/tests/**",
     "**/__fixtures__/**",
     "**/.mise/locks/**",
-    "**/.config/mise/locks/**",
-    "dependencies/mygo/**"
+    "**/.config/mise/locks/**"
   ]
 }

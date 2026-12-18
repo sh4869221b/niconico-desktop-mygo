@@ -7,8 +7,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/settingsfile"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 )
 
 func loadHistoryRecording(path string) (bool, error) {

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo"
 )
 
 //go:embed player_web.js

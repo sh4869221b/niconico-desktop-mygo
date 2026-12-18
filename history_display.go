@@ -3,7 +3,7 @@ package main
 import (
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 )
 
 // Video cards and playback routes both use a canonical watch URL without

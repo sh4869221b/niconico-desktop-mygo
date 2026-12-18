@@ -7,7 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/danmaku"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 )
 
 func TestStartMeasuresNegativeAndFixedCues(t *testing.T) {
@@ -22,11 +23,11 @@ func TestStartMeasuresNegativeAndFixedCues(t *testing.T) {
 	}
 	cues := makeDanmakuCues(rows)
 	keys := startMeasureKeys(cues, 0, func(i uint16) bool { return rows[i].author == blocked })
-	if len(keys) != 2 || keys[0].body != "flow" || !keys[1].fixed {
+	if len(keys) != 2 || keys[0].Body != "flow" || !keys[1].Fixed {
 		t.Fatalf("unexpected opening selection: %v", keys)
 	}
 	keys = startMeasureKeys(cues, 5*time.Second, nil)
-	if len(keys) != 1 || keys[0].body != "after seek" {
+	if len(keys) != 1 || keys[0].Body != "after seek" {
 		t.Fatalf("unexpected seek selection: %v", keys)
 	}
 }
@@ -79,7 +80,7 @@ func TestStartMeasuresCancelledByNGSeekAndClose(t *testing.T) {
 }
 
 func TestStartMeasurementsPublishWithoutWaiting(t *testing.T) {
-	keys := []commentMeasureKey{{body: "first", size: 26}, {body: "second", size: 26}}
+	keys := []danmaku.MeasureKey{{Body: "first", Size: 26}, {Body: "second", Size: 26}}
 	w := &danmakuStartWork{view: danmakuStartView{width: 640, height: 360}}
 	shaping, finish := make(chan struct{}), make(chan struct{})
 	var wg sync.WaitGroup
@@ -97,7 +98,7 @@ func TestStartMeasurementsPublishWithoutWaiting(t *testing.T) {
 	w.cancelled.Store(true)
 	close(finish)
 	wg.Wait()
-	if len(snapshot) != 1 || snapshot[keys[0]].height != 20 || w.published.Load() != 1 {
+	if len(snapshot) != 1 || snapshot[keys[0]].Height != 20 || w.published.Load() != 1 {
 		t.Fatalf("partial snapshot or cancellation failed: %v", snapshot)
 	}
 }
@@ -150,7 +151,7 @@ func TestStartMeasuresLateArrivalKeepsNormalInstall(t *testing.T) {
 	old := &danmakuStartWork{source: &nativeCommentData{}, generation: 1}
 	n.startMetrics = old
 	n.installComments(nil)
-	if !old.cancelled.Load() || len(n.comments) != 1 || len(n.commentRows) != 1 || n.comments[0].start != -1000 {
+	if !old.cancelled.Load() || len(n.comments) != 1 || len(n.commentRows) != 1 || n.comments[0].Start != -1000 {
 		t.Fatal("late comments or stale result changed ordinary installation")
 	}
 }
@@ -197,8 +198,8 @@ func TestStartMetricsSurviveUntilLaterOpeningFrames(t *testing.T) {
 			t.Fatalf("order, placement or pixels changed at %d ms", at)
 		}
 		for j, cue := range cues {
-			want := cue.start > at
-			if _, ok := start.entries[cue.measureKey()]; ok != want {
+			want := cue.Start > at
+			if _, ok := start.entries[measureKey(cue)]; ok != want {
 				t.Fatalf("cue %d retained=%t at %d ms, want %t", j, ok, at, want)
 			}
 		}
@@ -239,7 +240,7 @@ func TestStartMetricsDiscardAdoptedBatchOnChanges(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := &danmakuStartWork{view: geometry, target: context, generation: 4, batch: &danmakuStartBatch{
-				entries:   map[commentMeasureKey]commentMeasure{{body: "fixed", fixed: true}: {width: 10, height: 10}},
+				entries:   map[danmaku.MeasureKey]danmaku.Metrics{{Body: "fixed", Fixed: true}: {Width: 10, Height: 10}},
 				throughMS: (context + startMetricsWindow).Milliseconds(),
 			}, last: context}
 			w.cancelled.Store(true) // Background collection has already stopped.
@@ -250,9 +251,9 @@ func TestStartMetricsDiscardAdoptedBatchOnChanges(t *testing.T) {
 			}
 		})
 	}
-	key := commentMeasureKey{body: "same label", fixed: true}
-	b := &danmakuStartBatch{entries: map[commentMeasureKey]commentMeasure{key: {width: 23, height: 19}}, throughMS: 180}
-	if _, ok := b.lookup(danmakuCue{start: 181}, key); ok {
+	key := danmaku.MeasureKey{Body: "same label", Fixed: true}
+	b := &danmakuStartBatch{entries: map[danmaku.MeasureKey]danmaku.Metrics{key: {Width: 23, Height: 19}}, throughMS: 180}
+	if _, ok := b.lookup(danmaku.Cue{Start: 181}, key); ok {
 		t.Fatal("a cue outside the opening range used the batch")
 	}
 }

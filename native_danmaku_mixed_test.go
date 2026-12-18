@@ -15,7 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/danmaku"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 )
 
 // The comparison script runs the same seeds with the same fonts on both
@@ -114,12 +115,13 @@ func TestDanmakuMixedTimeline(t *testing.T) {
 				layout := sha256.New()
 				for _, q := range n.danmaku.active {
 					x := (r.W - q.width) / 2
-					if q.style.position == scrollComment {
+					if q.style.Position == danmaku.Scroll {
 						x = q.x(ms, r.W)
 					}
-					fmt.Fprintf(layout, "%q %d %d %x %x %x %x %x %+v\n", q.body, q.start, q.end,
+					// Keep the pre-migration wire format independent of Go field names.
+					fmt.Fprintf(layout, "%q %d %d %x %x %x %x %x {position:%d size:%v rgb:%d}\n", q.body, q.start, q.end,
 						math.Float32bits(q.width), math.Float32bits(q.height), math.Float32bits(x),
-						math.Float32bits(q.y), math.Float32bits(q.fontSize), q.style)
+						math.Float32bits(q.y), math.Float32bits(q.fontSize), q.style.Position, q.style.Size, q.style.RGB)
 				}
 				frame := view.LastTestScene()
 				// Keep glyph order and device geometry independent of texture

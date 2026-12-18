@@ -10,8 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/bounded"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 )
 
 const (
@@ -163,7 +164,7 @@ func fetchThumbnail(ctx context.Context, client *http.Client, target string) *ui
 	if res.StatusCode != http.StatusOK || res.ContentLength > thumbnailByteLimit {
 		return nil
 	}
-	data, err := readBounded(res.Body, res.ContentLength, thumbnailByteLimit)
+	data, err := bounded.Read(res.Body, res.ContentLength, thumbnailByteLimit)
 	if err != nil || ctx.Err() != nil || len(data) > thumbnailByteLimit {
 		return nil
 	}

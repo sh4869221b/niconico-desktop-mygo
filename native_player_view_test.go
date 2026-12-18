@@ -12,7 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/danmaku"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/playback"
 )
 
 // An in-memory 4:3 video drives the same view as the native player window.
@@ -362,7 +364,7 @@ func TestNativePlayerCommentMenuRemovesActiveAuthorAndRestores(t *testing.T) {
 	}
 	view.Frame()
 	if !slices.Equal(n.commentRows, []int{2, 3}) || len(n.danmaku.active) != 2 ||
-		slices.ContainsFunc(n.danmaku.active, func(c drawnComment) bool { return c.style.rgb == 0xff0000 }) {
+		slices.ContainsFunc(n.danmaku.active, func(c drawnComment) bool { return c.style.RGB == 0xff0000 }) {
 		t.Fatalf("NG did not update list and active overlay: %v / %v", n.commentRows, n.danmaku.active)
 	}
 	if slices.Contains(view.Texts(), "NG対象") {
@@ -436,7 +438,7 @@ func TestPlayerDanmakuControls(t *testing.T) {
 	view.SetSize(580, 460)
 	view.Frame()
 	r := n.commentViewport
-	if want := danmakuBounds(r, videoBounds(r, 40, 30)); n.danmaku.width != want.W || n.danmaku.height != want.H || !hasRed() {
+	if want := danmaku.Bounds(r, playback.VideoBounds(r, 40, 30)); n.danmaku.width != want.W || n.danmaku.height != want.H || !hasRed() {
 		t.Fatalf("resized overlay %.1fx%.1f, want %+v", n.danmaku.width, n.danmaku.height, want)
 	}
 	stream.Seek(6 * time.Second)
@@ -459,7 +461,7 @@ func TestCommentTimeLabelsAfterSeekAndWrap(t *testing.T) {
 	var n nativePlayer
 	for _, ms := range []int64{0, 999, 1000, 59999, 60000, 3599999, 3600000, 86400000, 0, 16000, 32000, 1} {
 		label, action := n.commentTime(ms)
-		want := formatPlaybackTime(time.Duration(ms) * time.Millisecond)
+		want := playback.FormatTime(time.Duration(ms) * time.Millisecond)
 		if label != want || action != want+"へ移動" {
 			t.Fatalf("%dms: %q, %q", ms, label, action)
 		}

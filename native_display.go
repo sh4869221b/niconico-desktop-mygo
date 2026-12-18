@@ -10,26 +10,17 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/settingsfile"
-)
-
-// Font sizes are logical pixels at a video height of 360 logical pixels.
-const (
-	minDanmakuFontSize     = 12
-	defaultDanmakuFontSize = 26
-	maxDanmakuFontSize     = 72
+	"github.com/sh4869221b/niconico-mygo-shared/danmaku"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 )
 
 type danmakuFontSize int
 
-func (s danmakuFontSize) valid() bool { return s >= minDanmakuFontSize && s <= maxDanmakuFontSize }
+func (s danmakuFontSize) valid() bool { return danmaku.ValidFontSize(int(s)) }
 
 func (s danmakuFontSize) effective() danmakuFontSize {
-	if !s.valid() {
-		return defaultDanmakuFontSize
-	}
-	return s
+	return danmakuFontSize(danmaku.EffectiveFontSize(int(s)))
 }
 
 // A bad optional size must not discard the saved player or quality.
@@ -156,11 +147,11 @@ func (b *browser) drawNativeDisplaySettings(c *ui.Context) {
 			*draft = strconv.Itoa(value)
 		}
 		if ui.Button(c, "標準に戻す").Label("弾幕の文字サイズを標準に戻す").Clicked() {
-			b.changeDanmakuFontSize(defaultDanmakuFontSize)
-			*draft = strconv.Itoa(defaultDanmakuFontSize)
+			b.changeDanmakuFontSize(danmaku.DefaultFontSize)
+			*draft = strconv.Itoa(danmaku.DefaultFontSize)
 		}
 	})
-	ui.Text(c, fmt.Sprintf("映像の高さが360論理ピクセルのときの標準コメントの文字サイズです（%d～%dの整数、既定%d）。映像の高さに合わせて拡縮し、big・smallにも反映します。", minDanmakuFontSize, maxDanmakuFontSize, defaultDanmakuFontSize)).Wrap()
+	ui.Text(c, fmt.Sprintf("映像の高さが360論理ピクセルのときの標準コメントの文字サイズです（%d～%dの整数、既定%d）。映像の高さに合わせて拡縮し、big・smallにも反映します。", danmaku.MinFontSize, danmaku.MaxFontSize, danmaku.DefaultFontSize)).Wrap()
 	if b.danmakuFontNotice != "" {
 		ui.Text(c, b.danmakuFontNotice).Role(ui.RoleStatus).Wrap()
 	}
