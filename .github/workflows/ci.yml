@@ -19,6 +19,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 permissions:
   contents: read
+env:
+  GOWORK: "off"
 jobs:
   windows:
     runs-on: windows-latest
@@ -27,28 +29,49 @@ jobs:
       CGO_ENABLED: "0"
       GOARCH: amd64
       RELEASE_TAG: ${{ inputs.tag }}
+      VERIFY_LOGIN: >-
+        ${{ github.event_name == 'workflow_dispatch' && inputs.tag == ''
+            || github.event_name == 'pull_request' && (github.head_ref == 'codex/official-login-window'
+                || github.head_ref == 'codex/shared-mygo-desktop') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - name: Verify modules
+        run: |
+          go mod download
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go mod verify
       - name: Test
-        run: go test -mod=readonly ./... github.com/egoist/mygo/internal/windows github.com/egoist/mygo/ui github.com/egoist/mygo/internal/text github.com/egoist/mygo/internal/gpu github.com/egoist/mygo/internal/scene
+        run: go test -mod=readonly ./... github.com/sh4869221b/niconico-mygo-shared/mygo/internal/windows github.com/sh4869221b/niconico-mygo-shared/mygo/ui github.com/sh4869221b/niconico-mygo-shared/mygo/internal/text github.com/sh4869221b/niconico-mygo-shared/mygo/internal/gpu github.com/sh4869221b/niconico-mygo-shared/mygo/internal/scene
       - name: Test player media bridge
         run: node --test player_web.test.cjs
       - name: Test Media Foundation
-        run: go test -mod=readonly -v github.com/egoist/mygo/ui/video
+        run: go test -mod=readonly -v github.com/sh4869221b/niconico-mygo-shared/mygo/ui/video
       - name: Test WebView2 compatibility
-        run: go test -mod=readonly -tags mygo_webview_regression -v github.com/egoist/mygo
+        run: go test -mod=readonly -tags mygo_webview_regression -v github.com/sh4869221b/niconico-mygo-shared/mygo
+      - name: Test HLS measurement hooks and compile tagged players
+        shell: pwsh
+        run: |
+          go test -mod=readonly -tags mygo_measure58 -run '^TestMeasure58FlushesCallbackWithoutCallingSinkFromWorker$' github.com/sh4869221b/niconico-mygo-shared/mygo/ui/video
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($tag in 'mygo_measure58','mygo_measure60','mygo_danmaku_render') {
+            go test -mod=readonly -tags $tag -c -o "$env:RUNNER_TEMP/$tag.exe" .
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
       - name: Vet
         run: go vet -mod=readonly ./...
       - name: Build and package
         env:
-          VERIFY_PACKAGE: ${{ github.event_name == 'pull_request' && (github.head_ref == 'codex/issue-150-release-zip-size' || github.head_ref == 'codex/issue-215-settings-and-fullscreen' || github.head_ref == 'codex/official-login-window') }}
+          VERIFY_PACKAGE: >-
+            ${{ env.VERIFY_LOGIN == 'true' || github.event_name == 'pull_request'
+                && (github.head_ref == 'codex/issue-150-release-zip-size'
+                    || github.head_ref == 'codex/issue-215-settings-and-fullscreen') }}
         shell: pwsh
         run: ./tools/releasecheck/package.ps1
       - name: Verify the packaged official login window
-        if: github.event_name == 'pull_request' && github.head_ref == 'codex/official-login-window'
+        if: env.VERIFY_LOGIN == 'true'
         shell: pwsh
         run: |
           Get-Content SHA256SUMS.txt
@@ -72,8 +95,6 @@ jobs:
         if: github.event_name == 'pull_request' && github.head_ref == 'codex/issue-58-hls-measurement'
         shell: pwsh
         run: |
-          go test -mod=readonly -tags mygo_measure58 -run '^TestMeasure58FlushesCallbackWithoutCallingSinkFromWorker$' github.com/egoist/mygo/ui/video
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           New-Item -ItemType Directory measure58-package | Out-Null
           go test -mod=readonly -trimpath -buildvcs=false -tags mygo_measure58 -c -o measure58-package/measure58.test.exe .
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -86,6 +107,29 @@ jobs:
           name: MyGo-HLS-measure58-win-x64
           path: measure58-package/
           if-no-files-found: error
+  windows-arm-smoke:
+    if: >-
+      github.event_name == 'pull_request' && github.head_ref == 'codex/shared-mygo-desktop'
+      || github.event_name == 'workflow_dispatch' && inputs.tag == '' && github.ref_type == 'branch'
+    needs: windows
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: NiconicoDesktopMyGo-win-x64
+      - name: Run the same packaged x64 application on Windows 11 ARM64
+        shell: pwsh
+        run: |
+          $zip = 'NiconicoDesktopMyGo-win-x64.zip'
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ((Get-Content SHA256SUMS.txt -Raw).Trim() -cne "$hash  $zip") { throw 'Archive mismatch' }
+          Write-Output "$hash  $zip"
+          Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP/arm-smoke"
+          ./tools/releasecheck/smoke.ps1 "$env:RUNNER_TEMP/arm-smoke/NiconicoDesktopMyGo.exe" 'Niconico Desktop MyGo dev'
   release:
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.tag != '')
     needs: windows

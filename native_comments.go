@@ -5,7 +5,9 @@ import (
 	"sort"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/density"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/playback"
 )
 
 type commentNGEdit struct {
@@ -45,7 +47,7 @@ func (n *nativePlayer) applyCommentNG(blocked map[commentAuthor]bool) {
 }
 
 func (n *nativePlayer) filterCommentNG(blocked map[commentAuthor]bool) {
-	n.heatmap = commentHeatmap{}
+	n.heatmap = density.Histogram{}
 	// A single NG entry can be compared directly.
 	var single commentAuthor
 	var enabled bool
@@ -88,7 +90,7 @@ func (n *nativePlayer) filterCommentNG(blocked map[commentAuthor]bool) {
 		// Copy whole surviving runs between blocked authors.
 		start := 0
 		for i := range n.allCues {
-			if j := n.allCues[i].row; hidden[j/64]&(1<<(j%64)) != 0 {
+			if j := n.allCues[i].Row; hidden[j/64]&(1<<(j%64)) != 0 {
 				filtered = append(filtered, n.allCues[start:i]...)
 				start = i + 1
 			}
@@ -335,7 +337,7 @@ func (n *nativePlayer) commentTime(ms int64) (string, string) {
 	item := &n.commentTimes[second%int64(len(n.commentTimes))]
 	if item.second != second || item.label == "" {
 		item.second = second
-		item.label = formatPlaybackTime(time.Duration(second) * time.Second)
+		item.label = playback.FormatTime(time.Duration(second) * time.Second)
 		item.action = item.label + "へ移動"
 	}
 	return item.label, item.action

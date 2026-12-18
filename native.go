@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 )
 
 func readSessionCookie(list func(mygo.CookieFilter) ([]mygo.Cookie, error), target string, now time.Time) (*http.Cookie, error) {

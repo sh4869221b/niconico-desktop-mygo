@@ -7,7 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/danmaku"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 )
 
 func TestDanmakuPrewarmKeepsRenderedFrames(t *testing.T) {
@@ -76,11 +77,11 @@ func TestDanmakuPrewarmKeepsRenderedFrames(t *testing.T) {
 	}
 }
 
-func pendingDanmaku(t *testing.T, n *nativePlayer) ([]danmakuCue, ui.Rect, uint64) {
+func pendingDanmaku(t *testing.T, n *nativePlayer) ([]danmaku.Cue, ui.Rect, uint64) {
 	t.Helper()
 	cues := benchmarkCues(false, true)
 	for i := range cues {
-		cues[i].start += 1100
+		cues[i].Start += 1100
 	}
 	rect := ui.Rect{W: 320, H: 180}
 	n.danmaku.width, n.danmaku.height = rect.W, rect.H
@@ -96,7 +97,7 @@ func TestDanmakuPrewarmPromotesPreparedDimensions(t *testing.T) {
 	n := &nativePlayer{}
 	cues, _, _ := pendingDanmaku(t, n)
 	d := &n.danmaku
-	key := cues[0].measureKey()
+	key := measureKey(cues[0])
 	want, ok := d.prewarm.prepared[key]
 	if !ok {
 		t.Fatal("first upcoming cue was not prepared")
@@ -114,8 +115,8 @@ func TestDanmakuPrewarmRetains96Dimensions(t *testing.T) {
 	cues := benchmarkCues(false, true)[:limit+1]
 	for i := range cues {
 		start := 1000 + int64(i)
-		cues[i].end += start - cues[i].start
-		cues[i].start = start
+		cues[i].End += start - cues[i].Start
+		cues[i].Start = start
 	}
 	var d danmakuOverlay
 	var ms int64
@@ -128,17 +129,17 @@ func TestDanmakuPrewarmRetains96Dimensions(t *testing.T) {
 	if got := len(d.prewarm.prepared); got != limit {
 		t.Fatalf("retained %d dimensions, want %d", got, limit)
 	}
-	if _, ok := d.prewarm.prepared[cues[limit-1].measureKey()]; !ok {
+	if _, ok := d.prewarm.prepared[measureKey(cues[limit-1])]; !ok {
 		t.Fatal("96th dimension was not prepared")
 	}
-	nextKey := cues[limit].measureKey()
+	nextKey := measureKey(cues[limit])
 	if _, ok := d.prewarm.prepared[nextKey]; ok {
 		t.Fatal("97th dimension exceeded the cache limit")
 	}
 
-	firstKey := cues[0].measureKey()
+	firstKey := measureKey(cues[0])
 	want := d.prewarm.prepared[firstKey]
-	ms = cues[0].start
+	ms = cues[0].Start
 	view.Frame()
 	if got, ok := d.measures[firstKey]; !ok || got != want || len(d.prewarm.prepared) != limit-1 {
 		t.Fatal("drawing the first cue did not consume its prepared dimension")
@@ -191,7 +192,7 @@ func TestDanmakuPrewarmBudgets(t *testing.T) {
 	d.prewarm.reset()
 	// Give the retention test enough eligible cues within the lookahead.
 	for i := range cues {
-		cues[i].start = 100 + int64(i)
+		cues[i].Start = 100 + int64(i)
 	}
 	for range 50 {
 		d.prepareUpcoming(cues, 0, func() bool { return true })
@@ -201,9 +202,9 @@ func TestDanmakuPrewarmBudgets(t *testing.T) {
 	}
 
 	d.prewarm.reset()
-	d.measures = make(map[commentMeasureKey]commentMeasure)
+	d.measures = make(map[danmaku.MeasureKey]danmaku.Metrics)
 	for _, cue := range cues[:danmakuScanLimit] {
-		d.measures[cue.measureKey()] = commentMeasure{fitWidth: d.width}
+		d.measures[measureKey(cue)] = danmaku.Metrics{FitWidth: d.width}
 	}
 	visited = 0
 	d.prepareUpcoming(cues, 0, func() bool {
@@ -215,7 +216,7 @@ func TestDanmakuPrewarmBudgets(t *testing.T) {
 	}
 
 	for i := 200; i < len(cues); i++ {
-		cues[i].start += danmakuLookaheadMS
+		cues[i].Start += danmakuLookaheadMS
 	}
 	d.next = 200
 	d.prepareUpcoming(cues, 0, func() bool { return true })
@@ -253,8 +254,8 @@ func TestDanmakuWidthOnlyReusesMovingMeasurements(t *testing.T) {
 			if len(d.active) != 2 || len(d.measures) != 2 {
 				t.Fatal("initial geometry was not measured")
 			}
-			scroll, fixed := cues[0].measureKey(), cues[1].measureKey()
-			if scroll.fixed || !fixed.fixed {
+			scroll, fixed := measureKey(cues[0]), measureKey(cues[1])
+			if scroll.Fixed || !fixed.Fixed {
 				t.Fatal("fixture lacks distinct measurement modes")
 			}
 			want := d.measures[scroll]
@@ -293,9 +294,9 @@ func TestDanmakuPrewarmsFixedTextAgainAtNewWidth(t *testing.T) {
 	r := ui.Rect{W: 220, H: 180}
 	ms := int64(2000)
 	view := ui.NewTester(func(c *ui.Context) { d.draw(c, r, cues, ms) }, 440, 260)
-	key := cues[0].measureKey()
+	key := measureKey(cues[0])
 	old, ok := d.cachedMeasure(key)
-	if !ok || !key.fixed {
+	if !ok || !key.Fixed {
 		t.Fatal("fixed text was not measured at the initial width")
 	}
 	ms, r.W = 100, 390
@@ -305,7 +306,7 @@ func TestDanmakuPrewarmsFixedTextAgainAtNewWidth(t *testing.T) {
 	}
 	d.prepareUpcoming(cues, ms, func() bool { return true })
 	prepared, ok := d.prewarm.prepared[key]
-	if !ok || prepared.fitWidth != r.W || prepared.fontSize <= old.fontSize {
+	if !ok || prepared.FitWidth != r.W || prepared.FontSize <= old.FontSize {
 		t.Fatalf("did not refit the upcoming lines: old %v, prepared %v", old, prepared)
 	}
 	ms = 2000
@@ -316,20 +317,20 @@ func TestDanmakuPrewarmsFixedTextAgainAtNewWidth(t *testing.T) {
 }
 
 func TestPrewarmResumesAfterCachedPrefixAndRechecksCanceledStart(t *testing.T) {
-	cues := []danmakuCue{{body: "one", start: 20}, {body: "two", start: 30}, {body: "three", start: 40}}
-	d := danmakuOverlay{width: 640, height: 360, measures: make(map[commentMeasureKey]commentMeasure)}
+	cues := []danmaku.Cue{{Body: "one", Start: 20}, {Body: "two", Start: 30}, {Body: "three", Start: 40}}
+	d := danmakuOverlay{width: 640, height: 360, measures: make(map[danmaku.MeasureKey]danmaku.Metrics)}
 	for _, cue := range cues {
-		d.measures[cue.measureKey()] = commentMeasure{width: 1, height: 1}
+		d.measures[measureKey(cue)] = danmaku.Metrics{Width: 1, Height: 1}
 	}
-	start := &danmakuStartBatch{entries: map[commentMeasureKey]commentMeasure{cues[1].measureKey(): {}}, throughMS: 40}
-	delete(d.measures, cues[1].measureKey())
+	start := &danmakuStartBatch{entries: map[danmaku.MeasureKey]danmaku.Metrics{measureKey(cues[1]): {}}, throughMS: 40}
+	delete(d.measures, measureKey(cues[1]))
 	allow := func() bool { return true }
 	d.prepareUpcomingWithStart(cues, 0, allow, start)
 	if len(d.prewarm.prepared) != 0 {
 		t.Fatal("measured a cue already covered at startup")
 	}
 	d.prepareUpcoming(cues, 0, allow)
-	if _, ok := d.prewarm.prepared[cues[1].measureKey()]; !ok {
+	if _, ok := d.prewarm.prepared[measureKey(cues[1])]; !ok {
 		t.Fatal("skipped canceled startup measurement")
 	}
 	d.prepareUpcoming(cues, 0, func() bool { t.Fatal("rescanned fully cached cues"); return false })

@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 )
 
 func addVideoTag(tags []string, name string) []string {

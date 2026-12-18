@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
+	"github.com/sh4869221b/niconico-mygo-shared/bounded"
+	"github.com/sh4869221b/niconico-mygo-shared/playback"
 )
 
 const apiHost = "nvapi.nicovideo.jp"
@@ -380,7 +382,7 @@ func (c catalog) request(ctx context.Context, host, path string, q url.Values, p
 		}
 		return nil, catalogHTTPStatus(res.StatusCode)
 	}
-	data, err := readBounded(res.Body, res.ContentLength, responseLimit)
+	data, err := bounded.Read(res.Body, res.ContentLength, responseLimit)
 	if err != nil || len(data) > responseLimit {
 		return nil, safeCatalogRequestError(ctx, err, errCatalogBody, catalogBodyTimeout)
 	}
@@ -883,7 +885,7 @@ func makeOptionalVideo(id, title string, duration, views, comments *int) (card, 
 	}
 	length := ""
 	if duration != nil && *duration >= 0 {
-		length = formatMinutes(*duration)
+		length = playback.FormatMinutes(*duration)
 	}
 	item.details = videoDetails{duration: length, views: count(views), comments: count(comments)}
 	shown := func(value string) string {

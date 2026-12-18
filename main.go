@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/transfer"
-	"github.com/egoist/mygo/ui"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/settingsfile"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/transfer"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 )
 
 const appName = "Niconico Desktop MyGo"

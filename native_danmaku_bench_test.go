@@ -7,11 +7,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/danmaku"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 )
 
 // Keep the fixture and driver usable on the parity revision for A/B runs.
-func benchmarkCues(long, unique bool) []danmakuCue {
+func benchmarkCues(long, unique bool) []danmaku.Cue {
 	comments := make([]timedComment, 720)
 	for i := range comments {
 		body := fmt.Sprintf("弾幕 %d　テスト！", i%47)
@@ -110,7 +111,7 @@ func checkDanmakuSequence(t *testing.T, scale float32) {
 		view.Frame()
 		want := 0
 		for _, c := range cues {
-			if c.start <= ms && ms < c.end {
+			if c.Start <= ms && ms < c.End {
 				want++
 			}
 		}
@@ -133,7 +134,7 @@ func BenchmarkDanmakuLanes(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		start := int64(i/16) * 10
-		pos := commentPosition(i % 3)
+		pos := danmaku.Position(i % 3)
 		lanes.place(commentBox{start: start, end: start + 3000, width: float32(30 + i%999), height: float32(17 + i%44)}, pos, 960, 540)
 	}
 }

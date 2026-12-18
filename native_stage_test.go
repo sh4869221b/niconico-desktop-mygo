@@ -7,7 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/playback"
 )
 
 func TestNativeWaitingStages(t *testing.T) {
@@ -22,7 +23,7 @@ func TestNativeWaitingStages(t *testing.T) {
 	if nativeWaitStatus(true, false, false) != "" {
 		t.Fatal("playing video says waiting")
 	}
-	if formatPlaybackDuration(0) != "—" || formatPlaybackDuration(time.Minute) != "1:00" {
+	if playback.FormatDuration(0) != "—" || playback.FormatDuration(time.Minute) != "1:00" {
 		t.Fatal("unknown duration displayed as zero")
 	}
 }

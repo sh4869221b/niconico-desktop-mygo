@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/settingsfile"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 )
 
 type playbackMode string

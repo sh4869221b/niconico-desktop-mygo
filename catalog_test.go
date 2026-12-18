@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo"
 )
 
 type requestFunc func(*http.Request) (*http.Response, error)

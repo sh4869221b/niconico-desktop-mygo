@@ -70,3 +70,15 @@ ZIP / Scoop の初回表示の比較手順と検証状況は [検証記録](http
 独自モードではニコニコが許可した HLS 配信を読み取ります。再生に必要な配信 Cookie は、その再生中だけ有効なローカル中継が使い、ログイン Cookie は動画情報と再生許可を取得するためのニコニコの限定された経路にのみ送信します。
 
 独自プレーヤーの日本語コメントは、公式プレーヤーに近いサイズ・色・縁取り・スクロールで表示します。上下固定や複数行にも対応し、空きレーンを優先します。混雑時の重なり方、特殊なコメントアート、ニコニコ側のコメント絞り込みは公式と同一ではありません。
+
+## 開発時の依存関係
+
+MyGo とコメント解析・弾幕の共通処理は [niconico-mygo-shared](https://github.com/sh4869221b/niconico-mygo-shared) から取得します。MyGo の更新は共有側で行い、Desktop では `go.mod` の共有モジュールのバージョンを更新します。弾幕のレーン配置、NG、履歴とログインの扱いは Desktop が管理します。
+
+Windows で `$env:GOWORK = 'off'` を設定し、`go mod verify` と `go test -mod=readonly ./...` を実行します。移行直前の main と描画結果を比較するには、履歴を取得した作業ツリーで次を実行します。比較対象はコミット済みの HEAD です。
+
+```powershell
+./tools/compare-comments.ps1 -FramesOnly -Baseline e1c7fcf0a47072d45cbb71ab6aa7cb7101f62dac
+```
+
+通常・高密度・2倍速の合成映像を含む93枚で、映像の進行、同時刻のコメント順、表示件数と画像ハッシュを検査します。長時間の描画比較には `-FramesOnly` を外し `-FullHD -RenderD3D11` を指定します。

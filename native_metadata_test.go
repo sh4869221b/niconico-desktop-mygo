@@ -9,7 +9,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/danmaku"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 )
 
 func TestMetadataRetryControlsPreservePlaybackAndBrowsing(t *testing.T) {
@@ -272,7 +273,7 @@ func TestNativeCommentBurstFromPlayerToggle(t *testing.T) {
 				item := n.danmaku.active[i]
 				// A moving cue exactly at its start is still to the
 				// right of the viewport and needs no painted layout.
-				painted := visible && (item.style.position != scrollComment || item.start < 0)
+				painted := visible && (item.style.Position != danmaku.Scroll || item.start < 0)
 				if !visible && layout != (ui.LabelLayout{}) || painted && layout == (ui.LabelLayout{}) {
 					t.Fatalf("unexpected layout at index %d, visible=%t, start=%d", i, visible, item.start)
 				}

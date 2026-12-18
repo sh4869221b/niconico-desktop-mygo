@@ -8,9 +8,12 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/video"
+	"github.com/sh4869221b/niconico-mygo-shared/danmaku"
+	"github.com/sh4869221b/niconico-mygo-shared/density"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui/video"
+	"github.com/sh4869221b/niconico-mygo-shared/playback"
 )
 
 type nativePlayer struct {
@@ -26,7 +29,7 @@ type nativePlayer struct {
 	loadingStream         bool
 	pauseRequested        bool
 	stagedComments        *nativeCommentData
-	comments              []danmakuCue
+	comments              []danmaku.Cue
 	danmaku               danmakuOverlay
 	commentViewport       ui.Rect
 	status, commentNotice string
@@ -40,10 +43,10 @@ type nativePlayer struct {
 	descriptionSource     string
 	publisher             videoPublisher
 	allComments           []timedComment
-	allCues               []danmakuCue
-	filteredCues          []danmakuCue
+	allCues               []danmaku.Cue
+	filteredCues          []danmaku.Cue
 	commentRows           []int
-	heatmap               commentHeatmap
+	heatmap               density.Histogram
 	commentList           ui.ListState
 	commentTimes          [16]commentTime
 	manageNG              bool
@@ -88,7 +91,7 @@ const nativeStartTimeout = 20 * time.Second
 
 type nativeCommentData struct {
 	rows   []timedComment
-	cues   []danmakuCue
+	cues   []danmaku.Cue
 	notice string
 }
 
@@ -482,7 +485,7 @@ func (b *browser) drawPlayerContent(p *playerWindow, c *ui.Context, screen playe
 				if preview, ok := n.scrub.Preview(); ok {
 					displayAt = time.Duration(preview * float64(time.Second))
 				}
-				ui.Text(c, formatPlaybackTime(displayAt)+" / "+formatPlaybackDuration(duration))
+				ui.Text(c, playback.FormatTime(displayAt)+" / "+playback.FormatDuration(duration))
 				volume := s.Volume() * 100
 				if ui.Slider(c, &volume, 0, 100).Step(1).Width(94).Label("音量").Tooltip("音量").Changed() {
 					b.nativeVolume = volume
@@ -544,7 +547,7 @@ func (n *nativePlayer) drawNativeSeekSlider(c *ui.Context, current, duration tim
 		return 0, false
 	}
 	seconds := current.Seconds()
-	slider := ui.ScrubSlider(c, &seconds, 0, duration.Seconds(), scrub).Grow(1).MinWidth(50).Label("再生位置").Value(formatPlaybackTime(current)).Disabled(preparing).KeyboardStep(5, 30)
+	slider := ui.ScrubSlider(c, &seconds, 0, duration.Seconds(), scrub).Grow(1).MinWidth(50).Label("再生位置").Value(playback.FormatTime(current)).Disabled(preparing).KeyboardStep(5, 30)
 	hint := "矢印: 5秒移動 / Page Up・Down: 30秒移動 / Home・End: 先頭・末尾"
 	if showHeatmap {
 		if info := n.drawHeatmap(c, slider, duration); info != "" {
@@ -585,13 +588,6 @@ func nativeWaitStatus(ready, preparing, buffering bool) string {
 		return "再バッファ中です…"
 	}
 	return ""
-}
-
-func formatPlaybackDuration(d time.Duration) string {
-	if d <= 0 {
-		return "—"
-	}
-	return formatPlaybackTime(d)
 }
 
 func (n *nativePlayer) seek(at time.Duration, source string) {
@@ -635,7 +631,7 @@ func drawNativeVideo(c *ui.Context, n *nativePlayer, current time.Duration, bloc
 		view := ui.Video(c, s).Fill().Fit(ui.Contain).Background(ui.RGB(0, 0, 0))
 		if s.Ready() && vw > 0 && vh > 0 {
 			view.HitTest(func(x, y float32, r ui.Rect) bool {
-				picture := videoBounds(r, vw, vh)
+				picture := playback.VideoBounds(r, vw, vh)
 				return x >= picture.X && x < picture.X+picture.W && y >= picture.Y && y < picture.Y+picture.H
 			}).Cursor(ui.CursorPointer)
 			if view.Clicked() {
@@ -669,7 +665,7 @@ func drawNativeVideo(c *ui.Context, n *nativePlayer, current time.Duration, bloc
 				n.cancelStartMetrics()
 			}
 		}
-		n.danmaku.drawWithStartMetrics(c, danmakuBounds(r, videoBounds(r, vw, vh)), n.comments, ms, start)
+		n.danmaku.drawWithStartMetrics(c, danmaku.Bounds(r, playback.VideoBounds(r, vw, vh)), n.comments, ms, start)
 		if start != nil && len(start.entries) == 0 {
 			n.cancelStartMetrics()
 		}
@@ -683,7 +679,7 @@ func drawNativeVideo(c *ui.Context, n *nativePlayer, current time.Duration, bloc
 				c.Invalidate()
 			}
 			if canPrepare && n.stream == s && n.showComments && s.Playing() && !s.Preparing() && !s.Buffering() {
-				n.danmaku.prepareFrameWithStart(danmakuBounds(r, videoBounds(r, vw, vh)), painter.Scale(), n.comments, ms, frame, revision, start)
+				n.danmaku.prepareFrameWithStart(danmaku.Bounds(r, playback.VideoBounds(r, vw, vh)), painter.Scale(), n.comments, ms, frame, revision, start)
 			}
 		})
 	})
@@ -747,34 +743,4 @@ func (b *browser) drawNativeVideoInfo(c *ui.Context, n *nativePlayer, height flo
 			})
 		})
 	}
-}
-
-func formatPlaybackTime(d time.Duration) string {
-	s := int(max(0, d) / time.Second)
-	if s >= 3600 {
-		var buf [24]byte
-		text := strconv.AppendInt(buf[:0], int64(s/3600), 10)
-		text = appendClockField(text, s/60%60)
-		return string(appendClockField(text, s%60))
-	}
-	return formatMinutes(s)
-}
-
-// Catalog lengths keep total minutes even for videos longer than one hour.
-func formatMinutes(s int) string {
-	var buf [24]byte
-	return string(appendClockField(strconv.AppendInt(buf[:0], int64(s/60), 10), s%60))
-}
-
-func appendClockField(dst []byte, n int) []byte {
-	return append(dst, ':', '0'+byte(n/10), '0'+byte(n%10))
-}
-
-func videoBounds(r ui.Rect, w, h int) ui.Rect {
-	if w <= 0 || h <= 0 || r.W <= 0 || r.H <= 0 {
-		return r
-	}
-	scale := min(r.W/float32(w), r.H/float32(h))
-	width, height := float32(w)*scale, float32(h)*scale
-	return ui.Rect{X: r.X + (r.W-width)/2, Y: r.Y + (r.H-height)/2, W: width, H: height}
 }

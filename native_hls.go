@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/sh4869221b/niconico-mygo-shared/bounded"
 )
 
 func deliveryURL(u *url.URL) bool {
@@ -153,7 +155,7 @@ func (p *hlsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		const maxPlaylist = 2 << 20
-		body, err := readBounded(res.Body, res.ContentLength, maxPlaylist)
+		body, err := bounded.Read(res.Body, res.ContentLength, maxPlaylist)
 		if err != nil || len(body) > maxPlaylist {
 			p.fail(w, http.StatusBadGateway, "プレイリストを読み取れませんでした")
 			return

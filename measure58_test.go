@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/video"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui/video"
 )
 
 // TestMain owns the OS main thread locked by MyGo's initialization. Go test

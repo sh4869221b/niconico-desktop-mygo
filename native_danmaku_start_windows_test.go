@@ -6,7 +6,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/danmaku"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 )
 
 func TestStartDirectWriteExtentParity(t *testing.T) {
@@ -27,10 +28,10 @@ func TestStartDirectWriteExtentParity(t *testing.T) {
 			for _, width := range []float32{112, 300, 750} {
 				for _, size := range []danmakuFontSize{15, 26, 39} {
 					t.Run(fmt.Sprintf("%s/%t/%v/%v", sample, fixed, width, size), func(t *testing.T) {
-						key := commentMeasureKey{body: sample, size: 38, fixed: fixed}
+						key := danmaku.MeasureKey{Body: sample, Size: 38, Fixed: fixed}
 						want := measureDanmaku(key, width, 420, size, sharedDanmakuExtent)
 						got := measureDanmaku(key, width, 420, size, extent)
-						if got != want || got.width <= 0 {
+						if got != want || got.Width <= 0 {
 							t.Fatalf("received %+v, expected %+v", got, want)
 						}
 					})

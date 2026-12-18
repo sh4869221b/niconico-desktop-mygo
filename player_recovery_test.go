@@ -4,8 +4,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 )
 
 func TestOfficialPageAndPlayerShareWebViewSettings(t *testing.T) {

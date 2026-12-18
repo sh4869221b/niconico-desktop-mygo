@@ -53,6 +53,10 @@ try {
   Invoke-AppControl $main '設定'
   $settings = Wait-SettingsCount 1
   Get-AppControl $settings '今後の履歴を記録' | Out-Null
+  # Invoke queues a click. The existing settings HWND already satisfies a
+  # count of one, so wait for a subsequent main-window update before
+  # checking reuse and closing it. Otherwise a pending Show can reopen it.
+  Invoke-AppControl $main '設定'
   Invoke-AppControl $main '例：初音ミクを検索欄に入れる'
   $field = Get-AppControl $main 'キーワード、タグ、動画IDまたはURL'
   $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -63,14 +67,16 @@ try {
   if ($pattern.Current.Value -cne '初音ミク') {
     throw 'The main search field was not usable with Settings open.'
   }
-  Invoke-AppControl $main '設定'
   if ((Wait-SettingsCount 1).Current.NativeWindowHandle -ne $settings.Current.NativeWindowHandle) {
     throw 'Repeated Settings did not use the same window.'
   }
+  Write-Output 'Verified search with the original settings window open.'
   Invoke-AppControl $settings '閉じる'
   Wait-SettingsCount 0
   Invoke-AppControl $main '設定'
   $settings = Wait-SettingsCount 1
+  Get-AppControl $settings '今後の履歴を記録' | Out-Null
+  Write-Output 'Verified settings reopened.'
   Invoke-AppControl $settings '閉じる'
   Wait-SettingsCount 0
   Write-Output 'Verified separate settings window, search input, window reuse, close and reopen.'

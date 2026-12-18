@@ -50,7 +50,7 @@
 | `NiconicoDesktopMyGo/layout.json` | `showLibrary` は左パネルの開閉。拡大表示は一時的。読み込めない既存ファイルは上書きしない |
 | `NiconicoDesktopMyGo/native-display.json` | `danmaku`、`hideComments`、`showOverview`、`stopCommentFollow` を独立に扱う。一覧の手動スクロールによる追従停止と、ボタンで保存する停止を区別する |
 
-[ウィンドウ保存処理](../../dependencies/mygo/window_state.go)・[Windows の全画面判定](../../dependencies/mygo/internal/windows/window_state.go)・[左パネル](../../layout_preferences.go)・[独自表示設定](../../native_display.go)。ログイン画面や一時メニューは再起動時に自動で開かない。
+[ウィンドウ保存処理](https://github.com/sh4869221b/niconico-mygo-shared/blob/v0.1.0/mygo/window_state.go)・[Windows の全画面判定](https://github.com/sh4869221b/niconico-mygo-shared/blob/v0.1.0/mygo/internal/windows/window_state.go)・[左パネル](../../layout_preferences.go)・[独自表示設定](../../native_display.go)。ログイン画面や一時メニューは再起動時に自動で開かない。
 
 ### フォーカスと読み上げ
 

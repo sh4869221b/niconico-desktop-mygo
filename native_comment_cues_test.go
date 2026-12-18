@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sh4869221b/niconico-mygo-shared/danmaku"
 )
 
 func TestNativeCueStorageDoesNotRetainFilteredTailsOrPriorVideo(t *testing.T) {
@@ -25,14 +27,14 @@ func TestNativeCueStorageDoesNotRetainFilteredTailsOrPriorVideo(t *testing.T) {
 	previous := n.filteredCues
 	n.applyCommentNG(map[commentAuthor]bool{first: true, third: true})
 	if !slices.Equal(n.commentRows, []int{1}) || !slices.Equal(n.comments, original[1:2]) ||
-		!slices.Equal(n.allCues, original) || previous[1] != (danmakuCue{}) {
+		!slices.Equal(n.allCues, original) || previous[1] != (danmaku.Cue{}) {
 		t.Fatal("NG changed the source or retained the removed row beyond the filtered slice")
 	}
 
 	nextRows := []timedComment{{Body: "Next video", author: third}}
 	n.stagedComments = &nativeCommentData{rows: nextRows, cues: makeDanmakuCues(nextRows)}
 	n.installComments(map[commentAuthor]bool{first: true})
-	if len(n.comments) != 1 || n.comments[0].body != "Next video" || &n.comments[0] == &previous[0] {
+	if len(n.comments) != 1 || n.comments[0].Body != "Next video" || &n.comments[0] == &previous[0] {
 		t.Fatal("new comment metadata reused the previous video's filtered buffer")
 	}
 	n.applyCommentNG(nil)
@@ -49,7 +51,7 @@ func TestUnrelatedNGEntrySharesOnlyUnfilteredCues(t *testing.T) {
 		t.Fatal("copied unfiltered cues")
 	}
 	n.applyCommentNG(map[commentAuthor]bool{{ID: "1"}: true})
-	if len(n.comments) != 1 || n.comments[0].body != "two" || n.allCues[0].body != "one" {
+	if len(n.comments) != 1 || n.comments[0].Body != "two" || n.allCues[0].Body != "one" {
 		t.Fatal("filter changed shared cues")
 	}
 }
@@ -71,14 +73,14 @@ func TestNGKeepsUnblockedRunsInSourceOrder(t *testing.T) {
 	} {
 		n.applyCommentNG(blocked)
 		var indices []int
-		var cues []danmakuCue
+		var cues []danmaku.Cue
 		for i, row := range rows {
 			if !blocked[row.author] {
 				indices = append(indices, i)
 			}
 		}
 		for _, cue := range original {
-			if !blocked[commentAuthor{ID: cue.body}] {
+			if !blocked[commentAuthor{ID: cue.Body}] {
 				cues = append(cues, cue)
 			}
 		}
@@ -116,7 +118,7 @@ func TestNGMatchesFilteringBeforeCueOrderingAtLimit(t *testing.T) {
 	n.applyCommentNG(map[commentAuthor]bool{blocked: true})
 	want := makeDanmakuCues(visible)
 	for i := range want {
-		want[i].row = uint16(indices[want[i].row])
+		want[i].Row = uint16(indices[want[i].Row])
 	}
 	if !slices.Equal(n.commentRows, indices) || !slices.Equal(n.comments, want) {
 		t.Fatal("NG changed the order or scope of surviving comments")

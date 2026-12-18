@@ -3,7 +3,8 @@ package main
 import (
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/danmaku"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 )
 
 const (
@@ -21,7 +22,7 @@ type danmakuPrewarm struct {
 	scale    float32
 	frame    time.Time
 	revision uint64
-	prepared map[commentMeasureKey]commentMeasure
+	prepared map[danmaku.MeasureKey]danmaku.Metrics
 }
 
 func (p *danmakuPrewarm) reset() {
@@ -39,11 +40,11 @@ func (p *danmakuPrewarm) setScale(scale float32) bool {
 	return true
 }
 
-func (d *danmakuOverlay) prepareFrame(r ui.Rect, scale float32, cues []danmakuCue, ms int64, frame time.Time, revision uint64) {
+func (d *danmakuOverlay) prepareFrame(r ui.Rect, scale float32, cues []danmaku.Cue, ms int64, frame time.Time, revision uint64) {
 	d.prepareFrameWithStart(r, scale, cues, ms, frame, revision, nil)
 }
 
-func (d *danmakuOverlay) prepareFrameWithStart(r ui.Rect, scale float32, cues []danmakuCue, ms int64, frame time.Time, revision uint64, start *danmakuStartBatch) {
+func (d *danmakuOverlay) prepareFrameWithStart(r ui.Rect, scale float32, cues []danmaku.Cue, ms int64, frame time.Time, revision uint64, start *danmakuStartBatch) {
 	p := &d.prewarm
 	if revision != p.revision || frame == p.frame {
 		return
@@ -54,18 +55,18 @@ func (d *danmakuOverlay) prepareFrameWithStart(r ui.Rect, scale float32, cues []
 		return
 	}
 	next := max(d.next, p.scanned)
-	if next >= len(cues) || next >= d.next+danmakuScanLimit || len(p.prepared) >= danmakuPreparedLimit || cues[next].start-ms > danmakuLookaheadMS {
+	if next >= len(cues) || next >= d.next+danmakuScanLimit || len(p.prepared) >= danmakuPreparedLimit || cues[next].Start-ms > danmakuLookaheadMS {
 		return
 	}
 	deadline := time.Now().Add(danmakuMeasureBudget)
 	d.prepareUpcomingWithStart(cues, ms, func() bool { return time.Now().Before(deadline) }, start)
 }
 
-func (d *danmakuOverlay) prepareUpcoming(cues []danmakuCue, ms int64, withinBudget func() bool) {
+func (d *danmakuOverlay) prepareUpcoming(cues []danmaku.Cue, ms int64, withinBudget func() bool) {
 	d.prepareUpcomingWithStart(cues, ms, withinBudget, nil)
 }
 
-func (d *danmakuOverlay) prepareUpcomingWithStart(cues []danmakuCue, ms int64, withinBudget func() bool, start *danmakuStartBatch) {
+func (d *danmakuOverlay) prepareUpcomingWithStart(cues []danmaku.Cue, ms int64, withinBudget func() bool, start *danmakuStartBatch) {
 	if d.layoutDirty || d.last != ms {
 		return
 	}
@@ -74,10 +75,10 @@ func (d *danmakuOverlay) prepareUpcomingWithStart(cues []danmakuCue, ms int64, w
 	for i, added := p.scanned, 0; i < min(len(cues), d.next+danmakuScanLimit) &&
 		added < danmakuMeasuresPerFrame && len(p.prepared) < danmakuPreparedLimit; i++ {
 		cue := cues[i]
-		if cue.start <= ms || cue.start-ms > danmakuLookaheadMS || !withinBudget() {
+		if cue.Start <= ms || cue.Start-ms > danmakuLookaheadMS || !withinBudget() {
 			break
 		}
-		key := cue.measureKey()
+		key := measureKey(cue)
 		// Start metrics can be canceled before promotion. Only advance
 		// past a contiguous prefix owned by the two viewport caches.
 		if _, ok := start.lookup(cue, key); ok {
@@ -93,7 +94,7 @@ func (d *danmakuOverlay) prepareUpcomingWithStart(cues []danmakuCue, ms int64, w
 			continue
 		}
 		if p.prepared == nil {
-			p.prepared = make(map[commentMeasureKey]commentMeasure)
+			p.prepared = make(map[danmaku.MeasureKey]danmaku.Metrics)
 		}
 		// Shaping cannot be interrupted. The time budget limits when another
 		// measurement may start, and the count cap bounds each pass.

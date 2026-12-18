@@ -13,6 +13,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sh4869221b/niconico-mygo-shared/bounded"
+	"github.com/sh4869221b/niconico-mygo-shared/comment"
 )
 
 const watchHost = "www.nicovideo.jp"
@@ -64,7 +67,7 @@ func streamJSON[T any](ctx context.Context, h *http.Client, target string, paylo
 		var zero T
 		return zero, err
 	}
-	data, err := readBounded(res.Body, res.ContentLength, streamResponseLimit)
+	data, err := bounded.Read(res.Body, res.ContentLength, streamResponseLimit)
 	res.Body.Close()
 	if err != nil || len(data) > streamResponseLimit {
 		var zero T
@@ -73,7 +76,7 @@ func streamJSON[T any](ctx context.Context, h *http.Client, target string, paylo
 	return decodeStreamJSON[T](data, signedWatch)
 }
 
-const streamResponseLimit = 8 << 20
+const streamResponseLimit = comment.ResponseLimit
 
 var errStreamRead = errors.New("再生情報を読み取れませんでした")
 

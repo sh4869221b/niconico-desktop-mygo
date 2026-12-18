@@ -5,7 +5,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/danmaku"
+	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
+	"github.com/sh4869221b/niconico-mygo-shared/playback"
 )
 
 const (
@@ -35,7 +37,7 @@ func startView(r ui.Rect, vw, vh int, scale float32, font danmakuFontSize) danma
 		vw, vh = 1280, 720
 		videoW, videoH = 0, 0
 	}
-	bounds := danmakuBounds(r, videoBounds(r, vw, vh))
+	bounds := danmaku.Bounds(r, playback.VideoBounds(r, vw, vh))
 	return danmakuStartView{bounds.W, bounds.H, scale, videoW, videoH, font.effective()}
 }
 
@@ -47,8 +49,8 @@ func (s danmakuStartView) matches(actual danmakuStartView) bool {
 }
 
 type danmakuStartItem struct {
-	key    commentMeasureKey
-	extent commentMeasure
+	key    danmaku.MeasureKey
+	extent danmaku.Metrics
 }
 
 type danmakuStartWork struct {
@@ -72,39 +74,39 @@ type danmakuStartWork struct {
 }
 
 type danmakuStartBatch struct {
-	entries   map[commentMeasureKey]commentMeasure
+	entries   map[danmaku.MeasureKey]danmaku.Metrics
 	throughMS int64
 }
 
-func (b *danmakuStartBatch) lookup(cue danmakuCue, key commentMeasureKey) (commentMeasure, bool) {
-	if b == nil || cue.start > b.throughMS {
-		return commentMeasure{}, false
+func (b *danmakuStartBatch) lookup(cue danmaku.Cue, key danmaku.MeasureKey) (danmaku.Metrics, bool) {
+	if b == nil || cue.Start > b.throughMS {
+		return danmaku.Metrics{}, false
 	}
 	m, ok := b.entries[key]
 	return m, ok
 }
 
-func startMeasureKeys(cues []danmakuCue, target time.Duration, blocked func(uint16) bool) []commentMeasureKey {
+func startMeasureKeys(cues []danmaku.Cue, target time.Duration, blocked func(uint16) bool) []danmaku.MeasureKey {
 	at := target.Milliseconds()
-	first, _ := slices.BinarySearchFunc(cues, at-scrollLifetime, func(c danmakuCue, start int64) int {
+	first, _ := slices.BinarySearchFunc(cues, at-danmaku.ScrollLifetime, func(c danmaku.Cue, start int64) int {
 		switch {
-		case c.start < start:
+		case c.Start < start:
 			return -1
-		case c.start > start:
+		case c.Start > start:
 			return 1
 		}
 		return 0
 	})
-	var keys []commentMeasureKey
-	seen := make(map[commentMeasureKey]struct{})
+	var keys []danmaku.MeasureKey
+	seen := make(map[danmaku.MeasureKey]struct{})
 	for _, cue := range cues[first:min(first+startMetricsScan, len(cues))] {
-		if cue.start > at+startMetricsWindow.Milliseconds() || len(keys) == startMetricsLimit {
+		if cue.Start > at+startMetricsWindow.Milliseconds() || len(keys) == startMetricsLimit {
 			break
 		}
-		if cue.end <= at || len(cue.body) > 1024 || blocked != nil && blocked(cue.row) {
+		if cue.End <= at || len(cue.Body) > 1024 || blocked != nil && blocked(cue.Row) {
 			continue
 		}
-		key := cue.measureKey()
+		key := measureKey(cue)
 		if _, ok := seen[key]; ok {
 			continue
 		}
@@ -114,7 +116,7 @@ func startMeasureKeys(cues []danmakuCue, target time.Duration, blocked func(uint
 	return keys
 }
 
-func (w *danmakuStartWork) run(keys []commentMeasureKey, extent danmakuExtent, withinBudget func() bool) {
+func (w *danmakuStartWork) run(keys []danmaku.MeasureKey, extent danmakuExtent, withinBudget func() bool) {
 	for _, key := range keys {
 		if w.cancelled.Load() || !withinBudget() {
 			return
@@ -123,7 +125,7 @@ func (w *danmakuStartWork) run(keys []commentMeasureKey, extent danmakuExtent, w
 		if w.cancelled.Load() {
 			return
 		}
-		if m.width > 0 && m.width < 1e6 && m.height > 0 && m.height < 1e6 {
+		if m.Width > 0 && m.Width < 1e6 && m.Height > 0 && m.Height < 1e6 {
 			i := w.published.Load()
 			w.items[i] = danmakuStartItem{key, m}
 			w.progressAt.Store(int64(time.Since(w.started)))
@@ -226,12 +228,12 @@ func (w *danmakuStartWork) reusable(view danmakuStartView, generation uint64, ta
 	return !w.cancelled.Load() && current >= target-startMetricsWindow && current <= target+startMetricsWindow
 }
 
-func (w *danmakuStartWork) snapshot() map[commentMeasureKey]commentMeasure {
+func (w *danmakuStartWork) snapshot() map[danmaku.MeasureKey]danmaku.Metrics {
 	count := w.published.Load()
 	if count == 0 || w.cancelled.Load() {
 		return nil
 	}
-	out := make(map[commentMeasureKey]commentMeasure, count)
+	out := make(map[danmaku.MeasureKey]danmaku.Metrics, count)
 	for _, item := range w.items[:count] {
 		out[item.key] = item.extent
 	}
