@@ -102,9 +102,9 @@ func (n *nativePlayer) filterCommentNG(blocked map[commentAuthor]bool) {
 		n.filteredCues, n.comments = filtered, filtered
 	}
 	if !n.showComments || len(n.comments) == 0 {
-		n.danmaku.invalidateLayout()
+		n.danmaku.InvalidateLayout()
 	} else {
-		n.danmaku.rebuildLanes()
+		n.danmaku.Refilter()
 	}
 	n.follow.positioned = false
 }

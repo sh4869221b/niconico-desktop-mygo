@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sh4869221b/niconico-mygo-shared/danmaku"
 	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
@@ -26,57 +27,6 @@ func TestDanmakuCommands(t *testing.T) {
 	} {
 		if got := danmaku.ParseStyle(strings.Fields(tc.command)); got != tc.want {
 			t.Errorf("%q: got %+v, want %+v", tc.command, got, tc.want)
-		}
-	}
-}
-
-func TestDanmakuScrollAvoidsOvertake(t *testing.T) {
-	var l commentLanes
-	l.reset(360)
-	a := commentBox{start: 0, end: danmaku.ScrollLifetime, width: 64, height: 26}
-	b := commentBox{start: 800, end: 800 + danmaku.ScrollLifetime, width: 350, height: 26}
-	y := l.place(a, danmaku.Scroll, 640, 360)
-	if b.x(b.start, 640) <= a.x(b.start, 640)+a.width {
-		t.Fatal("test setup: no initial gap")
-	}
-	if b.x(a.end, 640) >= 4 {
-		t.Fatal("test setup: does not overtake")
-	}
-	if got := l.place(b, danmaku.Scroll, 640, 360); got < y+a.height {
-		t.Fatalf("catch-up in same lane: y=%v", got)
-	}
-	c := commentBox{start: 1800, end: 1800 + danmaku.ScrollLifetime, width: 50, height: 26}
-	if got := l.place(c, danmaku.Scroll, 640, 360); got != y {
-		t.Fatalf("available first lane not reused: y=%v", got)
-	}
-	if a.x(a.start, 640) != 640 || a.x(a.end, 640) != -a.width {
-		t.Fatal("wrong timeline endpoints")
-	}
-}
-
-func TestDanmakuFixedStackAndSaturation(t *testing.T) {
-	var l commentLanes
-	l.reset(360)
-	a := commentBox{start: 0, end: danmaku.FixedLifetime, width: 85, height: 30}
-	top := l.place(a, danmaku.Top, 640, 360)
-	bottom := l.place(a, danmaku.Bottom, 640, 360)
-	if top != 0 || bottom != 330 {
-		t.Fatalf("fixed anchors top=%v bottom=%v", top, bottom)
-	}
-	if got := l.place(a, danmaku.Top, 640, 360); got < a.height {
-		t.Fatalf("fixed overlap y=%v", got)
-	}
-	if got := l.place(a, danmaku.Bottom, 640, 360); got+a.height > bottom {
-		t.Fatalf("fixed overlap y=%v", got)
-	}
-	last := a
-	last.start, last.end = a.end, a.end+danmaku.FixedLifetime
-	if got := l.place(last, danmaku.Bottom, 640, 360); got != bottom {
-		t.Fatalf("expired fixed lane not reused: y=%v", got)
-	}
-	for range 100 {
-		if got := l.place(last, danmaku.Bottom, 640, 360); got < 0 || got+last.height > 360 {
-			t.Fatalf("overflow clipped y=%v", got)
 		}
 	}
 }
@@ -176,39 +126,6 @@ func TestDanmakuTextKeepsOutlineAndClip(t *testing.T) {
 	}
 }
 
-// Exhaust every pattern of holes in a short lane, including end-of-array
-// fits. First-fit and the fallback offset are observable on a saturated video.
-func TestDanmakuFirstFreeRun(t *testing.T) {
-	const rows = 8
-	for mask := 0; mask < 1<<rows; mask++ {
-		for slots := 2; slots <= rows; slots++ {
-			var lanes commentLanes
-			lanes.reset(16)
-			for k := range lanes.rows[danmaku.Top] {
-				if mask&(1<<k) != 0 {
-					lanes.rows[danmaku.Top][k].end = 100
-				}
-			}
-			want := -1
-			for i := 0; i+slots <= rows; i++ {
-				if mask&(((1<<slots)-1)<<i) == 0 {
-					want = i
-					break
-				}
-			}
-			box := commentBox{start: 0, end: 100, width: 16, height: float32(slots*2 - 2)}
-			y := lanes.place(box, danmaku.Top, 64, 16)
-			if want < 0 {
-				if lanes.overflow[danmaku.Top] != 1 || y != 0 {
-					t.Fatalf("mask %08b, slots %d: missing overflow", mask, slots)
-				}
-			} else if y != float32(want*2) || lanes.overflow[danmaku.Top] != 0 {
-				t.Fatalf("mask %08b, slots %d: got y=%v, want %d", mask, slots, y, want*2)
-			}
-		}
-	}
-}
-
 func TestDanmakuMergePreservesStableTies(t *testing.T) {
 	for _, reverse := range []bool{false, true} {
 		var rows []timedComment
@@ -271,61 +188,27 @@ func TestSharedDanmakuExtentMatchesShapedText(t *testing.T) {
 	}
 }
 
-// A rounded estimate alone can be one millisecond early or late.
-// Include exact ties, fractional widths and the largest valid timestamp.
-func TestDanmakuLaneEntryMatchesPosition(t *testing.T) {
-	for _, width := range []float32{10, 640, 853.375, 1920, 3840} {
-		for _, gap := range []float32{4, 12, 18.75, 72} {
-			for _, w := range []float32{0.25, 52, 64, 317.625, 640, 1920, 24448.5} {
-				c := commentBox{start: 86_399_000, end: 86_399_000 + danmaku.ScrollLifetime, width: w}
-				at := c.enteredAt(width, gap)
-				for ms := c.start; ms < c.end; ms++ {
-					if (ms < at) != (c.x(ms, width)+w+gap > width) {
-						t.Fatalf("width %g, gap %g, text %g at %d, entered %d", width, gap, w, ms, at)
-					}
-				}
-			}
-		}
-	}
+type drawnComment = danmaku.Label
+
+const (
+	danmakuMeasuresPerFrame = danmaku.MeasuresPerFrame
+	danmakuPreparedLimit    = danmaku.PreparedLimit
+	danmakuScanLimit        = danmaku.ScanLimit
+	danmakuLookaheadMS      = danmaku.LookaheadMS
+)
+
+func (d *danmakuOverlay) draw(c *ui.Context, r ui.Rect, cues []danmaku.Cue, ms int64) {
+	d.Draw(c, r, cues, ms, nil)
 }
 
-// Compare to the original two position tests on each row independently.
-// Varying heights split existing spans on both sides of the inserted box.
-func TestDanmakuLaneSpans(t *testing.T) {
-	const w, h = float32(853.375), float32(480)
-	gap := max(4, h/30)
-	var lanes commentLanes
-	for _, step := range []int64{0, 10, 25, 167, 473} {
-		lanes.reset(h)
-		rows := make([]commentBox, len(lanes.rows[danmaku.Scroll]))
-		overflow := 0
-		for i := range 3400 {
-			at := int64(i)*step - 1000
-			c := commentBox{start: at, end: at + danmaku.ScrollLifetime, width: float32(1+i*157%9600) / 8, height: float32(5 + i*17%95)}
-			n := min(len(rows), max(1, int((c.height+2+lanes.rowHeight-0.001)/lanes.rowHeight)))
-			first, free := 0, 0
-			for _, prev := range rows {
-				if prev.end > at && (prev.x(at, w)+prev.width+gap > w || prev.x(prev.end, w)+prev.width+gap > c.x(prev.end, w)) {
-					first += free + 1
-					free = 0
-					continue
-				}
-				if free++; free == n {
-					break
-				}
-			}
-			if free < n {
-				first = (overflow % (len(rows) / n)) * n
-				overflow++
-			} else {
-				for k := first; k < first+n; k++ {
-					rows[k] = c
-				}
-			}
-			got := lanes.place(c, danmaku.Scroll, w, h)
-			if got != float32(first)*lanes.rowHeight || lanes.overflow[danmaku.Scroll] != overflow {
-				t.Fatalf("step %d item %d: y=%g, want row %d, overflow %d, want %d", step, i, got, first, lanes.overflow[danmaku.Scroll], overflow)
-			}
-		}
-	}
+func (d *danmakuOverlay) prepareFrame(r ui.Rect, scale float32, cues []danmaku.Cue, ms int64, frame time.Time, rev uint64) {
+	d.PrepareFrame(r, scale, cues, ms, frame, rev, nil)
+}
+
+func (d *danmakuOverlay) prepareUpcoming(cues []danmaku.Cue, ms int64, budget func() bool) {
+	d.PrepareUpcoming(cues, ms, budget, nil)
+}
+
+func sharedDanmakuExtent(body string, font ui.Font, width float32, centered bool) (float32, float32) {
+	return ui.MeasureTextExtent(body, font, width, centered)
 }

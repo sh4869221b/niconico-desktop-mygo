@@ -44,7 +44,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           go mod verify
       - name: Test
-        run: go test -mod=readonly ./... github.com/sh4869221b/niconico-mygo-shared/mygo/internal/windows github.com/sh4869221b/niconico-mygo-shared/mygo/ui github.com/sh4869221b/niconico-mygo-shared/mygo/internal/text github.com/sh4869221b/niconico-mygo-shared/mygo/internal/gpu github.com/sh4869221b/niconico-mygo-shared/mygo/internal/scene
+        run: go test -mod=readonly ./... github.com/sh4869221b/niconico-mygo-shared/danmaku github.com/sh4869221b/niconico-mygo-shared/mygo/internal/windows github.com/sh4869221b/niconico-mygo-shared/mygo/ui github.com/sh4869221b/niconico-mygo-shared/mygo/internal/text github.com/sh4869221b/niconico-mygo-shared/mygo/internal/gpu github.com/sh4869221b/niconico-mygo-shared/mygo/internal/scene
       - name: Test player media bridge
         run: node --test player_web.test.cjs
       - name: Test Media Foundation

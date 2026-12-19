@@ -49,9 +49,9 @@ func BenchmarkCommentPreparation(b *testing.B) {
 		})
 	}
 	b.Run("WarmLookahead", func(b *testing.B) {
-		d := danmakuOverlay{measures: make(map[danmaku.MeasureKey]danmaku.Metrics)}
+		d := danmakuOverlay{Overlay: danmaku.Overlay{Measures: make(map[danmaku.MeasureKey]danmaku.Metrics)}}
 		for _, cue := range cues {
-			d.measures[measureKey(cue)] = danmaku.Metrics{}
+			d.Measures[measureKey(cue)] = danmaku.Metrics{}
 		}
 		for b.Loop() {
 			d.prepareUpcoming(cues[300:], 0, func() bool { return true })

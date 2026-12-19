@@ -113,15 +113,15 @@ func TestDanmakuMixedTimeline(t *testing.T) {
 				}
 				view.Frame()
 				layout := sha256.New()
-				for _, q := range n.danmaku.active {
-					x := (r.W - q.width) / 2
-					if q.style.Position == danmaku.Scroll {
-						x = q.x(ms, r.W)
+				for _, q := range n.danmaku.Active {
+					x := (r.W - q.Width) / 2
+					if q.Style.Position == danmaku.Scroll {
+						x = q.X(ms, r.W)
 					}
 					// Keep the pre-migration wire format independent of Go field names.
-					fmt.Fprintf(layout, "%q %d %d %x %x %x %x %x {position:%d size:%v rgb:%d}\n", q.body, q.start, q.end,
-						math.Float32bits(q.width), math.Float32bits(q.height), math.Float32bits(x),
-						math.Float32bits(q.y), math.Float32bits(q.fontSize), q.style.Position, q.style.Size, q.style.RGB)
+					fmt.Fprintf(layout, "%q %d %d %x %x %x %x %x {position:%d size:%v rgb:%d}\n", q.Body, q.Start, q.End,
+						math.Float32bits(q.Width), math.Float32bits(q.Height), math.Float32bits(x),
+						math.Float32bits(q.Y), math.Float32bits(q.FontSize), q.Style.Position, q.Style.Size, q.Style.RGB)
 				}
 				frame := view.LastTestScene()
 				// Keep glyph order and device geometry independent of texture
@@ -148,7 +148,7 @@ func TestDanmakuMixedTimeline(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Logf("mixed=%d frame=%d at=%d active=%d layout=%x glyphs=%d geom=%x mask=%dx%d color=%dx%d rgb=%x texels=%x pixels=%x",
-					seed, f, ms, len(n.danmaku.active), layout.Sum(nil), len(glyphs), geom.Sum(nil), frame.MaskAtlas.W, frame.MaskAtlas.H,
+					seed, f, ms, len(n.danmaku.Active), layout.Sum(nil), len(glyphs), geom.Sum(nil), frame.MaskAtlas.W, frame.MaskAtlas.H,
 					frame.ColorAtlas.W, frame.ColorAtlas.H, colors.Sum(nil), texels.Sum(nil), sha256.Sum256(view.Image().Pix))
 			}
 		})

@@ -77,7 +77,7 @@ func TestDanmakuPlaybackHeap(t *testing.T) {
 			for i := 0; i <= 300; i++ {
 				rec.Frame(time.Duration(i) * time.Second / 60)
 				if i > 0 {
-					active += len(n.danmaku.active)
+					active += len(n.danmaku.Active)
 				}
 				if i%30 == 0 {
 					beforeGC = max(beforeGC, delta())
@@ -129,11 +129,11 @@ func TestDanmakuD3D11(t *testing.T) {
 				}
 				read[i] = now() - start
 				if i != 0 {
-					active += len(n.danmaku.active)
+					active += len(n.danmaku.Active)
 				}
 				// Preserve frame boundaries, workload and texture dimensions,
 				// including in the comparison using natural atlas placements.
-				header := [...]uint32{uint32(i), uint32(len(n.danmaku.active)), uint32(len(frame.Glyphs)),
+				header := [...]uint32{uint32(i), uint32(len(n.danmaku.Active)), uint32(len(frame.Glyphs)),
 					uint32(frame.MaskAtlas.W), uint32(frame.MaskAtlas.H), uint32(frame.ColorAtlas.W), uint32(frame.ColorAtlas.H)}
 				if err := binary.Write(source, binary.LittleEndian, header); err != nil {
 					t.Fatal(err)

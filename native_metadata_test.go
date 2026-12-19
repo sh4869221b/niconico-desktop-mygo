@@ -250,9 +250,9 @@ func TestNativeCommentBurstFromPlayerToggle(t *testing.T) {
 			view.Frame()
 			if requests() != 1 || !n.stream.Paused() || n.stream.Position() != 0 ||
 				len(n.commentRows) != nativeCommentLimit || len(n.comments) != nativeCommentLimit ||
-				len(n.danmaku.active) != 133 {
+				len(n.danmaku.Active) != 133 {
 				t.Fatalf("%s: requests=%d rows=%d cues=%d active=%d at %v", toggle, requests(),
-					len(n.commentRows), len(n.comments), len(n.danmaku.active), n.stream.Position())
+					len(n.commentRows), len(n.comments), len(n.danmaku.Active), n.stream.Position())
 			}
 		}
 		if n.allComments[0].Commands != nil || n.allComments[0].Body != "弾幕テスト 0000！\n　歌詞" ||
@@ -266,16 +266,16 @@ func TestNativeCommentBurstFromPlayerToggle(t *testing.T) {
 			pump()
 			view.Frame()
 			if n.showComments != visible || !n.stream.Paused() || n.stream.Position() != 0 ||
-				requests() != 1 || len(n.danmaku.active) != 133 || len(n.danmaku.layouts) != 133 {
+				requests() != 1 || len(n.danmaku.Active) != 133 || len(n.danmaku.Layouts) != 133 {
 				t.Fatal("toggling the overlay disturbed paused playback or reloaded comments")
 			}
-			for i, layout := range n.danmaku.layouts {
-				item := n.danmaku.active[i]
+			for i, layout := range n.danmaku.Layouts {
+				item := n.danmaku.Active[i]
 				// A moving cue exactly at its start is still to the
 				// right of the viewport and needs no painted layout.
-				painted := visible && (item.style.Position != danmaku.Scroll || item.start < 0)
+				painted := visible && (item.Style.Position != danmaku.Scroll || item.Start < 0)
 				if !visible && layout != (ui.LabelLayout{}) || painted && layout == (ui.LabelLayout{}) {
-					t.Fatalf("unexpected layout at index %d, visible=%t, start=%d", i, visible, item.start)
+					t.Fatalf("unexpected layout at index %d, visible=%t, start=%d", i, visible, item.Start)
 				}
 			}
 		}

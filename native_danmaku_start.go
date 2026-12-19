@@ -73,18 +73,7 @@ type danmakuStartWork struct {
 	last  time.Duration
 }
 
-type danmakuStartBatch struct {
-	entries   map[danmaku.MeasureKey]danmaku.Metrics
-	throughMS int64
-}
-
-func (b *danmakuStartBatch) lookup(cue danmaku.Cue, key danmaku.MeasureKey) (danmaku.Metrics, bool) {
-	if b == nil || cue.Start > b.throughMS {
-		return danmaku.Metrics{}, false
-	}
-	m, ok := b.entries[key]
-	return m, ok
-}
+type danmakuStartBatch = danmaku.StartMetrics
 
 func startMeasureKeys(cues []danmaku.Cue, target time.Duration, blocked func(uint16) bool) []danmaku.MeasureKey {
 	at := target.Milliseconds()
@@ -206,7 +195,7 @@ func (n *nativePlayer) useStartMetrics(view danmakuStartView, current time.Durat
 			n.cancelStartMetrics()
 			return nil
 		}
-		w.batch = &danmakuStartBatch{entries: entries, throughMS: end.Milliseconds()}
+		w.batch = &danmakuStartBatch{Entries: entries, ThroughMS: end.Milliseconds()}
 		w.cancelled.Store(true)
 	}
 	w.last = current
@@ -260,7 +249,7 @@ func (n *nativePlayer) holdStartPicture(width, height int) bool {
 		n.stagedComments != w.source || !n.stream.Playing() || !ui.CanMeasureSystemTextApart() {
 		return false
 	}
-	actual := startView(n.startViewport, width, height, w.view.scale, n.danmaku.fontSize)
+	actual := startView(n.startViewport, width, height, w.view.scale, danmakuFontSize(n.danmaku.FontSize))
 	if !w.reusable(actual, n.commentGeneration, n.startTarget, n.startTarget) {
 		return false
 	}

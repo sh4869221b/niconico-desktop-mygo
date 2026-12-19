@@ -343,8 +343,8 @@ func TestNativePlayerCommentMenuRemovesActiveAuthorAndRestores(t *testing.T) {
 	if err := view.Click("一時停止"); err != nil {
 		t.Fatal(err)
 	}
-	if len(n.danmaku.active) != 4 {
-		t.Fatalf("active comments before NG: %d", len(n.danmaku.active))
+	if len(n.danmaku.Active) != 4 {
+		t.Fatalf("active comments before NG: %d", len(n.danmaku.Active))
 	}
 	if len(n.filteredCues) != 0 || &n.comments[0] != &n.allCues[0] {
 		t.Fatal("the unfiltered overlay duplicated the source cue array")
@@ -363,9 +363,9 @@ func TestNativePlayerCommentMenuRemovesActiveAuthorAndRestores(t *testing.T) {
 		t.Fatal(err)
 	}
 	view.Frame()
-	if !slices.Equal(n.commentRows, []int{2, 3}) || len(n.danmaku.active) != 2 ||
-		slices.ContainsFunc(n.danmaku.active, func(c drawnComment) bool { return c.style.RGB == 0xff0000 }) {
-		t.Fatalf("NG did not update list and active overlay: %v / %v", n.commentRows, n.danmaku.active)
+	if !slices.Equal(n.commentRows, []int{2, 3}) || len(n.danmaku.Active) != 2 ||
+		slices.ContainsFunc(n.danmaku.Active, func(c drawnComment) bool { return c.Style.RGB == 0xff0000 }) {
+		t.Fatalf("NG did not update list and active overlay: %v / %v", n.commentRows, n.danmaku.Active)
 	}
 	if slices.Contains(view.Texts(), "NG対象") {
 		t.Fatal("blocked row is still displayed")
@@ -377,7 +377,7 @@ func TestNativePlayerCommentMenuRemovesActiveAuthorAndRestores(t *testing.T) {
 		t.Fatal(err)
 	}
 	view.Frame()
-	if len(n.commentRows) != 4 || len(n.danmaku.active) != 4 || b.commentNG.blocked[author] {
+	if len(n.commentRows) != 4 || len(n.danmaku.Active) != 4 || b.commentNG.blocked[author] {
 		t.Fatal("NG removal did not restore the list and currently active comments")
 	}
 	if n.filteredCues != nil || &n.comments[0] != &n.allCues[0] || !slices.Equal(n.allCues, original) {
@@ -438,8 +438,8 @@ func TestPlayerDanmakuControls(t *testing.T) {
 	view.SetSize(580, 460)
 	view.Frame()
 	r := n.commentViewport
-	if want := danmaku.Bounds(r, playback.VideoBounds(r, 40, 30)); n.danmaku.width != want.W || n.danmaku.height != want.H || !hasRed() {
-		t.Fatalf("resized overlay %.1fx%.1f, want %+v", n.danmaku.width, n.danmaku.height, want)
+	if want := danmaku.Bounds(r, playback.VideoBounds(r, 40, 30)); n.danmaku.Width != want.W || n.danmaku.Height != want.H || !hasRed() {
+		t.Fatalf("resized overlay %.1fx%.1f, want %+v", n.danmaku.Width, n.danmaku.Height, want)
 	}
 	stream.Seek(6 * time.Second)
 	view.Frame()

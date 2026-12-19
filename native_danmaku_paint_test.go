@@ -25,29 +25,29 @@ func TestDanmakuHeldLayoutsExpireWithLabels(t *testing.T) {
 	}, ui.RecorderOptions{Width: 640, Height: 360})
 	defer rec.Close()
 	rec.Frame(0)
-	old := d.layouts
+	old := d.Layouts
 	if len(old) != 3 || slices.Contains(old, ui.LabelLayout{}) {
 		t.Fatal("missing active layouts")
 	}
 	last := old[2]
 	ms = 3000
 	rec.Frame(time.Second)
-	if len(d.layouts) != 1 || d.active[0].body != "残る" || d.layouts[0] != last ||
+	if len(d.Layouts) != 1 || d.Active[0].Body != "残る" || d.Layouts[0] != last ||
 		old[1] != (ui.LabelLayout{}) || old[2] != (ui.LabelLayout{}) {
 		t.Fatal("compaction lost a visible layout or held expired labels")
 	}
-	d.invalidateLayout()
+	d.InvalidateLayout()
 	if old[0] != (ui.LabelLayout{}) {
 		t.Fatal("invalidated layout retained")
 	}
 	ms = 1500
 	rec.Frame(2 * time.Second)
-	if len(d.layouts) != 3 || slices.Contains(d.layouts, ui.LabelLayout{}) {
+	if len(d.Layouts) != 3 || slices.Contains(d.Layouts, ui.LabelLayout{}) {
 		t.Fatal("did not restore layouts on seek")
 	}
 	ms = 4300
 	rec.Frame(3 * time.Second)
-	if len(d.layouts) != 0 || len(d.active) != 0 {
+	if len(d.Layouts) != 0 || len(d.Active) != 0 {
 		t.Fatal("labels remained after all cues expired")
 	}
 }
@@ -58,11 +58,11 @@ func TestDanmakuBurstGrowsForAdmittedLabelsOnly(t *testing.T) {
 		cues[i] = danmaku.Cue{Body: "123弾", Start: int64(i), End: int64(i + 70)}
 	}
 	var d danmakuOverlay
-	hint := d.reserveBurst(cues, 99)
-	if hint != 70*4*2 || len(d.active) != 0 || len(d.layouts) != 0 || cap(d.active) < 70 || cap(d.layouts) < 70 {
+	hint := d.ReserveBurst(cues, 99)
+	if hint != 70*4*2 || len(d.Active) != 0 || len(d.Layouts) != 0 || cap(d.Active) < 70 || cap(d.Layouts) < 70 {
 		t.Fatal("expected storage for the 70 live labels")
 	}
-	if d.reserveBurst(cues, 0) != 0 || d.reserveBurst(cues, 500) != 0 {
+	if d.ReserveBurst(cues, 0) != 0 || d.ReserveBurst(cues, 500) != 0 {
 		t.Fatal("reserved for a single cue or expired burst")
 	}
 }
@@ -89,26 +89,26 @@ func TestDanmakuLargeRebuildUsesOriginalRows(t *testing.T) {
 	}, ui.RecorderOptions{Width: 640, Height: 360})
 	defer rec.Close()
 	rec.Frame(0)
-	if len(d.active) != len(rows) || slices.Contains(d.layouts, ui.LabelLayout{}) {
+	if len(d.Active) != len(rows) || slices.Contains(d.Layouts, ui.LabelLayout{}) {
 		t.Fatal("missing initial layouts")
 	}
 	held := make([]ui.LabelLayout, len(rows))
-	for i, item := range d.active {
-		held[item.row] = d.layouts[i]
+	for i, item := range d.Active {
+		held[item.Row] = d.Layouts[i]
 	}
 	ms = 500
 	n.applyCommentNG(map[commentAuthor]bool{block: true})
 	rec.Frame(time.Second)
-	if len(d.active) != len(n.commentRows) || len(d.active) == len(rows) {
+	if len(d.Active) != len(n.commentRows) || len(d.Active) == len(rows) {
 		t.Fatal("NG did not filter the active burst")
 	}
-	for i, item := range d.active {
-		if rows[item.row].author == block || rows[item.row].Body != item.body || d.layouts[i] != held[item.row] {
-			t.Fatalf("wrong layout or author at %d, row %d", i, item.row)
+	for i, item := range d.Active {
+		if rows[item.Row].author == block || rows[item.Row].Body != item.Body || d.Layouts[i] != held[item.Row] {
+			t.Fatalf("wrong layout or author at %d, row %d", i, item.Row)
 		}
 	}
 	n.applyCommentNG(map[commentAuthor]bool{block: true, {ID: "b"}: true})
-	for _, layout := range d.layouts {
+	for _, layout := range d.Layouts {
 		if layout != (ui.LabelLayout{}) {
 			t.Fatal("kept layouts after blocking all comments")
 		}
@@ -197,16 +197,16 @@ func drawDanmakuElements(ctx *ui.Context, r ui.Rect, d *danmakuOverlay, ms int64
 	// includes both sides of the outline, so double the old outward offset.
 	stroke := 2 * max(1, r.H/280)
 	ui.Box(ctx).Absolute().Left(r.X).Top(r.Y).Size(r.W, r.H).Clip().IgnoreInput(true).AccessHidden(true).Children(func() {
-		for i := range d.active {
-			item := &d.active[i]
-			x := (r.W - item.width) / 2
-			if item.style.Position == danmaku.Scroll {
-				x = item.x(ms, r.W)
+		for i := range d.Active {
+			item := &d.Active[i]
+			x := (r.W - item.Width) / 2
+			if item.Style.Position == danmaku.Scroll {
+				x = item.X(ms, r.W)
 			}
-			if x >= r.W || x+item.width <= 0 {
+			if x >= r.W || x+item.Width <= 0 {
 				continue
 			}
-			rgb := item.style.RGB
+			rgb := item.Style.RGB
 			color := ui.RGB(uint8(rgb>>16), uint8(rgb>>8), uint8(rgb))
 			border := ui.RGB(0, 0, 0)
 			if rgb == 0 {
@@ -214,12 +214,40 @@ func drawDanmakuElements(ctx *ui.Context, r ui.Rect, d *danmakuOverlay, ms int64
 			}
 			// Reuse the box measured for lane placement so moving the label
 			// does not ask layout for its natural height again.
-			label := ui.Text(ctx, item.body).Absolute().Left(x).Top(item.y).Size(item.width+0.5, item.height).
-				Font("Arial").FontSize(item.fontSize).FontWeight(700).Lang("ja").LineHeight(1.15).
+			label := ui.Text(ctx, item.Body).Absolute().Left(x).Top(item.Y).Size(item.Width+0.5, item.Height).
+				Font("Arial").FontSize(item.FontSize).FontWeight(700).Lang("ja").LineHeight(1.15).
 				NoWrap().TextColor(color).TextStroke(stroke, border).IgnoreInput(true)
-			if item.style.Position != danmaku.Scroll {
+			if item.Style.Position != danmaku.Scroll {
 				label.TextAlign(ui.Center)
 			}
 		}
 	})
+}
+
+// Swapping the blocked author reuses Desktop's filtered buffer without
+// changing its length. A reserved top caption must not survive that edit.
+func TestDanmakuRefilterFixedAcrossMoving(t *testing.T) {
+	top, bottom := commentAuthor{ID: "top"}, commentAuthor{ID: "bottom"}
+	rows := []timedComment{
+		{Body: "移動", VposMs: 1000},
+		{Body: "上\n二行", VposMs: 1000, Commands: []string{"ue"}, author: top},
+		{Body: "下", VposMs: 1000, Commands: []string{"shita"}, author: bottom},
+	}
+	n := &nativePlayer{showComments: true, allComments: rows, allCues: makeDanmakuCues(rows)}
+	rec := ui.NewRecorder(func(c *ui.Context) {
+		n.danmaku.Draw(c, ui.Rect{W: 640, H: 360}, n.comments, 2000, nil)
+	}, ui.RecorderOptions{Width: 640, Height: 360})
+	defer rec.Close()
+	for i, blocked := range []commentAuthor{bottom, top, bottom} {
+		n.applyCommentNG(map[commentAuthor]bool{blocked: true})
+		rec.Frame(time.Duration(i) * time.Millisecond)
+		active := n.danmaku.Active
+		if len(active) != 2 || active[0].Row != 0 || active[1].Row != uint16(1+i%2) {
+			t.Fatalf("unexpected rows after blocking %v: %+v", blocked, active)
+		}
+		moving, fixed := active[0], active[1]
+		if blocked == bottom && moving.Y < fixed.Y+fixed.Height || blocked == top && moving.Y+moving.Height > fixed.Y {
+			t.Fatalf("moving and fixed labels overlap: %+v", active)
+		}
+	}
 }

@@ -47,7 +47,7 @@ func TestDanmakuFontSizePreferences(t *testing.T) {
 func TestDanmakuRelativeFontSizes(t *testing.T) {
 	for _, base := range []danmakuFontSize{0, 13, 26, 39, 53} {
 		for _, height := range []float32{60, 180, 360, 540} {
-			d := danmakuOverlay{width: 1200, height: height}
+			d := danmakuOverlay{Overlay: danmaku.Overlay{Width: 1200, Height: height}}
 			d.setFontSize(base)
 			logical := float32(base)
 			if base == 0 {
@@ -58,7 +58,7 @@ func TestDanmakuRelativeFontSizes(t *testing.T) {
 				old     float32
 			}{{"", 26}, {"medium big", 26}, {"small", 15}, {"big", 38}, {"ue big small", 38}, {"shita small big", 15}} {
 				style := danmaku.ParseStyle(strings.Fields(tc.command))
-				got := d.measure(danmaku.Cue{Body: "TEST", Style: style})
+				got := d.MeasureCue(danmaku.Cue{Body: "TEST", Style: style})
 				want := max(float32(6), tc.old*logical/26*height/360)
 				if math.Abs(float64(got.FontSize-want)) > 0.0001 {
 					t.Fatalf("standard %d, height %g, %q: font size %g, want %g", base, height, tc.command, got.FontSize, want)
@@ -122,10 +122,10 @@ func TestDanmakuFontSizeFromSettings(t *testing.T) {
 	if a, ok := settings.Access(sizeLabel); !ok || a.Value != "26" {
 		t.Fatalf("initial size input: %+v, found=%v", a, ok)
 	}
-	if len(n.danmaku.active) != 2 {
-		t.Fatalf("initial active cues: %v", n.danmaku.active)
+	if len(n.danmaku.Active) != 2 {
+		t.Fatalf("initial active cues: %v", n.danmaku.Active)
 	}
-	original := slices.Clone(n.danmaku.active)
+	original := slices.Clone(n.danmaku.Active)
 	pixels := slices.Clone(view.Image().Pix)
 	current := stream.Position()
 	for _, bad := range []string{"", "abc", "11", "73", "20.5"} {
@@ -139,35 +139,35 @@ func TestDanmakuFontSizeFromSettings(t *testing.T) {
 		}
 	}
 	d := &n.danmaku
-	d.prepareUpcoming(cues, d.last, func() bool { return true })
+	d.prepareUpcoming(cues, d.Last, func() bool { return true })
 	future := measureKey(cues[2])
-	prepared, ok := d.prewarm.prepared[future]
+	prepared, ok := d.Prewarm.Prepared[future]
 	if !ok {
 		t.Fatal("missing old size in the speculative cache")
 	}
-	oldRevision := d.prewarm.revision
+	oldRevision := d.Prewarm.Revision
 	enter("39")
-	if d.fontSize.effective() != 26 || d.prewarm.revision != oldRevision || !slices.Equal(d.active, original) {
+	if danmaku.EffectiveFontSize(d.FontSize) != 26 || d.Prewarm.Revision != oldRevision || !slices.Equal(d.Active, original) {
 		t.Fatal("editing the size changed the overlay before confirmation")
 	}
 	click(applyLabel)
-	if !d.layoutDirty || len(d.measures) != 0 || len(d.prewarm.prepared) != 0 {
+	if !d.LayoutDirty || len(d.Measures) != 0 || len(d.Prewarm.Prepared) != 0 {
 		t.Fatal("confirmed size did not invalidate lane placement and both measurement caches")
 	}
 	view.Frame()
 	if !stream.Paused() || stream.Position() != current || n.stream != stream || n.quality != qualityHigh || n.follow != follow {
 		t.Fatal("applying size disturbed playback or comment-list follow")
 	}
-	if len(d.active) != len(original) || d.active[0].height <= original[0].height || d.active[1].y <= original[1].y ||
-		d.active[0].start != original[0].start || d.active[1].end != original[1].end || bytes.Equal(pixels, view.Image().Pix) {
-		t.Fatalf("active text and lanes did not resize at current position: %v", d.active)
+	if len(d.Active) != len(original) || d.Active[0].Height <= original[0].Height || d.Active[1].Y <= original[1].Y ||
+		d.Active[0].Start != original[0].Start || d.Active[1].End != original[1].End || bytes.Equal(pixels, view.Image().Pix) {
+		t.Fatalf("active text and lanes did not resize at current position: %v", d.Active)
 	}
-	d.prepareFrame(ui.Rect{W: d.width, H: d.height}, d.prewarm.scale, cues, d.last, time.Unix(2, 0), oldRevision)
-	if len(d.prewarm.prepared) != 0 {
+	d.prepareFrame(ui.Rect{W: d.Width, H: d.Height}, d.Prewarm.Scale, cues, d.Last, time.Unix(2, 0), oldRevision)
+	if len(d.Prewarm.Prepared) != 0 {
 		t.Fatal("stale paint callback repopulated cache")
 	}
-	d.prepareUpcoming(cues, d.last, func() bool { return true })
-	if got := d.prewarm.prepared[future]; got.FontSize <= prepared.FontSize {
+	d.prepareUpcoming(cues, d.Last, func() bool { return true })
+	if got := d.Prewarm.Prepared[future]; got.FontSize <= prepared.FontSize {
 		t.Fatalf("upcoming glyph still uses old measurement: %v vs %v", got, prepared)
 	}
 	prefs, err := loadPlayback(b.playbackPath)
@@ -179,12 +179,12 @@ func TestDanmakuFontSizeFromSettings(t *testing.T) {
 	if a, ok := reopened.Access(sizeLabel); !ok || a.Value != "39" {
 		t.Fatalf("reopened size input: %+v", a)
 	}
-	large := slices.Clone(d.active)
+	large := slices.Clone(d.Active)
 	enter("13")
 	settings.Key(0, ui.KeyEnter)
 	view.Frame()
-	if len(d.active) != 2 || d.active[0].width >= original[0].width || d.active[1].fontSize >= large[1].fontSize || d.active[1].y >= original[1].y {
-		t.Fatalf("smaller size not applied: %v", d.active)
+	if len(d.Active) != 2 || d.Active[0].Width >= original[0].Width || d.Active[1].FontSize >= large[1].FontSize || d.Active[1].Y >= original[1].Y {
+		t.Fatalf("smaller size not applied: %v", d.Active)
 	}
 	stream.Play()
 	click(resetLabel)
@@ -195,7 +195,7 @@ func TestDanmakuFontSizeFromSettings(t *testing.T) {
 	stream.Pause()
 	stream.Seek(current)
 	view.Frame()
-	if !slices.Equal(d.active, original) || !bytes.Equal(view.Image().Pix, pixels) {
+	if !slices.Equal(d.Active, original) || !bytes.Equal(view.Image().Pix, pixels) {
 		t.Fatal("default did not restore original lanes and pixels")
 	}
 	if a, ok := settings.Access(sizeLabel); !ok || a.Value != "26" {

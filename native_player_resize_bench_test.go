@@ -42,18 +42,18 @@ func BenchmarkNativePlayerHorizontalResize(b *testing.B) {
 			v.Frame()
 			v.SetSize(1015, 640)
 			v.Frame()
-			wide, h := n.danmaku.width, n.danmaku.height
+			wide, h := n.danmaku.Width, n.danmaku.Height
 			v.SetSize(930, 640)
 			v.Frame()
-			narrow := n.danmaku.width
+			narrow := n.danmaku.Width
 			visible := 0
 			for _, cue := range n.allCues {
 				if cue.Start <= 6000 && 6000 < cue.End {
 					visible++
 				}
 			}
-			if narrow >= wide || h != n.danmaku.height || visible == 0 || len(n.danmaku.active) != visible || len(n.commentRows) != len(n.allComments) {
-				b.Fatalf("invalid setup %v,%v,%v,%v; active %d rows %d", narrow, wide, h, n.danmaku.height, len(n.danmaku.active), len(n.commentRows))
+			if narrow >= wide || h != n.danmaku.Height || visible == 0 || len(n.danmaku.Active) != visible || len(n.commentRows) != len(n.allComments) {
+				b.Fatalf("invalid setup %v,%v,%v,%v; active %d rows %d", narrow, wide, h, n.danmaku.Height, len(n.danmaku.Active), len(n.commentRows))
 			}
 			times := make([]time.Duration, 0, b.N)
 			var i int
@@ -67,14 +67,14 @@ func BenchmarkNativePlayerHorizontalResize(b *testing.B) {
 				v.SetSize(w, 640)
 				v.Frame()
 				times = append(times, time.Since(start))
-				if n.danmaku.width != expectedWidth || n.danmaku.height != h || len(n.danmaku.active) != visible {
+				if n.danmaku.Width != expectedWidth || n.danmaku.Height != h || len(n.danmaku.Active) != visible {
 					b.Fatal("lost geometry")
 				}
 				i++
 			}
 			slices.Sort(times)
 			b.ReportMetric(float64(times[len(times)/2])/1e6, "median-ms")
-			b.ReportMetric(float64(len(n.danmaku.active)), "active")
+			b.ReportMetric(float64(len(n.danmaku.Active)), "active")
 			b.ReportMetric(float64(narrow), "narrow-DIP")
 			b.ReportMetric(float64(wide), "wide-DIP")
 			b.ReportMetric(float64(h), "height-DIP")

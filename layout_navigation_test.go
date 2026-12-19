@@ -38,7 +38,7 @@ func TestSearchAndPanelChangesKeepPlaybackAndDanmakuRunning(t *testing.T) {
 		if b.player != p || p.native != n || n.stream != stream || !stream.Playing() {
 			t.Fatal("navigation or a layout change replaced or stopped playback")
 		}
-		if got := len(n.danmaku.active); got != wantActive {
+		if got := len(n.danmaku.Active); got != wantActive {
 			t.Fatalf("at %v got %d active comments, want %d", stream.Position(), got, wantActive)
 		}
 	}
