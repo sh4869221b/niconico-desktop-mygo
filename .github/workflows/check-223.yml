@@ -1,0 +1,65 @@
+name: Verify Desktop 223 before release
+on:
+  push:
+    branches: [verify/desktop-223-windows-96f6f5d]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            arch: amd64
+          - runner: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    env:
+      GOWORK: "off"
+      CGO_ENABLED: "0"
+      GOARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Keep only the temporary regression in the runner temp folder and verify the exact app tree
+        run: |
+          Copy-Item desktop223_windows_test.go "$env:RUNNER_TEMP/desktop223_windows_test.go"
+          git switch --detach 96f6f5d170c824d612f112cbdda5c60d424330bf
+          if ($LASTEXITCODE -or (git rev-parse HEAD) -ne '96f6f5d170c824d612f112cbdda5c60d424330bf' -or (git status --porcelain)) { throw 'Unexpected app checkout' }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify dependencies and native architecture
+        run: |
+          go version
+          if ((go env GOHOSTARCH) -ne $env:GOARCH) { throw 'Wrong host architecture' }
+          go mod download
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go mod verify
+      - name: Rehearse packaging on exact main with local version input only, no tag or upload
+        if: matrix.arch == 'amd64'
+        run: |
+          $env:GITHUB_SHA = git rev-parse HEAD
+          $env:RELEASE_TAG = 'v0.4.22'
+          $env:VERIFY_PACKAGE = 'true'
+          ./tools/releasecheck/package.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-Content SHA256SUMS.txt,DEBUG-SHA256SUMS.txt
+          Get-Content "$env:RUNNER_TEMP/mygo-package/debug/BUILD-MATCH.txt"
+      - name: Check the app playback controls, HLS relay and real Media Foundation pause and resume
+        run: |
+          $shared = go list -m -f '{{.Dir}}' github.com/sh4869221b/niconico-mygo-shared
+          $env:MP4 = Join-Path $shared 'mygo/ui/video/testdata/start-video.mp4'
+          Copy-Item "$env:RUNNER_TEMP/desktop223_windows_test.go" .
+          go test -mod=readonly -count=1 -v -run '^Test(Desktop223Resume|NativePlayerPlaybackRateControl|NativePlaybackRateRejection|RewriteHLS|HLSRelay.*)$' .
+      - name: Native decoder, buffering and clock progress on each platform
+        if: success() || failure()
+        run: go test -mod=readonly -count=1 -v github.com/sh4869221b/niconico-mygo-shared/playback github.com/sh4869221b/niconico-mygo-shared/mygo/ui/video
+      - name: Comments, layout, glyphs and hit testing
+        if: success() || failure()
+        run: go test -mod=readonly -count=1 github.com/sh4869221b/niconico-mygo-shared/comment github.com/sh4869221b/niconico-mygo-shared/commenttext github.com/sh4869221b/niconico-mygo-shared/danmaku github.com/sh4869221b/niconico-mygo-shared/mygo/internal/text github.com/sh4869221b/niconico-mygo-shared/mygo/ui
