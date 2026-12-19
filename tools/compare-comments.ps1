@@ -57,7 +57,7 @@ try {
         if ($LASTEXITCODE) { throw 'Cannot export bundled benchmark fixtures' }
         tar -xf "$tmp/fixtures.tar" -C "$tmp/base"
         if ($LASTEXITCODE) { throw 'Cannot unpack bundled fixtures' }
-        (Get-Content "$tmp/head/native_danmaku_video_test.go" -Raw).Replace($sharedEngine, $legacyEngine) |
+        (Get-Content "$tmp/head/native_danmaku_video_test.go" -Raw).Replace($sharedEngine, $legacyEngine).Replace('.danmaku.Last', '.danmaku.last').Replace('.danmaku.Active', '.danmaku.active') |
             Set-Content "$tmp/base/native_danmaku_video_test.go"
     }
     $env:GOMAXPROCS = '2'
@@ -71,6 +71,12 @@ try {
             if ($LASTEXITCODE) { throw "Cannot build $arm" }
             if ($FramesOnly) { continue }
             $legacy = Test-Path 'dependencies/mygo/go.mod'
+            # From shared v0.2.0 the private placement benchmarks live
+            # alongside the index they measure, outside the app test binary.
+            if (!$legacy -and (Select-String -Quiet -Path 'native_danmaku.go' -Pattern 'danmaku\.Overlay')) {
+                go test -mod=readonly -buildvcs=false -c -o "$tmp/placement-$arm.exe" github.com/sh4869221b/niconico-mygo-shared/danmaku
+                if ($LASTEXITCODE) { throw "Cannot build placement benchmarks for $arm" }
+            }
             $engine = if ($legacy) { $legacyEngine } else { $sharedEngine }
             go test -mod=readonly -buildvcs=false -c -o "$tmp/gpu-$arm.exe" "$engine/internal/gpu"
             if ($LASTEXITCODE) { throw "Cannot build GPU test $arm" }
@@ -239,6 +245,10 @@ try {
             if ($LASTEXITCODE) { throw "Failed comment preparation $arm" }
             & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^Benchmark(DanmakuLanes|DanmakuSeekLanes|DanmakuLyrics)$' '-test.benchtime=180ms' '-test.benchmem'
             if ($LASTEXITCODE) { throw "Failed lane comparison $arm" }
+            if (Test-Path "$tmp/placement-$arm.exe") {
+                & "$tmp/placement-$arm.exe" '-test.run' '^$' '-test.bench' '^Benchmark(DanmakuLanes|DanmakuSeekLanes)$' '-test.benchtime=180ms' '-test.benchmem'
+                if ($LASTEXITCODE) { throw "Failed shared placement comparison $arm" }
+            }
             & "$tmp/$arm.exe" '-test.run' '^$' '-test.bench' '^BenchmarkDanmakuFrame/(Moving|Unique|Long|Paused|Seek|ColdSeek)$' '-test.benchtime=250ms' '-test.benchmem'
             if ($LASTEXITCODE) { throw "Failed overlay $arm" }
             & "$tmp/gpu-$arm.exe" '-test.run' '^TestGlyphRun' '-test.bench' '^BenchmarkClippedGlyph(Runs|Start)$' '-test.benchtime=300ms' '-test.benchmem'

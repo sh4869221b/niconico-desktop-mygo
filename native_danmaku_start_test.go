@@ -120,7 +120,7 @@ func TestStartMeasuresKeepUIPlacement(t *testing.T) {
 	var cache *danmakuStartBatch
 	view := ui.NewTester(func(c *ui.Context) {
 		if selected != nil {
-			selected.drawWithStartMetrics(c, r, cues, 0, cache)
+			selected.Draw(c, r, cues, 0, cache)
 		}
 	}, 600, 360)
 	selected = &base
@@ -129,10 +129,10 @@ func TestStartMeasuresKeepUIPlacement(t *testing.T) {
 	selected = nil
 	view.Frame()
 	selected = &candidate
-	cache = &danmakuStartBatch{entries: work.snapshot(), throughMS: startMetricsWindow.Milliseconds()}
+	cache = &danmakuStartBatch{Entries: work.snapshot(), ThroughMS: startMetricsWindow.Milliseconds()}
 	view.Frame()
 	after := view.Image()
-	if len(cache.entries) != 0 || !reflect.DeepEqual(base.active, candidate.active) || !bytes.Equal(before.Pix, after.Pix) {
+	if len(cache.Entries) != 0 || !reflect.DeepEqual(base.Active, candidate.Active) || !bytes.Equal(before.Pix, after.Pix) {
 		t.Fatal("prepared dimensions changed placement, counts or pixels")
 	}
 }
@@ -176,7 +176,7 @@ func TestStartMetricsSurviveUntilLaterOpeningFrames(t *testing.T) {
 	var ms int64
 	view := ui.NewTester(func(c *ui.Context) {
 		if selected != nil {
-			selected.drawWithStartMetrics(c, r, cues, ms, start)
+			selected.Draw(c, r, cues, ms, start)
 		}
 	}, 600, 360)
 	for i, at := range []int64{0, 100, 167, 192} {
@@ -194,17 +194,17 @@ func TestStartMetricsSurviveUntilLaterOpeningFrames(t *testing.T) {
 		}
 		view.Frame()
 		after := view.Image()
-		if !reflect.DeepEqual(ref.active, n.danmaku.active) || !bytes.Equal(before.Pix, after.Pix) {
+		if !reflect.DeepEqual(ref.Active, n.danmaku.Active) || !bytes.Equal(before.Pix, after.Pix) {
 			t.Fatalf("order, placement or pixels changed at %d ms", at)
 		}
 		for j, cue := range cues {
 			want := cue.Start > at
-			if _, ok := start.entries[measureKey(cue)]; ok != want {
+			if _, ok := start.Entries[measureKey(cue)]; ok != want {
 				t.Fatalf("cue %d retained=%t at %d ms, want %t", j, ok, at, want)
 			}
 		}
-		n.danmaku.prepareUpcomingWithStart(cues, at, func() bool { return true }, start)
-		if len(n.danmaku.prewarm.prepared) != 0 {
+		n.danmaku.PrepareUpcoming(cues, at, func() bool { return true }, start)
+		if len(n.danmaku.Prewarm.Prepared) != 0 {
 			t.Fatal("ordinary prewarm repeated an opening measurement")
 		}
 		if (n.startMetrics == nil) != (i == 3) {
@@ -240,8 +240,8 @@ func TestStartMetricsDiscardAdoptedBatchOnChanges(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := &danmakuStartWork{view: geometry, target: context, generation: 4, batch: &danmakuStartBatch{
-				entries:   map[danmaku.MeasureKey]danmaku.Metrics{{Body: "fixed", Fixed: true}: {Width: 10, Height: 10}},
-				throughMS: (context + startMetricsWindow).Milliseconds(),
+				Entries:   map[danmaku.MeasureKey]danmaku.Metrics{{Body: "fixed", Fixed: true}: {Width: 10, Height: 10}},
+				ThroughMS: (context + startMetricsWindow).Milliseconds(),
 			}, last: context}
 			w.cancelled.Store(true) // Background collection has already stopped.
 			n := &nativePlayer{startMetrics: w, startTarget: context, commentGeneration: 4, cancel: func() {}}
@@ -252,8 +252,8 @@ func TestStartMetricsDiscardAdoptedBatchOnChanges(t *testing.T) {
 		})
 	}
 	key := danmaku.MeasureKey{Body: "same label", Fixed: true}
-	b := &danmakuStartBatch{entries: map[danmaku.MeasureKey]danmaku.Metrics{key: {Width: 23, Height: 19}}, throughMS: 180}
-	if _, ok := b.lookup(danmaku.Cue{Start: 181}, key); ok {
+	b := &danmakuStartBatch{Entries: map[danmaku.MeasureKey]danmaku.Metrics{key: {Width: 23, Height: 19}}, ThroughMS: 180}
+	if _, ok := b.Lookup(danmaku.Cue{Start: 181}, key); ok {
 		t.Fatal("a cue outside the opening range used the batch")
 	}
 }

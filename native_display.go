@@ -67,7 +67,7 @@ func loadNativeDisplay(path string) (nativeDisplayPreferences, error) {
 
 func (b *browser) applyNativeDisplay(n *nativePlayer, reduceMotion bool) {
 	n.cancelStartMetrics()
-	n.danmaku.prewarm.reset()
+	n.danmaku.Prewarm.Reset()
 	n.showComments = b.nativeDisplay.Danmaku == "show" || b.nativeDisplay.Danmaku != "hide" && !reduceMotion
 	n.hideCommentPanel, n.showOverview = b.nativeDisplay.HideComments, b.nativeDisplay.ShowOverview
 	n.follow.manual = b.nativeDisplay.StopCommentFollow

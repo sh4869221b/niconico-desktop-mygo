@@ -83,10 +83,10 @@ func TestDanmakuMovingVideo(t *testing.T) {
 					time.Sleep(time.Millisecond)
 				}
 				ms := int64(i) * 100
-				if stream.Position().Milliseconds() != ms || n.danmaku.last != ms || len(n.danmaku.active) < max(1, cfg.burst) {
-					t.Fatalf("frame %d player=%v overlay=%d active=%d", i, stream.Position(), n.danmaku.last, len(n.danmaku.active))
+				if stream.Position().Milliseconds() != ms || n.danmaku.Last != ms || len(n.danmaku.Active) < max(1, cfg.burst) {
+					t.Fatalf("frame %d player=%v overlay=%d active=%d", i, stream.Position(), n.danmaku.Last, len(n.danmaku.Active))
 				}
-				t.Logf("moving=%s ms=%d active=%d image=%x", cfg.name, ms, len(n.danmaku.active), sha256.Sum256(view.Image().Pix))
+				t.Logf("moving=%s ms=%d active=%d image=%x", cfg.name, ms, len(n.danmaku.Active), sha256.Sum256(view.Image().Pix))
 			}
 		})
 	}

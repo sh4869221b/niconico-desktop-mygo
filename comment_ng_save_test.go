@@ -41,7 +41,7 @@ func TestNGMenuDoesNotWaitForStorageAndCommitsEditsInOrder(t *testing.T) {
 		t.Fatal("the menu did not return while the save was pending")
 	}
 	view.Advance(100 * time.Millisecond)
-	if len(n.danmaku.active) == 0 || b.commentNG.blocked[author] {
+	if len(n.danmaku.Active) == 0 || b.commentNG.blocked[author] {
 		t.Fatal("overlay did not render the unchanged cues while the save was blocked")
 	}
 	if err := view.Click("一時停止"); err != nil || stream.Playing() {

@@ -49,7 +49,7 @@ func TestFullScreenKeepsNormalPanelChoices(t *testing.T) {
 				check(true, false, false)
 				v.Advance(500 * time.Millisecond)
 				v.Frame()
-				if len(n.danmaku.active) != 2 {
+				if len(n.danmaku.Active) != 2 {
 					t.Fatal("new comments did not appear while full screen")
 				}
 				v.Key(0, ui.KeyEscape)

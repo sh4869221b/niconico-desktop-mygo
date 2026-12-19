@@ -199,17 +199,17 @@ func BenchmarkNativeCommentSustained(b *testing.B) {
 // the player clip separately from active cues and individual glyphs.
 func replayFrameCounts(d *danmakuOverlay, glyphs int) [3]uint32 {
 	labels := 0
-	for i := range d.active {
-		item := &d.active[i]
-		x := (d.width - item.width) / 2
-		if item.style.Position == danmaku.Scroll {
-			x = item.x(d.last, d.width)
+	for i := range d.Active {
+		item := &d.Active[i]
+		x := (d.Width - item.Width) / 2
+		if item.Style.Position == danmaku.Scroll {
+			x = item.X(d.Last, d.Width)
 		}
-		if x < d.width && x+item.width > 0 {
+		if x < d.Width && x+item.Width > 0 {
 			labels++
 		}
 	}
-	return [3]uint32{uint32(len(d.active)), uint32(labels), uint32(glyphs)}
+	return [3]uint32{uint32(len(d.Active)), uint32(labels), uint32(glyphs)}
 }
 
 func benchmarkNativeCommentReplay(b *testing.B, width, height int, sustained bool) {
@@ -278,7 +278,7 @@ func benchmarkNativeCommentReplay(b *testing.B, width, height int, sustained boo
 					mask, color := frame.MaskAtlas, frame.ColorAtlas
 					mg, cg := mask.Generation(), color.Generation()
 					mv, cv := mask.Version(), color.Version()
-					initial += len(n.danmaku.active)
+					initial += len(n.danmaku.Active)
 					for i := 1; i <= frames; i++ {
 						start := now()
 						scene := rec.Frame(time.Duration(i) * time.Second / 60)
@@ -286,8 +286,8 @@ func benchmarkNativeCommentReplay(b *testing.B, width, height int, sustained boo
 						counts[i] = replayFrameCounts(&n.danmaku, len(scene.Glyphs))
 						peakLabels = max(peakLabels, int(counts[i][1]))
 						labels += int(counts[i][1])
-						peak = max(peak, len(n.danmaku.active))
-						active += len(n.danmaku.active)
+						peak = max(peak, len(n.danmaku.Active))
+						active += len(n.danmaku.Active)
 						glyphs += len(scene.Glyphs)
 						rects, full := mask.Changes(mg, mv)
 						calls += countTransfers(rects, full)
@@ -314,8 +314,8 @@ func benchmarkNativeCommentReplay(b *testing.B, width, height int, sustained boo
 					}
 					atlasBytes += len(mask.Pix) + len(color.Pix)
 					b.StopTimer()
-					if n.danmaku.last < int64(frames*1000/60-20) || len(n.commentRows) != len(rows) || peak == 0 {
-						b.Fatal("incomplete playback", n.danmaku.last, peak)
+					if n.danmaku.Last < int64(frames*1000/60-20) || len(n.commentRows) != len(rows) || peak == 0 {
+						b.Fatal("incomplete playback", n.danmaku.Last, peak)
 					}
 					runtime.GC()
 					runtime.ReadMemStats(&after)
@@ -441,7 +441,7 @@ func BenchmarkNativeCommentRebuild(b *testing.B) {
 				run(i)
 				i++
 			}
-			if len(n.danmaku.active) == 0 || !stream.Paused() {
+			if len(n.danmaku.Active) == 0 || !stream.Paused() {
 				b.Fatal("rebuild lost active comments or pause state")
 			}
 		})
@@ -490,8 +490,8 @@ func checkPlayerTimeline(t *testing.T, data string) {
 		}
 		view.Frame()
 		d := &n.danmaku
-		if d.last != wantMS || stream.Position().Milliseconds() != wantMS {
-			t.Fatalf("at %d ms, player %v, overlay %d ms", wantMS, stream.Position(), d.last)
+		if d.Last != wantMS || stream.Position().Milliseconds() != wantMS {
+			t.Fatalf("at %d ms, player %v, overlay %d ms", wantMS, stream.Position(), d.Last)
 		}
 		i := 0
 		var visible []timedComment
@@ -502,14 +502,14 @@ func checkPlayerTimeline(t *testing.T, data string) {
 		}
 		for _, c := range makeDanmakuCues(visible) {
 			if c.Start <= wantMS && wantMS < c.End {
-				if i >= len(d.active) || d.active[i].body != c.Body || d.active[i].style != c.Style || d.active[i].start != c.Start || d.active[i].end != c.End {
+				if i >= len(d.Active) || d.Active[i].Body != c.Body || d.Active[i].Style != c.Style || d.Active[i].Start != c.Start || d.Active[i].End != c.End {
 					t.Fatalf("at %d ms, missing or reordered cue %d", wantMS, i)
 				}
 				i++
 			}
 		}
-		if i == 0 || len(d.active) != i {
-			t.Fatalf("at %d ms, active=%d want %d", wantMS, len(d.active), i)
+		if i == 0 || len(d.Active) != i {
+			t.Fatalf("at %d ms, active=%d want %d", wantMS, len(d.Active), i)
 		}
 		t.Logf("scale=player %dms active=%d image=%x", wantMS, i, sha256.Sum256(view.Image().Pix))
 	}
@@ -567,49 +567,18 @@ func BenchmarkDanmakuPreparedStart(b *testing.B) {
 		w.run(startMeasureKeys(cues, 0, nil), extent, func() bool { return true })
 		closeMeasure()
 		worker += now() - t
-		batch := &danmakuStartBatch{entries: w.snapshot(), throughMS: startMetricsWindow.Milliseconds()}
-		rec := ui.NewRecorder(func(c *ui.Context) { d.drawWithStartMetrics(c, r, cues, 0, batch) }, ui.RecorderOptions{Width: 960, Height: 540})
+		batch := &danmakuStartBatch{Entries: w.snapshot(), ThroughMS: startMetricsWindow.Milliseconds()}
+		rec := ui.NewRecorder(func(c *ui.Context) { d.Draw(c, r, cues, 0, batch) }, ui.RecorderOptions{Width: 960, Height: 540})
 		t = now()
 		rec.Frame(0)
 		first += now() - t
 		rec.Close()
-		if w.published.Load() != startMetricsLimit || len(batch.entries) != 0 || len(d.active) != 133 {
-			b.Fatal("unexpected prepared opening", w.published.Load(), len(batch.entries), len(d.active))
+		if w.published.Load() != startMetricsLimit || len(batch.Entries) != 0 || len(d.Active) != 133 {
+			b.Fatal("unexpected prepared opening", w.published.Load(), len(batch.Entries), len(d.Active))
 		}
 	}
 	b.ReportMetric(float64(worker)/float64(b.N)/1e6, "worker-ms")
 	b.ReportMetric(float64(first)/float64(b.N)/1e6, "ui-ms")
-}
-
-// Isolate placement from text measurement and UI work after a seek.
-func BenchmarkDanmakuSeekLanes(b *testing.B) {
-	for _, p := range []struct {
-		name string
-		step int64
-	}{{"Burst", 0}, {"Dense", 10}, {"Seek", 25}, {"Normal", 200}} {
-		b.Run(p.name, func(b *testing.B) {
-			boxes := make([]commentBox, 320)
-			for i := range boxes {
-				at := int64(i) * p.step
-				boxes[i] = commentBox{start: at, end: at + danmaku.ScrollLifetime, width: float32(150 + i%16*24), height: float32(36 + i%3*16)}
-			}
-			var lanes commentLanes
-			lanes.reset(540)
-			b.ReportAllocs()
-			for b.Loop() {
-				lanes.reset(540)
-				for i, c := range boxes {
-					pos := danmaku.Scroll
-					if i%13 == 0 {
-						pos = danmaku.Top
-					} else if i%13 == 1 {
-						pos = danmaku.Bottom
-					}
-					lanes.place(c, pos, 960, 540)
-				}
-			}
-		})
-	}
 }
 
 // Fixed, overlapping multiline captions. Vary timestamps without changing
@@ -636,7 +605,7 @@ func BenchmarkDanmakuLyrics(b *testing.B) {
 		i++
 		ms = 600 + int64(i%1600)
 		frame = rec.Frame(time.Duration(i) * time.Second / 60)
-		if len(d.active) != len(rows) || len(frame.Glyphs) != glyphs {
+		if len(d.Active) != len(rows) || len(frame.Glyphs) != glyphs {
 			b.Fatal("different lyric count")
 		}
 	}
@@ -688,14 +657,14 @@ func BenchmarkNativeCommentLimit(b *testing.B) {
 				start := now()
 				frame := rec.Frame(0)
 				one := now()
-				a, g := len(n.danmaku.active), len(frame.Glyphs)
+				a, g := len(n.danmaku.Active), len(frame.Glyphs)
 				frame = rec.Frame(time.Second)
 				two := now()
 				b.StopTimer()
 				first += one - start
 				next += two - one
-				if a != nativeCommentLimit || len(n.danmaku.active) != nativeCommentLimit || len(n.commentRows) != nativeCommentLimit || n.danmaku.last != 1000 {
-					b.Fatal("incomplete simultaneous burst", a, len(n.danmaku.active), len(n.commentRows), n.danmaku.last)
+				if a != nativeCommentLimit || len(n.danmaku.Active) != nativeCommentLimit || len(n.commentRows) != nativeCommentLimit || n.danmaku.Last != 1000 {
+					b.Fatal("incomplete simultaneous burst", a, len(n.danmaku.Active), len(n.commentRows), n.danmaku.Last)
 				}
 				glyphs += g + len(frame.Glyphs)
 				secondGlyphs := len(frame.Glyphs)
@@ -707,21 +676,21 @@ func BenchmarkNativeCommentLimit(b *testing.B) {
 				n.seek(500*time.Millisecond, "comment")
 				rec.Frame(2 * time.Second)
 				seek += now() - at
-				if len(n.danmaku.active) != nativeCommentLimit || n.danmaku.last != 500 {
-					b.Fatal("backward seek lost visible cues", n.danmaku.last, len(n.danmaku.active), stream.Position(), stream.Paused())
+				if len(n.danmaku.Active) != nativeCommentLimit || n.danmaku.Last != 500 {
+					b.Fatal("backward seek lost visible cues", n.danmaku.Last, len(n.danmaku.Active), stream.Position(), stream.Paused())
 				}
 				at = now()
 				n.applyCommentNG(blocked)
 				rec.Frame(3 * time.Second)
 				filter += now() - at
-				if remaining == nativeCommentLimit || len(n.danmaku.active) != remaining || len(n.commentRows) != remaining {
+				if remaining == nativeCommentLimit || len(n.danmaku.Active) != remaining || len(n.commentRows) != remaining {
 					b.Fatal("incorrect NG count")
 				}
 				at = now()
 				n.applyCommentNG(nil)
 				restored := rec.Frame(4 * time.Second)
 				restore += now() - at
-				if !stream.Paused() || n.danmaku.last != 500 || len(n.danmaku.active) != nativeCommentLimit {
+				if !stream.Paused() || n.danmaku.Last != 500 || len(n.danmaku.Active) != nativeCommentLimit {
 					b.Fatal("NG restore changed playback or visible cues")
 				}
 				// Account for all retained layouts after an edit. The input
@@ -744,12 +713,12 @@ func BenchmarkNativeCommentLimit(b *testing.B) {
 					}
 				}
 				for i, c := range cues {
-					got := n.danmaku.active[i]
-					if got.body != c.Body || got.style != c.Style || got.start != c.Start || got.end != c.End {
+					got := n.danmaku.Active[i]
+					if got.Body != c.Body || got.Style != c.Style || got.Start != c.Start || got.End != c.End {
 						b.Fatalf("reordered cue %d", i)
 					}
-					fmt.Fprintf(digest, "%q %v %d %d %g %g %g %g\n", got.body, got.style,
-						got.start, got.end, got.fontSize, got.width, got.height, got.y)
+					fmt.Fprintf(digest, "%q %v %d %d %g %g %g %g\n", got.Body, got.Style,
+						got.Start, got.End, got.FontSize, got.Width, got.Height, got.Y)
 				}
 				rec.Close()
 				stream.Close()
@@ -794,8 +763,8 @@ func BenchmarkDanmakuSubtitles(b *testing.B) {
 				b.StartTimer()
 				frame := rec.Frame(0)
 				b.StopTimer()
-				if len(d.active) != len(rows) {
-					b.Fatalf("active=%d", len(d.active))
+				if len(d.Active) != len(rows) {
+					b.Fatalf("active=%d", len(d.Active))
 				}
 				glyphs += len(frame.Glyphs)
 				if b.N == 1 {

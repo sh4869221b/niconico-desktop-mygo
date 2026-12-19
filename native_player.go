@@ -98,7 +98,7 @@ type nativeCommentData struct {
 func (p *playerWindow) stopNative() {
 	if n := p.native; n != nil {
 		n.cancelStartMetrics()
-		n.danmaku.prewarm.reset()
+		n.danmaku.Prewarm.Reset()
 		n.scrub.Cancel()
 		n.cancel()
 		if n.stream != nil {
@@ -123,7 +123,7 @@ func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, qu
 	p.stopNative()
 	ctx, cancel := context.WithCancel(context.Background())
 	n := newNativeAttempt(route, route.startTime(), false, cancel)
-	n.danmaku.fontSize = b.danmakuFontSize
+	n.danmaku.SetFontSize(int(b.danmakuFontSize))
 	n.quality, n.qualityRestore = quality, restore
 	if restore != nil {
 		restore.apply(n)
@@ -215,7 +215,7 @@ func newNativeAttempt(route screenRoute, at time.Duration, paused bool, cancel c
 func (n *nativePlayer) failStream(message string) {
 	traceNativeFailure58(message)
 	n.cancelStartMetrics()
-	n.danmaku.prewarm.reset()
+	n.danmaku.Prewarm.Reset()
 	n.scrub.Cancel()
 	if n.startAt > 0 {
 		n.retryAt = n.startAt
@@ -275,7 +275,7 @@ func (n *nativePlayer) installComments(blocked map[commentAuthor]bool) {
 		n.stagedComments = nil
 		n.allComments, n.allCues, n.commentNotice = data.rows, data.cues, data.notice
 		n.filteredCues = nil
-		clear(n.danmaku.layouts) // row indices belong to one response
+		clear(n.danmaku.Layouts) // row indices belong to one response
 		if w := n.startMetrics; w != nil && w.source != data {
 			n.cancelStartMetrics()
 		}
@@ -361,13 +361,13 @@ func (b *browser) drawPlayerContent(p *playerWindow, c *ui.Context, screen playe
 				}
 				if n.stream != nil && ui.Button(c, "弾幕を表示").Checked(n.showComments).Clicked() {
 					n.showComments = !n.showComments
-					n.danmaku.prewarm.reset()
+					n.danmaku.Prewarm.Reset()
 					b.nativeDisplay.Danmaku = "hide"
 					if n.showComments {
 						b.nativeDisplay.Danmaku = "show"
 						b.fetchVisibleNativeComments(p, n)
 					} else {
-						clear(n.danmaku.layouts)
+						clear(n.danmaku.Layouts)
 					}
 					b.saveNativeDisplay()
 				}
@@ -593,7 +593,7 @@ func nativeWaitStatus(ready, preparing, buffering bool) string {
 func (n *nativePlayer) seek(at time.Duration, source string) {
 	n.startMetricsAllowed = false
 	n.cancelStartMetrics()
-	n.danmaku.prewarm.reset()
+	n.danmaku.Prewarm.Reset()
 	n.scrub.Cancel()
 	if n.stream != nil {
 		traceSeek58(at, source)
@@ -604,7 +604,7 @@ func (n *nativePlayer) seek(at time.Duration, source string) {
 
 func (n *nativePlayer) togglePlayback() {
 	n.cancelStartMetrics()
-	n.danmaku.prewarm.reset()
+	n.danmaku.Prewarm.Reset()
 	n.scrub.Cancel()
 	if n.stream != nil {
 		toggleNativePlayback(n.stream)
@@ -644,32 +644,32 @@ func drawNativeVideo(c *ui.Context, n *nativePlayer, current time.Duration, bloc
 					if n.stream == s && s.Preparing() {
 						n.startViewport = r
 						n.startWindowWidth, n.startWindowHeight = windowW, windowH
-						n.prepareStartMetrics(startView(r, vw, vh, painter.Scale(), n.danmaku.fontSize), blocked)
+						n.prepareStartMetrics(startView(r, vw, vh, painter.Scale(), danmakuFontSize(n.danmaku.FontSize)), blocked)
 					}
 				})
 			}
-			n.danmaku.prewarm.reset()
+			n.danmaku.Prewarm.Reset()
 			return
 		}
 		canPrepare := s.Playing() && !s.Buffering()
 		if !canPrepare {
-			n.danmaku.prewarm.reset()
+			n.danmaku.Prewarm.Reset()
 		}
 		ms := current.Milliseconds()
 		r := n.commentViewport
 		var start *danmakuStartBatch
 		if n.startMetrics != nil {
 			if ui.CanMeasureSystemTextApart() {
-				start = n.useStartMetrics(startView(r, vw, vh, c.RenderScale(), n.danmaku.fontSize), current)
+				start = n.useStartMetrics(startView(r, vw, vh, c.RenderScale(), danmakuFontSize(n.danmaku.FontSize)), current)
 			} else {
 				n.cancelStartMetrics()
 			}
 		}
-		n.danmaku.drawWithStartMetrics(c, danmaku.Bounds(r, playback.VideoBounds(r, vw, vh)), n.comments, ms, start)
-		if start != nil && len(start.entries) == 0 {
+		n.danmaku.Draw(c, danmaku.Bounds(r, playback.VideoBounds(r, vw, vh)), n.comments, ms, start)
+		if start != nil && len(start.Entries) == 0 {
 			n.cancelStartMetrics()
 		}
-		revision, frame := n.danmaku.prewarm.revision, c.Now()
+		revision, frame := n.danmaku.Prewarm.Revision, c.Now()
 		// Prepare after building the current overlay, using the rectangle
 		// resolved by layout and only during ordinary playback.
 		view.DrawOver(func(painter *ui.Painter, r ui.Rect) {
@@ -679,7 +679,7 @@ func drawNativeVideo(c *ui.Context, n *nativePlayer, current time.Duration, bloc
 				c.Invalidate()
 			}
 			if canPrepare && n.stream == s && n.showComments && s.Playing() && !s.Preparing() && !s.Buffering() {
-				n.danmaku.prepareFrameWithStart(danmaku.Bounds(r, playback.VideoBounds(r, vw, vh)), painter.Scale(), n.comments, ms, frame, revision, start)
+				n.danmaku.PrepareFrame(danmaku.Bounds(r, playback.VideoBounds(r, vw, vh)), painter.Scale(), n.comments, ms, frame, revision, start)
 			}
 		})
 	})

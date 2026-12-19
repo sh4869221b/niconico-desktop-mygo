@@ -73,7 +73,7 @@ ZIP / Scoop の初回表示の比較手順と検証状況は [検証記録](http
 
 ## 開発時の依存関係
 
-MyGo とコメント解析・弾幕の共通処理は [niconico-mygo-shared](https://github.com/sh4869221b/niconico-mygo-shared) から取得します。MyGo の更新は共有側で行い、Desktop では `go.mod` の共有モジュールのバージョンを更新します。弾幕のレーン配置、NG、履歴とログインの扱いは Desktop が管理します。
+MyGo とコメント解析・弾幕の共通処理は [niconico-mygo-shared](https://github.com/sh4869221b/niconico-mygo-shared) から取得します。MyGo の更新は共有側で行い、Desktop では `go.mod` の共有モジュールのバージョンを更新します。弾幕の実測配置・シーク時の再構築・描画は共有側で処理し、再生開始前の準備、NG、履歴とログインの扱いは Desktop が管理します。
 
 Windows で `$env:GOWORK = 'off'` を設定し、`go mod verify` と `go test -mod=readonly ./...` を実行します。移行直前の main と描画結果を比較するには、履歴を取得した作業ツリーで次を実行します。比較対象はコミット済みの HEAD です。
 
