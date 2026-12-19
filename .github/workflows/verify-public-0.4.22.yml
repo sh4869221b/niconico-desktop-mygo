@@ -1,0 +1,37 @@
+name: Verify public v0.4.22 Windows package
+on:
+  push:
+    branches: ['verify/public-desktop-0.4.22-50508753786']
+permissions:
+  contents: read
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: 96f6f5d170c824d612f112cbdda5c60d424330bf
+      - name: Download the public distribution and verify archive and executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = 'https://github.com/sh4869221b/niconico-desktop-mygo/releases/download/v0.4.22'
+          $zip = 'NiconicoDesktopMyGo-win-x64.zip'
+          foreach ($name in $zip,'SHA256SUMS.txt') {
+            curl.exe -q --fail --silent --show-error --location --retry 3 --retry-all-errors --proto '=https' --max-time 60 -o $name "$base/$name"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          $hash = (Get-FileHash $zip).Hash.ToLowerInvariant()
+          if ($hash -cne 'd2c2a5c1e6d2c00bd99c7304add43738871044997211858762981ef89c786f74' -or (Get-Content SHA256SUMS.txt -Raw).Trim() -cne "$hash  $zip") { throw 'Unexpected ZIP' }
+          Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP/public-check"
+          if ((Get-FileHash "$env:RUNNER_TEMP/public-check/NiconicoDesktopMyGo.exe").Hash -ne '8d080d0c1ed14d4aa9ac4289c28f72003e2bb55e7cb287b0f09373ed58c42da5') { throw 'Unexpected EXE' }
+          Write-Output "$hash  $zip"
+      - name: Start the downloaded player, use Settings and Search, and exit
+        shell: pwsh
+        run: ./tools/releasecheck/smoke.ps1 "$env:RUNNER_TEMP/public-check/NiconicoDesktopMyGo.exe" 'Niconico Desktop MyGo v0.4.22'
