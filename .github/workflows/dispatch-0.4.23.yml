@@ -1,0 +1,33 @@
+name: Request the v0.4.23 release from the standard Desktop workflow
+on:
+  push:
+    branches: ['release/dispatch-0.4.23-1f1b1e4d']
+permissions: {}
+jobs:
+  request:
+    if: github.repository_id == '1469705344' && github.ref == 'refs/heads/release/dispatch-0.4.23-1f1b1e4d' && github.event.created && !github.event.deleted && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Verify the exact main and its tests before invoking ci.yml
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: sh4869221b/niconico-desktop-mygo
+          source: 1f1b1e4d72c795d4678b0d911ee548e30379ce50
+        run: |
+          set -euo pipefail
+          api="repos/$GH_REPO"
+          test "$(gh api "$api/branches/main" --jq .commit.sha)" = "$source"
+          test "$(gh api "$api/releases/latest" --jq .tag_name)" = v0.4.22
+          gh api "$api/git/matching-refs/tags/v0.4.23" | jq -e 'length == 0'
+          gh api "$api/releases?per_page=100" --paginate --slurp | jq -e 'all(.[][]; .tag_name != "v0.4.23")'
+          gh api "$api/actions/runs/50568157263" | jq -e --arg sha "$source" '.head_sha == $sha and .event=="push" and .head_branch=="main" and .conclusion=="success" and .path==".github/workflows/ci.yml"'
+          gh api "$api/actions/runs/50567863930" | jq -e '.head_sha == "23a1b457d299aa3a82306e49b16f79473798f8b6" and .conclusion=="success"'
+          gh api "$api/actions/runs/50567863930/jobs" | jq -e '.jobs | length==2 and all(.[]; .conclusion=="success")'
+          gh api "$api/actions/runs?event=workflow_dispatch&head_sha=$source" | jq -e '.total_count == 0'
+          test "$(gh api "$api/contents/go.mod?ref=$source" --jq .content | base64 --decode | awk '/github.com\/sh4869221b\/niconico-mygo-shared / {print $2}')" = v0.2.7
+          gh workflow run ci.yml --repo "$GH_REPO" --ref main -f tag=v0.4.23
