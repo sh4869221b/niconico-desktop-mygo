@@ -304,7 +304,11 @@ func TestNativePlayerKeepsPlayingWithDenseOrFailedComments(t *testing.T) {
 			n := &nativePlayer{cancel: cancel, stream: stream, recorded: true, showComments: true,
 				stagedComments: &nativeCommentData{rows: rows, cues: makeDanmakuCues(rows), notice: test.notice}}
 			p := &playerWindow{native: n}
-			b := &browser{}
+			// This test crosses the full startup timeout with 15,000 rows
+			// on the software rasterizer. Use the supported 30 fps cap to
+			// bound raster work while still exercising every cue and expiry.
+			// TestIndependentDanmakuClock covers uncapped display refresh.
+			b := &browser{nativeDisplay: nativeDisplayPreferences{DanmakuFPS: 30}}
 			view := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560)
 			view.Advance(nativeStartTimeout + time.Second)
 			if n.stream != stream || !stream.Playing() || ctx.Err() != nil || n.status != "" {
