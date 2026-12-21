@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -16,6 +17,8 @@ import (
 )
 
 type danmakuFontSize int
+
+var danmakuRates = []int{0, 30, 60, 120}
 
 func (s danmakuFontSize) valid() bool { return danmaku.ValidFontSize(int(s)) }
 
@@ -34,6 +37,7 @@ func (s *danmakuFontSize) UnmarshalJSON(data []byte) error {
 }
 
 type nativeDisplayPreferences struct {
+	DanmakuFPS        int    `json:"danmakuFPS,omitempty"`
 	Danmaku           string `json:"danmaku"`
 	HideComments      bool   `json:"hideComments"`
 	ShowOverview      bool   `json:"showOverview"`
@@ -61,6 +65,9 @@ func loadNativeDisplay(path string) (nativeDisplayPreferences, error) {
 	err = json.NewDecoder(io.LimitReader(f, 4096)).Decode(&prefs)
 	if err != nil || prefs.Danmaku != "" && prefs.Danmaku != "system" && prefs.Danmaku != "show" && prefs.Danmaku != "hide" {
 		return nativeDisplayPreferences{}, errors.New("invalid display preferences")
+	}
+	if !slices.Contains(danmakuRates, prefs.DanmakuFPS) {
+		prefs.DanmakuFPS = 0
 	}
 	return prefs, nil
 }
@@ -122,6 +129,18 @@ func (b *browser) drawNativeDisplaySettings(c *ui.Context) {
 				b.nativeDisplay.Danmaku = "hide"
 			}
 			b.saveNativeDisplay()
+		}
+	})
+	ui.Row(c).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, "弾幕の描画上限")
+		labels := []string{"ディスプレイ同期", "30 fps", "60 fps", "120 fps"}
+		label := labels[max(0, slices.Index(danmakuRates, b.nativeDisplay.DanmakuFPS))]
+		if ui.Select(c, &label, labels).Label("弾幕の描画上限").Width(210).Changed() {
+			b.nativeDisplay.DanmakuFPS = danmakuRates[slices.Index(labels, label)]
+			b.saveNativeDisplay()
+			if p := b.player; p != nil && p.native != nil && p.win != nil {
+				p.win.Invalidate()
+			}
 		}
 	})
 	showHeatmap := !b.nativeDisplay.HideHeatmap
