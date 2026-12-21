@@ -3,7 +3,7 @@ module github.com/sh4869221b/niconico-desktop-mygo
 go 1.27.4
 
 require (
-	github.com/sh4869221b/niconico-mygo-shared v0.2.8-0.20261221082447-78cffdd86be8
+	github.com/sh4869221b/niconico-mygo-shared v0.2.8-0.20261221083810-bb5ac30345a7
 	golang.org/x/net v0.65.0
 )
 
