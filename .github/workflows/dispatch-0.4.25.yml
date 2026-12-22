@@ -1,0 +1,32 @@
+name: Request Desktop v0.4.25 from the standard workflow after main and PR checks
+on:
+  push:
+    branches: ['release/dispatch-0.4.25-46ee1d50']
+permissions: {}
+jobs:
+  request:
+    if: github.repository_id == '1469705344' && github.ref == 'refs/heads/release/dispatch-0.4.25-46ee1d50' && github.event.created && !github.event.deleted && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Verify the exact main and its tests before invoking ci.yml
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: sh4869221b/niconico-desktop-mygo
+          source: 46ee1d501751908627a47a37a63cafa25c633b6f
+        run: |
+          set -euo pipefail
+          api="repos/$GH_REPO"
+          test "$(gh api "$api/branches/main" --jq .commit.sha)" = "$source"
+          test "$(gh api "$api/releases/latest" --jq .tag_name)" = v0.4.24
+          gh api "$api/git/matching-refs/tags/v0.4.25" | jq -e 'length == 0'
+          gh api "$api/releases?per_page=100" --paginate --slurp | jq -e 'all(.[][]; .tag_name != "v0.4.25")'
+          gh api "$api/actions/runs/51006488608" | jq -e --arg sha "$source" '.head_sha == $sha and .event=="push" and .head_branch=="main" and .conclusion=="success" and .path==".github/workflows/ci.yml"'
+          gh api "$api/actions/runs/51005302766" | jq -e '.event=="pull_request" and .head_sha=="d9830aedccc6490a5228f665a7ee3a7299d83d44" and .conclusion=="success"'
+          gh api "$api/actions/runs?event=workflow_dispatch&head_sha=$source" | jq -e '.total_count == 0'
+          test "$(gh api "$api/contents/go.mod?ref=$source" --jq .content | base64 --decode | awk '/github.com\/sh4869221b\/niconico-mygo-shared / {print $2}')" = v0.3.1
+          gh workflow run ci.yml --repo "$GH_REPO" --ref main -f tag=v0.4.25
