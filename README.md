@@ -27,6 +27,8 @@ go build -trimpath -ldflags=-H=windowsgui -o NiconicoDesktopMyGo.exe .
 
 GitHub Actionsの「Windows build」はテスト、静的チェック、Windows x64のビルドを実行し、試用ZIPとSHA-256を成果物として保存します。タグを push するか、`main`で「Windows build」を開いて`vMAJOR.MINOR.PATCH`を指定すると、上記のチェックに合格したファイルだけをGitHub Releasesへ公開します。
 
+Windows x64 の通常のプルリクエスト、main、手動実行、公開用タグでは、配布 ZIP のハッシュと展開後の起動、デバッグ成果物の照合、公式ログインウィンドウの開閉を検証します。プルリクエストと公開しないブランチ上の手動実行では Windows ARM64 の x64 エミュレーション起動も検証します。個別の作業ブランチ名を恒久的な検証条件にしないでください。変更範囲を判定できない場合も検証を実行します。公式ログインのスモークでは実際の認証は行いません。
+
 公開版はScoopの`mybucket/niconico-desktop-mygo`で導入できます。C#版とは別パッケージです。
 
 ## ダウンロードと初回起動
