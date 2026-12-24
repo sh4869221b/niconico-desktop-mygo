@@ -29,6 +29,37 @@ GitHub Actionsの「Windows build」はテスト、静的チェック、Windows 
 
 Windows x64 の通常のプルリクエスト、main、手動実行、公開用タグでは、配布 ZIP のハッシュと展開後の起動、デバッグ成果物の照合、公式ログインウィンドウの開閉を検証します。プルリクエストと公開しないブランチ上の手動実行では Windows ARM64 の x64 エミュレーション起動も検証します。個別の作業ブランチ名を恒久的な検証条件にしないでください。変更範囲を判定できない場合も検証を実行します。公式ログインのスモークでは実際の認証は行いません。
 
+### 開発者向け計測（通常版には含めません）
+
+目的が分かる名前に計測コードを整理し、既存の build tag は共有ライブラリとの互換性のため保持します。
+
+- **HLS シーク・一時停止復帰** (`mygo_measure58`)：Windows Media Foundation とローカル HLS の遅延、シーク先確定、入力イベントを計測します。合成 HLS で再現するには次を実行します。
+
+```powershell
+New-Item -ItemType Directory -Force fixture
+ffmpeg -f lavfi -i 'testsrc2=size=320x180:rate=30' -t 600 -c:v libx264 -preset ultrafast -g 60 -sc_threshold 0 -hls_time 2 -hls_playlist_type vod -hls_segment_filename 'fixture/seg%03d.ts' fixture/index.m3u8
+python tools/issue58/hls_server.py fixture --log http.jsonl
+```
+
+別の PowerShell で未使用のログパスを指定します。F8 で計測開始、F7 で入力、F9 で終了し、ウィンドウを閉じて集計します。
+
+```powershell
+$env:MYGO_HLS_URL = 'http://127.0.0.1:8765/index.m3u8'
+$env:MYGO_HLS_TRACE = "$PWD/player.jsonl"
+go test -mod=readonly -tags mygo_measure58 -run '^TestMeasure58$' -count=1 -timeout=15m .
+python tools/issue58/summarize.py player.jsonl http.jsonl --playlist fixture/index.m3u8
+```
+
+公開しないブランチ上の CI 手動実行で `hls_measurement` を選ぶと、計測用テスト EXE が取得できます。公開用タグとは併用しません。
+
+- **ライブラリ保存中の入力応答** (`mygo_measure60`)：隔離した合成 500 件のデータで保存・Sync 遅延と入力応答を計測します。通常ビルドの保存処理には計測を含めません。UI と保存キューの回帰は `go test -mod=readonly -tags mygo_measure60 -run '^TestMeasurement60' .` を実行します。対話計測用は `go test -mod=readonly -tags mygo_measure60 -c -o storage-measurement.test.exe .` を使い、環境変数は `storage_responsiveness_measurement_test.go` を参照してください。手動入力 probe は対象テストウィンドウが最前面の場合だけ実行します。
+- **弾幕描画** (`mygo_danmaku_render`)：`go test -mod=readonly -tags mygo_danmaku_render -run '^$' -bench Danmaku .` で合成入力を使った比較を行います。
+- 通常 CI はタグなしテスト、計測タグの個別ビルド、HLS の回帰テスト、合成 fixture の Python テスト、保存応答の回帰テストを実行します。両計測タグを同時に付けません。
+
+### 共有ライブラリの更新・切り戻し
+
+採用版は `go.mod` と `go.sum` を基準にします。候補は [共有ライブラリのリリース](https://github.com/sh4869221b/niconico-mygo-shared/releases) と既存の Renovate のプルリクエストを確認し、見送る場合は対象版・理由・再確認条件をその PR または Issue に記録します。別の更新処理は追加しません。更新時には #229 の配布ZIP・公式ログインウィンドウの検証と、通常の再生速度・弾幕回帰テストを確認します。速度・弾幕テストはソースから作るテストであり、配布 EXE の実動画再生とは区別します。過去の版へは固定版とチェックサムを含む依存更新コミットを戻して CI を再実行し、前の公開 ZIP と SHA-256 を使って切り戻します。無条件の自動マージは行いません。
+
 公開版はScoopの`mybucket/niconico-desktop-mygo`で導入できます。C#版とは別パッケージです。
 
 ## ダウンロードと初回起動

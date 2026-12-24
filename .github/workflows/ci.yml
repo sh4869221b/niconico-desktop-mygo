@@ -10,6 +10,10 @@ on:
         description: 'Release tag (vMAJOR.MINOR.PATCH). Leave blank for CI only.'
         type: string
         required: false
+      hls_measurement:
+        description: 'Build the local HLS seek measurement test EXE (CI only).'
+        type: boolean
+        default: false
 concurrency:
   # A deliberate rerun of an older SHA must never cancel the current PR run.
   group: >-
@@ -56,6 +60,10 @@ jobs:
             go test -mod=readonly -tags $tag -c -o "$env:RUNNER_TEMP/$tag.exe" .
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
+      - name: Regression tests for measurement tools
+        run: python -m unittest discover -s tools/issue58 -p 'test_*.py'
+      - name: Storage measurement view regression
+        run: go test -mod=readonly -tags mygo_measure60 -run '^TestMeasurement60' .
       - name: Vet
         run: go vet -mod=readonly ./...
       - name: Build and package
@@ -84,7 +92,7 @@ jobs:
             DEBUG-SHA256SUMS.txt
           if-no-files-found: error
       - name: Build HLS measurement executable
-        if: github.event_name == 'pull_request' && github.head_ref == 'codex/issue-58-hls-measurement'
+        if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.tag == '' && inputs.hls_measurement
         shell: pwsh
         run: |
           New-Item -ItemType Directory measure58-package | Out-Null
@@ -94,7 +102,7 @@ jobs:
           "$hash  measure58.test.exe" | Set-Content measure58-package/SHA256SUMS.txt -Encoding ascii
           Write-Output "$hash  measure58.test.exe"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'pull_request' && github.head_ref == 'codex/issue-58-hls-measurement'
+        if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.tag == '' && inputs.hls_measurement
         with:
           name: MyGo-HLS-measure58-win-x64
           path: measure58-package/
