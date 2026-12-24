@@ -29,10 +29,6 @@ jobs:
       CGO_ENABLED: "0"
       GOARCH: amd64
       RELEASE_TAG: ${{ inputs.tag }}
-      VERIFY_LOGIN: >-
-        ${{ github.event_name == 'workflow_dispatch' && inputs.tag == ''
-            || github.event_name == 'pull_request' && (github.head_ref == 'codex/official-login-window'
-                || github.head_ref == 'codex/shared-mygo-desktop') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -64,14 +60,10 @@ jobs:
         run: go vet -mod=readonly ./...
       - name: Build and package
         env:
-          VERIFY_PACKAGE: >-
-            ${{ env.VERIFY_LOGIN == 'true' || github.event_name == 'pull_request'
-                && (github.head_ref == 'codex/issue-150-release-zip-size'
-                    || github.head_ref == 'codex/issue-215-settings-and-fullscreen') }}
+          VERIFY_PACKAGE: "true"
         shell: pwsh
         run: ./tools/releasecheck/package.ps1
       - name: Verify the packaged official login window
-        if: env.VERIFY_LOGIN == 'true'
         shell: pwsh
         run: |
           Get-Content SHA256SUMS.txt
@@ -109,7 +101,7 @@ jobs:
           if-no-files-found: error
   windows-arm-smoke:
     if: >-
-      github.event_name == 'pull_request' && github.head_ref == 'codex/shared-mygo-desktop'
+      github.event_name == 'pull_request'
       || github.event_name == 'workflow_dispatch' && inputs.tag == '' && github.ref_type == 'branch'
     needs: windows
     runs-on: windows-11-arm
