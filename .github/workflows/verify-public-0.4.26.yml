@@ -1,0 +1,48 @@
+name: Verify public v0.4.26 Windows package
+on:
+  push:
+    branches: ['verify/public-desktop-0.4.26-51562888840']
+permissions:
+  contents: read
+jobs:
+  smoke:
+    if: github.repository == 'sh4869221b/niconico-desktop-mygo' && github.event.created && !github.event.deleted
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: 077a21ee09ff4bf80738b489accd6ba02766c384
+      - name: Download the public distribution and verify archive and executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = 'https://github.com/sh4869221b/niconico-desktop-mygo/releases/download/v0.4.26'
+          $zip = 'NiconicoDesktopMyGo-win-x64.zip'
+          $debugZip = 'NiconicoDesktopMyGo-debug-win-x64.zip'
+          foreach ($name in $zip,'SHA256SUMS.txt',$debugZip,'DEBUG-SHA256SUMS.txt') {
+            curl.exe -q --fail --silent --show-error --location --retry 3 --retry-all-errors --proto '=https' --max-time 60 -o $name "$base/$name"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          $hash = (Get-FileHash $zip).Hash.ToLowerInvariant()
+          if ($hash -cne '5ca9497a4bc284443c4687b9d0abd199a59ad5a969b09c8f95dc383943b75815' -or (Get-Content SHA256SUMS.txt -Raw).Trim() -cne "$hash  $zip") { throw 'Unexpected ZIP' }
+          Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP/public-check"
+          $debugHash = (Get-FileHash $debugZip).Hash.ToLowerInvariant()
+          if ($debugHash -cne 'd808deac55191cfb15e0d0569aaff0b57785b031d1cc0cfccf94b3a4433378d7' -or (Get-Content DEBUG-SHA256SUMS.txt -Raw).Trim() -cne "$debugHash  $debugZip") { throw 'Debug archive mismatch' }
+          Expand-Archive $debugZip -DestinationPath "$env:RUNNER_TEMP/debug-check"
+          $exe = (Get-FileHash "$env:RUNNER_TEMP/public-check/NiconicoDesktopMyGo.exe").Hash.ToLowerInvariant()
+          $debug = (Get-FileHash "$env:RUNNER_TEMP/debug-check/NiconicoDesktopMyGo-debug.exe").Hash.ToLowerInvariant()
+          $lines = Get-Content "$env:RUNNER_TEMP/debug-check/BUILD-MATCH.txt"
+          foreach ($line in 'commit  077a21ee09ff4bf80738b489accd6ba02766c384','version  v0.4.26',"$hash  $zip","$exe  NiconicoDesktopMyGo.exe","$debug  NiconicoDesktopMyGo-debug.exe") {
+            if ($lines -cnotcontains $line) { throw "BUILD-MATCH mismatch for $line" }
+          }
+          Write-Output "Verified published EXE SHA256 $exe, debug $debug, $env:RUNNER_ARCH"
+          Write-Output "$hash  $zip"
+      - name: Start the downloaded player, use Settings and Search, and exit
+        shell: pwsh
+        run: ./tools/releasecheck/smoke.ps1 "$env:RUNNER_TEMP/public-check/NiconicoDesktopMyGo.exe" 'Niconico Desktop MyGo v0.4.26'
