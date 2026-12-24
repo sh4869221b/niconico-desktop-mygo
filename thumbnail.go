@@ -1,9 +1,7 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"image"
 	"net/http"
 	"net/url"
 	"slices"
@@ -13,6 +11,7 @@ import (
 	"github.com/sh4869221b/niconico-mygo-shared/bounded"
 	"github.com/sh4869221b/niconico-mygo-shared/mygo"
 	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
+	thumbnailcheck "github.com/sh4869221b/niconico-mygo-shared/thumbnail"
 )
 
 const (
@@ -168,9 +167,8 @@ func fetchThumbnail(ctx context.Context, client *http.Client, target string) *ui
 	if err != nil || ctx.Err() != nil || len(data) > thumbnailByteLimit {
 		return nil
 	}
-	info, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || ctx.Err() != nil || info.Width <= 0 || info.Height <= 0 ||
-		info.Width > thumbnailMaxDimension || info.Height > thumbnailMaxDimension {
+	limits := thumbnailcheck.Limits{MaxDimension: thumbnailMaxDimension}
+	if !limits.Validate(data) || ctx.Err() != nil {
 		return nil
 	}
 	img, _ := ui.DecodeBitmapScaled(data, 320)
