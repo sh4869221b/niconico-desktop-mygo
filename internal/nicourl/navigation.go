@@ -38,6 +38,16 @@ func ParseNavigation(raw string) *url.URL {
 	return nil
 }
 
+// ParsePopup accepts the same destinations as ordinary navigation. Only the
+// account host may open a page without an explicit user gesture.
+func ParsePopup(raw string, userInitiated bool) *url.URL {
+	u := ParseNavigation(raw)
+	if u == nil || !userInitiated && !strings.EqualFold(u.Hostname(), "account.nicovideo.jp") {
+		return nil
+	}
+	return u
+}
+
 // IsVideoHost reports whether host serves video pages on the main or mobile site.
 func IsVideoHost(host string) bool {
 	switch strings.ToLower(host) {

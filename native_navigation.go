@@ -269,7 +269,7 @@ func (b *browser) playOfficialLink(view *mygo.WebView, raw string, alreadyNaviga
 		return false
 	}
 	go mygo.RunOnMain(func() {
-		if b.closed || !b.official || b.web != view {
+		if !b.ownsOfficial(view) {
 			return
 		}
 		if alreadyNavigated {
