@@ -25,10 +25,11 @@ func (b *browser) fetchNativeTags(p *playerWindow, n *nativePlayer) {
 	generation := n.tagGeneration
 	n.tagLoading = true
 	n.tagNotice = "タグを読み込んでいます…"
+	parent, client, route, watch := n.metadataCtx, b.catalog, n.metadataRoute, n.metadataWatch
 	go func() {
-		ctx, cancel := context.WithTimeout(n.metadataCtx, 25*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 25*time.Second)
 		defer cancel()
-		tags, publisher, err := playbackDetails(ctx, b.catalog, n.metadataRoute, n.metadataWatch)
+		tags, publisher, err := playbackDetails(ctx, client, route, watch)
 		mygo.RunOnMain(func() {
 			if !b.acceptsNativeMetadata(p, n, true, generation) {
 				return
@@ -70,22 +71,12 @@ func (b *browser) fetchNativeComments(p *playerWindow, n *nativePlayer) {
 	generation := n.commentGeneration
 	n.commentsLoading = true
 	n.commentNotice = "コメントを読み込んでいます…"
+	parent, watch := n.metadataCtx, n.metadataWatch
 	go func() {
-		ctx, cancel := context.WithTimeout(n.metadataCtx, 25*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 25*time.Second)
 		defer cancel()
-		rows, err := nativeComments(ctx, n.metadataWatch)
-		details := &nativeCommentData{rows: rows, cues: makeDanmakuCues(rows)}
-		// The list only needs the text, time and resolved author from here on.
-		for i := range rows {
-			rows[i].Commands = nil
-		}
-		if err != nil {
-			details.notice = "コメントを取得できませんでした。"
-		} else if len(rows) == 0 {
-			details.notice = "表示できる日本語コメントはありません。"
-		} else if len(rows) == 15000 {
-			details.notice = "取得したコメントのうち15,000件まで表示しています。"
-		}
+		rows, err := nativeComments(ctx, watch)
+		details := prepareNativeComments(rows, err)
 		b.onCatalogMain(func() {
 			if !b.acceptsNativeMetadata(p, n, false, generation) {
 				return

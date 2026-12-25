@@ -91,12 +91,6 @@ type nativePlayer struct {
 const defaultNativeVolume = 80
 const nativeStartTimeout = 20 * time.Second
 
-type nativeCommentData struct {
-	rows   []timedComment
-	cues   []danmaku.Cue
-	notice string
-}
-
 func (p *playerWindow) stopNative() {
 	if n := p.native; n != nil {
 		n.danmaku.StopVideo()
@@ -272,19 +266,6 @@ func (n *nativePlayer) startExpired(c *ui.Context) bool {
 	}
 	c.After(remaining)
 	return false
-}
-
-func (n *nativePlayer) installComments(blocked map[commentAuthor]bool) {
-	if data := n.stagedComments; data != nil && n.stream.Ready() && !n.stream.Preparing() {
-		n.stagedComments = nil
-		n.allComments, n.allCues, n.commentNotice = data.rows, data.cues, data.notice
-		n.filteredCues = nil
-		clear(n.danmaku.Layouts) // row indices belong to one response
-		if w := n.startMetrics; w != nil && w.source != data {
-			n.cancelStartMetrics()
-		}
-		n.filterCommentNG(blocked)
-	}
 }
 
 func readPlaybackCookie(list func(mygo.CookieFilter) ([]mygo.Cookie, error), now time.Time) (*http.Cookie, error) {

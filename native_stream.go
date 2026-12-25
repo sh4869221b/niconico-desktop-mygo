@@ -44,13 +44,6 @@ type nativeSource struct {
 	delivery        []*http.Cookie
 	watch           watchData
 }
-type timedComment struct {
-	Body     string
-	VposMs   int64
-	Commands []string
-	UserID   json.RawMessage
-	author   commentAuthor
-}
 
 func streamClient(jar http.CookieJar) *http.Client {
 	return &http.Client{Jar: jar, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
