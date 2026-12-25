@@ -82,7 +82,7 @@ func TestNativeCommentsStartOnlyWhenDisplayed(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			dir := t.TempDir()
-			tagBackSynctest(t, func(t *testing.T) {
+			headlessSynctest(t, func(t *testing.T) {
 				b, p, n, pump, requests := nativeCommentDemandFixture(t, dir)
 				b.nativeDisplay = nativeDisplayPreferences{Danmaku: test.danmaku, HideComments: test.hideList}
 				b.fetchVisibleNativeComments(p, n)
@@ -125,7 +125,7 @@ func TestNativeCommentsStartOnlyWhenDisplayed(t *testing.T) {
 
 func TestNativeCommentDemandKeepsExplicitRetryAndRejectsReplacedAttempts(t *testing.T) {
 	dir := t.TempDir()
-	tagBackSynctest(t, func(t *testing.T) {
+	headlessSynctest(t, func(t *testing.T) {
 		b, p, n, pump, successes := nativeCommentDemandFixture(t, dir)
 		b.nativeDisplay = nativeDisplayPreferences{Danmaku: "hide", HideComments: true}
 		good := http.DefaultTransport
@@ -232,7 +232,7 @@ func nativeCommentDemandWithData(t *testing.T, dir, data string) (*browser, *pla
 func TestNativeCommentBurstFromPlayerToggle(t *testing.T) {
 	dir := t.TempDir()
 	data := commentReplayJSON(nativeCommentLimit+3, 40, 112, "Unique")
-	tagBackSynctest(t, func(t *testing.T) {
+	headlessSynctest(t, func(t *testing.T) {
 		b, p, n, pump, requests := nativeCommentDemandWithData(t, dir, data)
 		n.metadataWatch.Video.ID = "sm9"
 		b.nativeDisplay = nativeDisplayPreferences{Danmaku: "hide", HideComments: true}

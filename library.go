@@ -1,22 +1,18 @@
 package main
 
 import (
-	"encoding/json"
-	"errors"
 	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
-
-	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
-	"github.com/sh4869221b/niconico-mygo-shared/bounded"
 )
 
-const maxLibraryBytes = 2_000_000
+const (
+	libraryPinLimit     = 500
+	libraryHistoryLimit = 100
+)
 
 type entry struct {
 	URL             string
@@ -35,22 +31,8 @@ type library struct {
 	History []entry
 }
 
-type entryURL struct {
-	canonical, kind string
-	route           screenRoute
-}
-
-func classifyEntryURL(raw string) entryURL {
-	if r, ok := desktopWatchRoute(raw); ok {
-		return entryURL{canonical: raw, kind: "動画", route: r}
-	}
-	parsed := nicourl.ParseNavigation(raw)
-	link, kind := canonicalNavigation(parsed)
-	return entryURL{canonical: link, kind: kind, route: routeForNavigation(raw, parsed, link, kind)}
-}
-
 func makeEntry(raw, title string) (entry, bool) {
-	x := classifyEntryURL(raw)
+	x := resolveNavigation(raw)
 	if x.canonical == "" {
 		return entry{}, false
 	}
@@ -58,7 +40,7 @@ func makeEntry(raw, title string) (entry, bool) {
 	return e, true
 }
 
-func (x entryURL) identity() string {
+func (x navigationTarget) identity() string {
 	if x.route.officialBrowse {
 		// Preserve the conditions that require an official browse page.
 		return x.route.target
@@ -66,7 +48,7 @@ func (x entryURL) identity() string {
 	return x.canonical
 }
 
-func (x entryURL) makeEntry(title string) (entry, screenRoute) {
+func (x navigationTarget) makeEntry(title string) (entry, screenRoute) {
 	r, u := x.route, x.identity()
 	title = strings.TrimSpace(strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
@@ -111,13 +93,13 @@ func normalize(xs []entry, limit int, videosOnly bool) []entry {
 	seen := make(map[string]bool, min(len(xs), limit))
 	out := make([]entry, 0, min(len(xs), limit))
 	for _, original := range xs {
-		var x entryURL
+		var x navigationTarget
 		if original.Target != "" {
-			x = classifyEntryURL(original.Target)
+			x = resolveNavigation(original.Target)
 		}
 		// A persisted target must still identify the stored resource.
 		if x.canonical == "" || x.canonical != original.URL {
-			x = classifyEntryURL(original.URL)
+			x = resolveNavigation(original.URL)
 		}
 		if x.canonical == "" || videosOnly && x.kind != "動画" {
 			continue
@@ -140,83 +122,6 @@ func normalize(xs []entry, limit int, videosOnly bool) []entry {
 		}
 	}
 	return out
-}
-func loadLibrary(path string) (library, error) {
-	raw, err := readLibrary(path)
-	if err != nil {
-		return library{}, err
-	}
-	return decodeLibrary(raw)
-}
-
-// A nil result denotes a missing file, distinct from an empty, invalid file.
-func readLibrary(path string) ([]byte, error) {
-	f, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	var size int64
-	if info, err := f.Stat(); err == nil {
-		size = info.Size()
-	}
-	raw, err := bounded.Read(f, size, maxLibraryBytes)
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) > maxLibraryBytes {
-		return nil, errors.New("library exceeds size limit")
-	}
-	return raw, nil
-}
-
-func decodeLibrary(raw []byte) (library, error) {
-	if raw == nil {
-		return library{}, nil
-	}
-	var l *library
-	if err := json.Unmarshal(raw, &l); err != nil {
-		return library{}, err
-	}
-	if l == nil {
-		return library{}, errors.New("library is not an object")
-	}
-	l.Pins = normalize(l.Pins, 500, false)
-	l.History = normalize(l.History, 100, true)
-	return *l, nil
-}
-func saveLibrary(path string, l library) error {
-	data, err := json.MarshalIndent(l, "", "  ")
-	if err != nil {
-		return err
-	}
-	if len(data) > maxLibraryBytes {
-		return errors.New("library exceeds size limit")
-	}
-	dir := filepath.Dir(path)
-	if err = os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(dir, ".library-*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if err = observeLibrary60("write", func() error { _, e := f.Write(data); return e }); err != nil {
-		f.Close()
-		return err
-	}
-	if err = observeLibrary60("sync", f.Sync); err != nil {
-		f.Close()
-		return err
-	}
-	if err = observeLibrary60("close", f.Close); err != nil {
-		return err
-	}
-	return observeLibrary60("rename", func() error { return os.Rename(f.Name(), path) })
 }
 
 func (e entry) openURL() string {
@@ -291,4 +196,63 @@ func (l *library) fillPinTitle(e entry) bool {
 	}
 	l.Pins[i].Title = e.Title
 	return true
+}
+
+type pinResult uint8
+
+const (
+	pinFull pinResult = iota
+	pinAdded
+	pinRenamed
+	pinDuplicate
+)
+
+func (l library) hasPin(url string) bool {
+	return slices.ContainsFunc(l.Pins, func(item entry) bool { return item.URL == url })
+}
+
+func (l *library) addPin(e entry) pinResult {
+	if l.hasPin(e.URL) {
+		if l.fillPinTitle(e) {
+			return pinRenamed
+		}
+		return pinDuplicate
+	}
+	if len(l.Pins) >= libraryPinLimit {
+		return pinFull
+	}
+	l.Pins = putFirst(l.Pins, e, libraryPinLimit)
+	return pinAdded
+}
+
+// recordVisit applies a visit to the latest library. A queued edit supplies
+// the time of its committed visit, zero until the first successful save.
+// Follow-up events may update that visit but cannot recreate a deleted one
+// or overwrite a newer visit from another process.
+func (l *library) recordVisit(next entry, continuing bool, committed *time.Time) (time.Time, bool) {
+	i := slices.IndexFunc(l.History, func(e entry) bool { return e.URL == next.URL })
+	if committed != nil {
+		continuing = !committed.IsZero()
+		if continuing && (i < 0 || !l.History[i].LastViewedAt.Equal(*committed)) {
+			return time.Time{}, false
+		}
+		if !continuing && i >= 0 && l.History[i].LastViewedAt.After(next.LastViewedAt) {
+			return time.Time{}, false
+		}
+	}
+	if i >= 0 {
+		previous := l.History[i]
+		next = copyHistoryProgress(next, previous)
+		if next.Title == next.URL {
+			next.Title = previous.Title
+		}
+		if !previous.LastViewedAt.IsZero() && (continuing || previous.LastViewedAt.After(next.LastViewedAt)) {
+			next.LastViewedAt = previous.LastViewedAt
+		}
+	}
+	if len(l.History) > 0 && l.History[0] == next {
+		return next.LastViewedAt, false
+	}
+	l.History = putFirst(l.History, next, libraryHistoryLimit)
+	return next.LastViewedAt, true
 }

@@ -12,7 +12,7 @@ import (
 
 func TestNativeAudioControlsCoalesceAndKeepLatestDuringClose(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "playback.json")
-	tagBackSynctest(t, func(t *testing.T) {
+	headlessSynctest(t, func(t *testing.T) {
 		stream, err := testNativePlaybackStream()
 		if err != nil {
 			t.Fatal(err)
@@ -96,7 +96,7 @@ func TestNativeAudioControlsCoalesceAndKeepLatestDuringClose(t *testing.T) {
 
 func TestNativeAudioSaveFailureCanRetryAndSessionFlushesPendingValue(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "playback.json")
-	tagBackSynctest(t, func(t *testing.T) {
+	headlessSynctest(t, func(t *testing.T) {
 		b := &browser{nativeVolume: 30, playbackPath: path}
 		pump := startAudioSaveTest(b)
 		s := b.nativeAudioSaves
@@ -130,7 +130,7 @@ func TestNativeAudioSaveFailureCanRetryAndSessionFlushesPendingValue(t *testing.
 
 func TestNativeAudioCloseStaysOpenAfterPersistentWriteFailure(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "playback.json")
-	tagBackSynctest(t, func(t *testing.T) {
+	headlessSynctest(t, func(t *testing.T) {
 		b := &browser{nativeVolume: 50, playbackPath: path}
 		pump := startAudioSaveTest(b)
 		s := b.nativeAudioSaves

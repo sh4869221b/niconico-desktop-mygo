@@ -10,7 +10,7 @@ import (
 )
 
 func TestNarrowSearchKeepsResultsReachableDuringTagLookup(t *testing.T) {
-	tagBackSynctest(t, func(t *testing.T) {
+	headlessSynctest(t, func(t *testing.T) {
 		const firstTitle = "作品 01"
 		const selectedTitle = "作品 20"
 		longTag := strings.Repeat("長いタグ", 12)

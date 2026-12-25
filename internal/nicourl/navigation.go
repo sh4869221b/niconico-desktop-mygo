@@ -38,6 +38,43 @@ func ParseNavigation(raw string) *url.URL {
 	return nil
 }
 
+// ParsePopup accepts the same destinations as ordinary navigation. Only the
+// account host may open a page without an explicit user gesture.
+func ParsePopup(raw string, userInitiated bool) *url.URL {
+	u := ParseNavigation(raw)
+	if u == nil || !userInitiated && !strings.EqualFold(u.Hostname(), "account.nicovideo.jp") {
+		return nil
+	}
+	return u
+}
+
+// Thumbnail returns an HTTPS URL for the two supported catalog image CDNs.
+// Normalize old HTTP links in API results, preserving the path and query.
+func Thumbnail(raw string) string {
+	if raw == "" || len(raw) > 2048 {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Opaque != "" || u.Fragment != "" ||
+		(u.Scheme != "http" && u.Scheme != "https") {
+		return ""
+	}
+	switch u.Host {
+	case "nicovideo.cdn.nimg.jp":
+		if !strings.HasPrefix(u.Path, "/thumbnails/") {
+			return ""
+		}
+	case "img.cdn.nimg.jp":
+		if !strings.HasPrefix(u.Path, "/s/nicovideo/thumbnails/") {
+			return ""
+		}
+	default:
+		return ""
+	}
+	u.Scheme = "https"
+	return u.String()
+}
+
 // IsVideoHost reports whether host serves video pages on the main or mobile site.
 func IsVideoHost(host string) bool {
 	switch strings.ToLower(host) {

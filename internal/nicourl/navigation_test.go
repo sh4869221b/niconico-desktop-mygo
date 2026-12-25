@@ -46,3 +46,23 @@ func TestSearchKeepsExactTagFromVideoMetadata(t *testing.T) {
 		t.Fatalf("resolved search-box input = %q", got)
 	}
 }
+
+func TestPopupRequiresUserGestureExceptForAccount(t *testing.T) {
+	for _, tc := range []struct {
+		target           string
+		gesture, allowed bool
+	}{
+		{Home + "watch/sm9", true, true},
+		{Home + "watch/sm9", false, false},
+		{"https://ACCOUNT.nicovideo.jp:443/login", false, true},
+		{"https://account.nicovideo.jp:444/login", true, false},
+		{"http://account.nicovideo.jp/login", false, false},
+		{"https://account.nicovideo.jp@example.org/", true, false},
+		{"https://account.nicovideo.jp.example.org/", false, false},
+		{"file:///watch/sm9", true, false},
+	} {
+		if got := ParsePopup(tc.target, tc.gesture); (got != nil) != tc.allowed {
+			t.Errorf("ParsePopup(%q, %t) = %v", tc.target, tc.gesture, got)
+		}
+	}
+}

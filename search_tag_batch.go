@@ -14,8 +14,6 @@ import (
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 )
 
-const publicSearchMode = "公開検索"
-const signedInSearchMode = "ログイン検索"
 const snapshotTagTimeout = 2 * time.Second
 const snapshotVideoBatchSize = 100
 

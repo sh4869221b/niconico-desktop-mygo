@@ -14,6 +14,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 )
 
@@ -50,11 +51,11 @@ func TestThumbnailFetch(t *testing.T) {
 		"https://example.com/thumbnails/9/9", "https://nicovideo.cdn.nimg.jp.evil.example/thumbnails/9/9",
 		"https://user@nicovideo.cdn.nimg.jp/thumbnails/9/9", "https://nicovideo.cdn.nimg.jp:446/thumbnails/9/9",
 	} {
-		if normalizeThumbnailURL(raw) != "" {
+		if nicourl.Thumbnail(raw) != "" {
 			t.Errorf("accepted %q", raw)
 		}
 	}
-	if got := normalizeThumbnailURL("http" + target[5:]); got != target {
+	if got := nicourl.Thumbnail("http" + target[5:]); got != target {
 		t.Fatalf("HTTP thumbnail normalized to %q", got)
 	}
 	img := image.NewRGBA(image.Rect(0, 0, 640, 360))
@@ -153,7 +154,7 @@ func TestThumbnailRejectsFailedAndOversizedResponses(t *testing.T) {
 }
 
 func TestThumbnailCancelledViewportJobsDoNotHideVisibleRows(t *testing.T) {
-	tagBackSynctest(t, func(t *testing.T) {
+	headlessSynctest(t, func(t *testing.T) {
 		var pngData bytes.Buffer
 		if err := png.Encode(&pngData, image.NewRGBA(image.Rect(0, 0, 640, 360))); err != nil {
 			t.Fatal(err)

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/delivery"
 	"github.com/sh4869221b/niconico-mygo-shared/danmaku"
 )
 
@@ -60,7 +61,7 @@ func BenchmarkCommentPreparation(b *testing.B) {
 }
 
 func BenchmarkPlaylist(b *testing.B) {
-	base, err := url.Parse("https://" + deliveryHost + "/video/playlist.m3u8")
+	base, err := url.Parse("https://" + delivery.Host + "/video/playlist.m3u8")
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -72,7 +73,7 @@ func BenchmarkPlaylist(b *testing.B) {
 	}
 	playlist := text.String()
 	for b.Loop() {
-		if _, err := rewriteHLS(playlist, base, p.playlistRouter()); err != nil {
+		if _, err := delivery.RewritePlaylist(playlist, base, p.playlistRouter()); err != nil {
 			b.Fatal(err)
 		}
 	}

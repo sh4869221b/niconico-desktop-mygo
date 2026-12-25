@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/delivery"
 	"github.com/sh4869221b/niconico-mygo-shared/mygo"
 	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 )
@@ -244,7 +245,7 @@ func TestSignedWatchLoginClassification(t *testing.T) {
 		{"access 401", access, "", true, true, 401, false},
 		{"access 403", access, "", true, true, 403, false},
 		{"access envelope 401", access, `{"meta":{"status":401}}`, true, true, 200, false},
-		{"delivery expiry", "https://" + deliveryHost + "/test", "", true, false, 410, false},
+		{"delivery expiry", "https://" + delivery.Host + "/test", "", true, false, 410, false},
 		{"watch 503", watch, "", true, false, 503, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

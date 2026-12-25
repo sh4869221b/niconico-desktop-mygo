@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 )
 
 const seriesVideoPageSize = 100
@@ -104,7 +106,7 @@ func (c catalog) series(ctx context.Context, r screenRoute) (catalogPage, error)
 				title = fmt.Sprintf("シリーズ %s", id)
 			}
 			link := home + "user/" + r.key + "/series/" + id
-			page.items = append(page.items, card{link: link, title: title, thumbnail: normalizeThumbnailURL(entry.ThumbnailURL)})
+			page.items = append(page.items, card{link: link, title: title, thumbnail: nicourl.Thumbnail(entry.ThumbnailURL)})
 		}
 		if hasPrivate && len(page.items) == 0 {
 			page.emptyNotice = "この投稿者のシリーズは非公開です。"

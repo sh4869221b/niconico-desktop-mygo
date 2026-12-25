@@ -40,25 +40,36 @@ func decodeJSON(r io.Reader, dst any) error {
 
 // Write replaces path with a synced temporary file in the same directory.
 func Write(path string, data []byte) error {
+	return WriteObserved(path, ".settings-*.tmp", data, func(_ string, action func() error) error {
+		return action()
+	})
+}
+
+// WriteObserved uses the same replacement protocol as Write and lets the
+// storage measurement wrap individual operations. A failed stage never
+// advances to the next one. An open temporary file is closed before removal.
+func WriteObserved(path, pattern string, data []byte, observe func(string, func() error) error) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".settings-*.tmp")
+	f, err := os.CreateTemp(dir, pattern)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	_, err = f.Write(data)
-	if err == nil {
-		err = f.Sync()
-	}
-	cerr := f.Close()
-	if err != nil {
+	if err := observe("write", func() error { _, err := f.Write(data); return err }); err != nil {
+		f.Close()
 		return err
 	}
-	if cerr != nil {
-		return cerr
+	if err := observe("sync", f.Sync); err != nil {
+		f.Close()
+		return err
 	}
-	return os.Rename(f.Name(), path)
+	if err := observe("close", f.Close); err != nil {
+		// The observer may fail without invoking Close.
+		f.Close()
+		return err
+	}
+	return observe("rename", func() error { return os.Rename(f.Name(), path) })
 }

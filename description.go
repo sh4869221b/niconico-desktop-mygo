@@ -37,7 +37,7 @@ func descriptionLink(raw string) (card, string) {
 			raw = "https://" + raw
 		}
 	}
-	x := classifyEntryURL(raw)
+	x := resolveNavigation(raw)
 	link, kind, r := x.canonical, x.kind, x.route
 	switch {
 	case r.kind == screenVideo:

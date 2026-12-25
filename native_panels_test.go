@@ -117,7 +117,7 @@ func TestFullScreenRestoresReadingPositionAndFocus(t *testing.T) {
 
 func TestRestoredFullScreenDefersHiddenCommentList(t *testing.T) {
 	dir := t.TempDir()
-	tagBackSynctest(t, func(t *testing.T) {
+	headlessSynctest(t, func(t *testing.T) {
 		b, p, n, pump, requests := nativeCommentDemandFixture(t, dir)
 		b.nativeDisplay = nativeDisplayPreferences{Danmaku: "hide", ShowOverview: true}
 		screen := &testPlayerScreen{full: true}

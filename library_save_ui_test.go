@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/settingsfile"
@@ -93,10 +94,15 @@ func clickLibraryControl(t *testing.T, view *ui.Tester, label string) {
 }
 
 func TestPinWaitsForDurableSaveWhileToolbarRemainsUsable(t *testing.T) {
+	headlessSynctest(t, testPinWhileLocked)
+}
+
+func testPinWhileLocked(t *testing.T) {
 	b, receive := newLibrarySaveTestBrowser(t, library{})
 	unlock := holdLibraryTestLock(t, b.libraryPath)
 	view := ui.NewTester(b.draw, 1260, 850)
 	clickLibraryControl(t, view, "☆ 登録")
+	synctest.Wait()
 	if b.librarySaves.pending != 1 || !view.HasText("保存を待っています") ||
 		view.HasText("を登録しました") || len(b.data.Pins) != 0 {
 		t.Fatalf("an uncommitted registration was exposed as saved: %v", view.Texts())
@@ -363,6 +369,14 @@ func TestPlayerSwitchKeepsOutgoingProgressWhenSaveQueueIsFull(t *testing.T) {
 }
 
 func TestInitialNativeHistoryIsRetriedAfterTheQueueFrees(t *testing.T) {
+	headlessSynctest(t, func(t *testing.T) { testNativeHistoryRetry(t, false) })
+}
+
+func TestInitialNativeHistoryRequiresRetryAfterLockTimeout(t *testing.T) {
+	headlessSynctest(t, func(t *testing.T) { testNativeHistoryRetry(t, true) })
+}
+
+func testNativeHistoryRetry(t *testing.T, expireLockWait bool) {
 	b, receive := newLibrarySaveTestBrowser(t, library{})
 	stream, err := ui.NewVideoPlayer(danmakuTestVideo{image.NewRGBA(image.Rect(0, 0, 40, 30))})
 	if err != nil {
@@ -380,13 +394,34 @@ func TestInitialNativeHistoryIsRetriedAfterTheQueueFrees(t *testing.T) {
 			t.Fatal("could not fill the queue")
 		}
 	}
+	// Let the worker reach the real lock before drawing. The frame's CPU
+	// cost under -race must not decide whether the first write times out.
+	synctest.Wait()
 	view := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 1000, 750)
 	view.Frame()
 	if !stream.Ready() || n.recorded || p.queuedHistoryVisit != nil || b.requestLibraryClose() {
 		t.Fatal("the full queue marked an unrecorded visit as recorded or allowed closing")
 	}
+	s := b.librarySaves
+	if expireLockWait {
+		start := time.Now()
+		receive()
+		if elapsed := time.Since(start); elapsed != time.Second || !s.failed || s.pending != librarySaveQueueCapacity {
+			t.Fatalf("lock timeout after %v: failed=%v, pending=%d", elapsed, s.failed, s.pending)
+		}
+		view.Frame()
+		if n.recorded || p.queuedHistoryVisit != nil || b.requestLibraryClose() {
+			t.Fatal("a failed write freed a slot or allowed closing")
+		}
+	}
 	unlock()
+	if expireLockWait {
+		s.retry()
+	}
 	receive()
+	if s.failed || s.pending != librarySaveQueueCapacity-1 {
+		t.Fatalf("first write did not free one slot: failed=%v, pending=%d", s.failed, s.pending)
+	}
 	view.Frame()
 	if !n.recorded || p.queuedHistoryVisit == nil {
 		t.Fatal("the native view did not retry after a queue slot became available")

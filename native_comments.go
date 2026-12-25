@@ -1,7 +1,6 @@
 package main
 
 import (
-	"slices"
 	"sort"
 	"time"
 
@@ -40,6 +39,19 @@ func (f *commentFollow) row(at time.Duration, comments []timedComment, rows []in
 	return row, true
 }
 
+func (n *nativePlayer) installComments(blocked map[commentAuthor]bool) {
+	if data := n.stagedComments; data != nil && n.stream.Ready() && !n.stream.Preparing() {
+		n.stagedComments = nil
+		n.allComments, n.allCues, n.commentNotice = data.rows, data.cues, data.notice
+		n.filteredCues = nil
+		clear(n.danmaku.Layouts) // row indices belong to one response
+		if w := n.startMetrics; w != nil && w.source != data {
+			n.cancelStartMetrics()
+		}
+		n.filterCommentNG(blocked)
+	}
+}
+
 // Rebuild both views only when the comment response or the local NG list changes.
 func (n *nativePlayer) applyCommentNG(blocked map[commentAuthor]bool) {
 	n.cancelStartMetrics()
@@ -48,59 +60,9 @@ func (n *nativePlayer) applyCommentNG(blocked map[commentAuthor]bool) {
 
 func (n *nativePlayer) filterCommentNG(blocked map[commentAuthor]bool) {
 	n.heatmap = density.Histogram{}
-	// A single NG entry can be compared directly.
-	var single commentAuthor
-	var enabled bool
-	if len(blocked) == 1 {
-		for author, on := range blocked {
-			single, enabled = author, on
-		}
-	}
-	isBlocked := func(a commentAuthor) bool {
-		if len(blocked) == 1 {
-			return enabled && a == single
-		}
-		return blocked[a]
-	}
-	// The list and the overlay have different orders. Mark the hidden
-	// rows once so the overlay never hashes an author a second time.
-	var hidden [(nativeCommentLimit + 63) / 64]uint64
-	n.commentRows = slices.Grow(n.commentRows[:0], len(n.allComments))
-	if len(blocked) == 0 {
-		n.commentRows = n.commentRows[:len(n.allComments)]
-		for i := range n.commentRows {
-			n.commentRows[i] = i
-		}
-	} else {
-		for i := range n.allComments {
-			if !isBlocked(n.allComments[i].author) {
-				n.commentRows = append(n.commentRows, i)
-			} else {
-				hidden[i/64] |= 1 << (i % 64)
-			}
-		}
-	}
-	// The overlay reads the source cues directly when nothing is blocked.
-	// Only the separate buffer can be overwritten by a later NG edit.
-	if len(n.commentRows) == len(n.allComments) {
-		n.filteredCues = nil
-		n.comments = n.allCues
-	} else {
-		filtered := slices.Grow(n.filteredCues[:0], len(n.commentRows))
-		// Copy whole surviving runs between blocked authors.
-		start := 0
-		for i := range n.allCues {
-			if j := n.allCues[i].Row; hidden[j/64]&(1<<(j%64)) != 0 {
-				filtered = append(filtered, n.allCues[start:i]...)
-				start = i + 1
-			}
-		}
-		filtered = append(filtered, n.allCues[start:]...)
-		if len(filtered) < len(n.filteredCues) {
-			clear(n.filteredCues[len(filtered):])
-		}
-		n.filteredCues, n.comments = filtered, filtered
-	}
+	source := nativeCommentData{rows: n.allComments, cues: n.allCues}
+	selection := source.visible(blocked, n.commentRows, n.filteredCues)
+	n.commentRows, n.comments, n.filteredCues = selection.rows, selection.cues, selection.buffer
 	if !n.showComments || len(n.comments) == 0 {
 		n.danmaku.InvalidateLayout()
 	} else {

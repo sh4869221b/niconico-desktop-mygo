@@ -3,11 +3,10 @@ package main
 import (
 	"context"
 	"net/http"
-	"net/url"
 	"slices"
-	"strings"
 	"time"
 
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 	"github.com/sh4869221b/niconico-mygo-shared/bounded"
 	"github.com/sh4869221b/niconico-mygo-shared/mygo"
 	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
@@ -20,31 +19,6 @@ const (
 	thumbnailByteLimit    = 1 << 20
 	thumbnailMaxDimension = 1920
 )
-
-func normalizeThumbnailURL(raw string) string {
-	if raw == "" || len(raw) > 2048 {
-		return ""
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.User != nil || u.Opaque != "" || u.Fragment != "" ||
-		(u.Scheme != "http" && u.Scheme != "https") {
-		return ""
-	}
-	switch u.Host {
-	case "nicovideo.cdn.nimg.jp":
-		if !strings.HasPrefix(u.Path, "/thumbnails/") {
-			return ""
-		}
-	case "img.cdn.nimg.jp":
-		if !strings.HasPrefix(u.Path, "/s/nicovideo/thumbnails/") {
-			return ""
-		}
-	default:
-		return ""
-	}
-	u.Scheme = "https"
-	return u.String()
-}
 
 type thumbnailEntry struct {
 	image   *ui.Bitmap
@@ -147,7 +121,7 @@ func (s *thumbnails) image(target string) *ui.Bitmap {
 }
 
 func fetchThumbnail(ctx context.Context, client *http.Client, target string) *ui.Bitmap {
-	if target == "" || normalizeThumbnailURL(target) != target {
+	if target == "" || nicourl.Thumbnail(target) != target {
 		return nil
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)

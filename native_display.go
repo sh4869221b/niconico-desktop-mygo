@@ -178,3 +178,18 @@ func (b *browser) drawNativeDisplaySettings(c *ui.Context) {
 		ui.Text(c, b.nativeDisplayNotice).Wrap()
 	}
 }
+
+// A hidden overlay drops layouts. The comment panel may still be visible,
+// so keep any fetched rows and let the first visible surface start a fetch.
+func (b *browser) toggleNativeDanmaku(p *playerWindow, n *nativePlayer) {
+	n.showComments = !n.showComments
+	n.danmaku.Prewarm.Reset()
+	b.nativeDisplay.Danmaku = "hide"
+	if n.showComments {
+		b.nativeDisplay.Danmaku = "show"
+		b.fetchVisibleNativeComments(p, n)
+	} else {
+		clear(n.danmaku.Layouts)
+	}
+	b.saveNativeDisplay()
+}

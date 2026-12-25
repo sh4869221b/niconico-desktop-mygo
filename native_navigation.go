@@ -3,37 +3,12 @@ package main
 import (
 	"context"
 	"errors"
-	"net/http"
-	"net/url"
 	"slices"
 	"time"
 
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 	"github.com/sh4869221b/niconico-mygo-shared/mygo"
 )
-
-func readSessionCookie(list func(mygo.CookieFilter) ([]mygo.Cookie, error), target string, now time.Time) (*http.Cookie, error) {
-	u, err := url.Parse(target)
-	if err != nil || !sessionEndpoint(u) {
-		return nil, errSignIn
-	}
-	values, err := list(mygo.CookieFilter{URL: target, Name: "user_session"})
-	if err != nil {
-		return nil, errors.New("ログイン情報を読み取れませんでした")
-	}
-	for _, value := range values {
-		if value.Name != "user_session" || !value.Secure ||
-			value.Domain != ".nicovideo.jp" && value.Domain != apiHost && value.Domain != "."+apiHost ||
-			!value.Expires.IsZero() && !value.Expires.After(now) {
-			continue
-		}
-		c := &http.Cookie{Name: value.Name, Value: value.Value, Secure: true, HttpOnly: true}
-		if c.Value != "" && c.Valid() == nil {
-			return c, nil
-		}
-	}
-	return nil, errSignIn
-}
 
 func (b *browser) navigate(link string) {
 	if nicourl.ParseNavigation(link) == nil {
@@ -269,7 +244,7 @@ func (b *browser) playOfficialLink(view *mygo.WebView, raw string, alreadyNaviga
 		return false
 	}
 	go mygo.RunOnMain(func() {
-		if b.closed || !b.official || b.web != view {
+		if !b.ownsOfficial(view) {
 			return
 		}
 		if alreadyNavigated {

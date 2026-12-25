@@ -105,8 +105,6 @@ func (b *browser) requireLogin(ticket uint64) bool {
 	return true
 }
 
-func (r screenRoute) ownList() bool { return r.kind == screenOwnLists || r.kind == screenOwnList }
-
 func (b *browser) ownListOpen() bool {
 	return !b.official && b.index >= 0 && b.index < len(b.navigation) && b.navigation[b.index].ownList()
 }

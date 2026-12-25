@@ -8,11 +8,13 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/delivery"
 )
 
 func TestAppSaveCloseSessionEndKeepsAudioWaitBounded(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "playback.json")
-	tagBackSynctest(t, func(t *testing.T) {
+	headlessSynctest(t, func(t *testing.T) {
 		b := &browser{nativeVolume: 40, playbackPath: path}
 		pump := startAudioSaveTest(b)
 		release := make(chan struct{})
@@ -80,8 +82,8 @@ func TestAppSaveCloseDrainsAllSettingsAndFinalHistory(t *testing.T) {
 			b.saveNativeAudio()
 			author := commentAuthor{ID: "123"}
 			b.submitCommentNGEdit(&b.settingsNG, commentNGEdit{author, true})
-			b.rememberNativeQuality(qualityHigh)
-			b.rememberNativeQuality(qualityEconomy)
+			b.rememberNativeQuality(delivery.High)
+			b.rememberNativeQuality(delivery.Economy)
 			closes := 0
 			if b.requestAppSaveClose(func() { closes++ }) || b.librarySaves.pending != 1 || b.nativeAudioSaves.inFlight == nil ||
 				!b.commentNGSaves.closing || !b.nativeQualitySaves.closing {
@@ -118,7 +120,7 @@ func TestAppSaveCloseDrainsAllSettingsAndFinalHistory(t *testing.T) {
 			prefs, qualityErr := loadPlayback(b.playbackPath)
 			blocked, ngErr := loadCommentNG(b.commentNG.path)
 			if closes != 1 || libErr != nil || audioErr != nil || qualityErr != nil || ngErr != nil || l.History[0].PositionSeconds != 27 ||
-				a != (nativeAudioPreferences{38, true}) || prefs.streamQuality() != qualityEconomy || !blocked.blocked[author] {
+				a != (nativeAudioPreferences{38, true}) || prefs.streamQuality() != delivery.Economy || !blocked.blocked[author] {
 				t.Fatalf("reopening after %d closes: history=%+v (%v), audio=%+v (%v), quality=%+v (%v), NG=%+v (%v)",
 					closes, l, libErr, a, audioErr, prefs, qualityErr, blocked, ngErr)
 			}

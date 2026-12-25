@@ -48,3 +48,49 @@ func TestReadJSONRequiresOneCompleteDocumentWithinLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestWriteObservedStages(t *testing.T) {
+	for _, fail := range []string{"write", "sync", "close", "rename", ""} {
+		name := fail
+		if name == "" {
+			name = "success"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "library.json")
+			if err := Write(path, []byte("old")); err != nil {
+				t.Fatal(err)
+			}
+			injected := errors.New("injected failure")
+			var stages []string
+			err := WriteObserved(path, ".library-*.tmp", []byte("new"), func(stage string, action func() error) error {
+				stages = append(stages, stage)
+				if stage == fail {
+					return injected
+				}
+				return action()
+			})
+			want := "new"
+			order := "write sync close rename"
+			if fail != "" {
+				if !errors.Is(err, injected) {
+					t.Fatalf("lost error during %s: %v", fail, err)
+				}
+				want = "old"
+				before, _, _ := strings.Cut(order, fail)
+				order = before + fail
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(stages, " "); got != order {
+				t.Fatalf("stages %q, want %q", got, order)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != want {
+				t.Fatalf("replacement: %q, %v", got, err)
+			}
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+				t.Fatalf("unexpected staging files: %v, %v", entries, err)
+			}
+		})
+	}
+}

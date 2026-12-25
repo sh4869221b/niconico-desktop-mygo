@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/delivery"
 )
 
 type decoderErrorFixture struct{ error }
@@ -72,7 +74,7 @@ func TestPlaybackSessionScope(t *testing.T) {
 func TestRewriteHLS(t *testing.T) {
 	base, _ := url.Parse("https://delivery.domand.nicovideo.jp/a/master.m3u8?x=y")
 	pass := "#EXTM3U\r\n#EXT-X-MEDIA:TYPE=AUDIO,URI=\"/audio.m3u8?a=b\"\r\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-KEY:METHOD=AES-128,URI=\"keys/one\"\n#EXTINF:5,\nvideo.m4s\n"
-	got, err := rewriteHLS(pass, base, func(u *url.URL) string { return "http://127.0.0.1:99" + u.RequestURI() })
+	got, err := delivery.RewritePlaylist(pass, base, func(u *url.URL) string { return "http://127.0.0.1:99" + u.RequestURI() })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +84,7 @@ func TestRewriteHLS(t *testing.T) {
 		}
 	}
 	for _, s := range []string{"https://external.invalid/a", "#EXT-X-KEY:METHOD=AES-128,URI=\"https://external.invalid/a\"", "#EXT-X-DEFINE:NAME=\"x\",VALUE=\"y\""} {
-		if _, err := rewriteHLS("#EXTM3U\n"+s+"\n", base, func(u *url.URL) string { return u.String() }); err == nil {
+		if _, err := delivery.RewritePlaylist("#EXTM3U\n"+s+"\n", base, func(u *url.URL) string { return u.String() }); err == nil {
 			t.Errorf("accepted %s", s)
 		}
 	}
@@ -94,7 +96,7 @@ func (f streamTransportFunc) RoundTrip(r *http.Request) (*http.Response, error) 
 func TestHLSRelayAuthorization(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	target := "https://" + deliveryHost + "/vod/master.m3u8"
+	target := "https://" + delivery.Host + "/vod/master.m3u8"
 	local, relay, err := startHLS(ctx, nativeSource{playlist: target, delivery: []*http.Cookie{{Name: "domand_bid", Value: "delivery-test"}, {Name: "user_session", Value: "must-not-send"}}})
 	if err != nil {
 		t.Fatal(err)
@@ -132,7 +134,7 @@ func TestHLSRelayAuthorization(t *testing.T) {
 func TestHLSRelayExtensionlessPlaylist(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	local, relay, err := startHLS(ctx, nativeSource{playlist: "https://" + deliveryHost + "/vod/manifest?ticket=fixture"})
+	local, relay, err := startHLS(ctx, nativeSource{playlist: "https://" + delivery.Host + "/vod/manifest?ticket=fixture"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,10 +190,10 @@ func TestHLSRelayExtensionlessPlaylist(t *testing.T) {
 }
 
 func TestPlaylistRouterEachSegmentIsIndependent(t *testing.T) {
-	p := hlsRelay{host: "127.0.0.1:1234", playlist: "https://" + deliveryHost + "/master"}
+	p := hlsRelay{host: "127.0.0.1:1234", playlist: "https://" + delivery.Host + "/master"}
 	route := p.playlistRouter()
 	for _, path := range []string{"/master", "/video/init.mp4", "/video/1.cmfv?part=0", "/video/2.cmfv?part=1", "/video/1.cmfv?part=0"} {
-		u, err := url.Parse("https://" + deliveryHost + path)
+		u, err := url.Parse("https://" + delivery.Host + path)
 		if err != nil {
 			t.Fatal(err)
 		}
