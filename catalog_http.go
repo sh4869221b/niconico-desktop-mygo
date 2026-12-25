@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/sh4869221b/niconico-mygo-shared/bounded"
@@ -38,6 +39,47 @@ func newCatalog(session func(string) (*http.Cookie, error)) catalog {
 		// Do not forward credentials, even on a redirect to another Niconico host.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
+}
+
+func sessionEndpoint(u *url.URL) bool {
+	if u.Scheme != "https" || u.Host != apiHost || u.User != nil {
+		return false
+	}
+	if u.Path == accountSearchPath || u.Path == accountStatusPath {
+		return true
+	}
+	if id, ok := strings.CutPrefix(u.Path, "/v2/series/"); ok && numeric(id, 12) {
+		return true
+	}
+	if user, ok := strings.CutPrefix(u.Path, "/v1/users/"); ok {
+		if id, ok := strings.CutSuffix(user, "/series"); ok && numeric(id, 9) {
+			return true
+		}
+	}
+	const base = "/v1/users/me/mylists"
+	id, ok := strings.CutPrefix(u.Path, base+"/")
+	return u.Path == base || ok && numeric(id, 12)
+}
+
+// Validate the destination before consulting WebView2 and recheck
+// cancellation after the potentially blocking profile lookup.
+func (c catalog) attachSession(req *http.Request) error {
+	if !sessionEndpoint(req.URL) || c.session == nil {
+		return errSignIn
+	}
+	cookie, err := c.session(req.URL.String())
+	if canceled := req.Context().Err(); canceled != nil {
+		return canceled
+	}
+	if err != nil && !errors.Is(err, errSignIn) {
+		return errSessionUnavailable
+	}
+	if err != nil || cookie == nil || cookie.Name != "user_session" || !cookie.Secure ||
+		cookie.Value == "" || cookie.Valid() != nil {
+		return errSignIn
+	}
+	req.AddCookie(cookie)
+	return nil
 }
 
 func (c catalog) request(ctx context.Context, host, path string, q url.Values, private bool) ([]byte, error) {

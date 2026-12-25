@@ -215,25 +215,6 @@ func (n *nativePlayer) startExpired(c *ui.Context) bool {
 	return false
 }
 
-func readPlaybackCookie(list func(mygo.CookieFilter) ([]mygo.Cookie, error), now time.Time) (*http.Cookie, error) {
-	// Query the app's own WebView2 profile, not an external browser.
-	values, err := list(mygo.CookieFilter{URL: home + "api/watch/v3/sm9", Name: "user_session"})
-	if err != nil {
-		return nil, errSignIn
-	}
-	for _, value := range values {
-		if value.Name != "user_session" || !value.Secure || value.Domain != ".nicovideo.jp" ||
-			(!value.Expires.IsZero() && !value.Expires.After(now)) {
-			continue
-		}
-		c := &http.Cookie{Name: value.Name, Value: value.Value, Secure: true, HttpOnly: true}
-		if c.Value != "" && c.Valid() == nil {
-			return c, nil
-		}
-	}
-	return nil, errSignIn
-}
-
 // Read Media Foundation status only for the current decoder, after UI
 // commands have been applied and before submitting another picture.
 func (n *nativePlayer) checkDecoder(c *ui.Context) {

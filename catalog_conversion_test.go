@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/sh4869221b/niconico-mygo-shared/mygo"
 )
 
 func TestCatalogListEnvelopeErrorsPreserveScope(t *testing.T) {
@@ -80,5 +82,28 @@ func TestVideoPageHistoryRequiresMatchingID(t *testing.T) {
 		if (err == nil) != tc.accepted || page.publicDetailAt.Equal(now) != tc.retained {
 			t.Fatalf("id=%q, retained at %v, err=%v", tc.id, page.publicDetailAt, err)
 		}
+	}
+}
+
+func TestPlaybackAndCatalogSessionScopesRemainDistinct(t *testing.T) {
+	now := time.Unix(1000, 0)
+	list := func(filter mygo.CookieFilter) ([]mygo.Cookie, error) {
+		if filter.Name != "user_session" {
+			t.Fatal("unexpected cookie")
+		}
+		return []mygo.Cookie{
+			{Name: "user_session", Secure: true, Domain: apiHost, Value: "catalog"},
+			{Name: "user_session", Secure: true, Domain: ".nicovideo.jp", Value: "expired", Expires: now},
+			{Name: "user_session", Secure: false, Domain: ".nicovideo.jp", Value: "insecure"},
+			{Name: "user_session", Secure: true, Domain: ".nicovideo.jp", Value: "fixture"},
+		}, nil
+	}
+	access, err := readSessionCookie(list, "https://"+apiHost+accountStatusPath, now)
+	if err != nil || access.Value != "catalog" {
+		t.Fatal("catalog did not accept an API cookie")
+	}
+	media, err := readPlaybackCookie(list, now)
+	if err != nil || media.Value != "fixture" || !media.HttpOnly || !media.Secure {
+		t.Fatal("playback accepted an API-only, expired or insecure cookie")
 	}
 }
