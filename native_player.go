@@ -2,9 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"net/http"
 	"strconv"
 	"time"
 
@@ -13,7 +10,6 @@ import (
 	"github.com/sh4869221b/niconico-mygo-shared/density"
 	"github.com/sh4869221b/niconico-mygo-shared/mygo"
 	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
-	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui/video"
 	"github.com/sh4869221b/niconico-mygo-shared/playback"
 )
 
@@ -89,203 +85,6 @@ type nativePlayer struct {
 }
 
 const defaultNativeVolume = 80
-const nativeStartTimeout = 20 * time.Second
-
-func (p *playerWindow) stopNative() {
-	if n := p.native; n != nil {
-		n.danmaku.StopVideo()
-		n.cancelStartMetrics()
-		n.danmaku.Prewarm.Reset()
-		n.scrub.Cancel()
-		n.cancel()
-		if n.stream != nil {
-			n.stream.Close()
-		}
-
-		p.native = nil
-	}
-}
-
-func (p *playerWindow) cancelNativeScrub() {
-	if p.native != nil {
-		p.native.scrub.Cancel()
-	}
-}
-
-func (b *browser) loadNativePlayer(p *playerWindow, route screenRoute) {
-	b.loadNativePlayerQuality(p, route, b.nativeQuality, nil)
-}
-
-func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, quality delivery.Quality, restore *nativeQualityState) {
-	p.stopNative()
-	ctx, cancel := context.WithCancel(context.Background())
-	n := newNativeAttempt(route, route.startTime(), false, cancel)
-	n.danmaku.SetFontSize(int(b.danmakuFontSize))
-	n.quality, n.qualityRestore = quality, restore
-	if restore != nil {
-		restore.apply(n)
-	}
-	p.native, p.target = n, route.target
-	p.win.SetTitle(appName + " ・ 独自プレーヤー")
-	p.win.Invalidate()
-	var session *http.Cookie
-	ticket := uint64(0)
-	if b.session != nil {
-		ticket = b.loginEvidence.issue()
-		session, _ = readPlaybackCookie(b.session.Cookies.List, time.Now())
-	}
-	active := func() bool { return !b.closed && b.player == p && p.native == n }
-	go func() {
-		req, cancelReq := context.WithTimeout(ctx, 25*time.Second)
-		source, err := nativeStreamQuality(req, route.key, session, quality)
-		cancelReq()
-		local := ""
-		var relay *hlsRelay
-		if err == nil {
-			local, relay, err = startHLS(ctx, source)
-			if err != nil {
-				err = errors.New("配信のローカル中継を開始できませんでした。")
-			}
-		}
-		mygo.RunOnMain(func() {
-			if !active() {
-				return
-			}
-			n.loadingStream, n.relay = false, relay
-			n.videoID = source.watch.Video.ID
-			if err != nil {
-				message := err.Error()
-				if errors.Is(err, errSignIn) {
-					if b.requireLogin(ticket) {
-						message += " メイン画面でログインしてから再試行してください。"
-					} else {
-						message = "再生開始時のログイン状態を確認できませんでした。再試行してください。"
-					}
-				}
-				n.failStream(message)
-			} else if n.stream, err = video.OpenURL(local); err != nil {
-				n.failStream("Windows の動画再生機能で配信を開けませんでした。")
-			} else {
-				b.applyNativeAudio(n.stream)
-				if restore != nil {
-					n.stream.SetVolume(restore.volume)
-					n.stream.SetMuted(restore.muted)
-				}
-				n.startTarget = n.startAt
-				n.startMetricsAllowed = n.stream.PrepareStartWithHold(n.startAt, n.holdStartPicture)
-				if n.startMetricsAllowed {
-					n.startAt = 0
-				}
-				if n.pauseRequested {
-					n.stream.Pause()
-				}
-				n.status = ""
-				p.title = source.title
-				p.win.SetTitle(source.title + " ・ " + appName)
-			}
-			p.win.Invalidate()
-		})
-		if err != nil || ctx.Err() != nil {
-			return
-		}
-		_, _, description := plainDescription(source.watch.Video.Description)
-		mygo.RunOnMain(func() {
-			if active() && ctx.Err() == nil {
-				n.metadataCtx, n.metadataRoute, n.metadataWatch = ctx, route, source.watch
-				n.description = description
-				p.win.Invalidate()
-				b.fetchNativeTags(p, n)
-				b.fetchVisibleNativeComments(p, n)
-			}
-		})
-	}()
-}
-
-func newNativeAttempt(route screenRoute, at time.Duration, paused bool, cancel context.CancelFunc) *nativePlayer {
-	return &nativePlayer{
-		descriptionSource: route.target, cancel: cancel, loadingStream: true, status: "配信を準備しています…",
-		startAt: at, retryAt: at, pauseRequested: paused,
-		showComments: true, displayPending: true, commentNotice: "コメントを読み込んでいます…", tagNotice: "タグを読み込んでいます…",
-	}
-}
-
-func (n *nativePlayer) failStream(message string) {
-	traceNativeFailure58(message)
-	n.danmaku.StopVideo()
-	n.cancelStartMetrics()
-	n.danmaku.Prewarm.Reset()
-	n.scrub.Cancel()
-	if n.startAt > 0 {
-		n.retryAt = n.startAt
-	}
-	n.retryPaused = n.pauseRequested
-	if n.stream != nil {
-		n.retryPaused = n.stream.Paused()
-		n.pauseRequested = n.retryPaused
-		if at, ok := n.stream.ConfirmedPosition(); ok {
-			n.retryAt, n.handoffKnown = at, true
-		}
-	}
-	if n.relay != nil {
-		if reason := n.relay.lastFailure.Load(); reason != nil {
-			message += " 中継で記録した直近のエラーは「" + *reason + "」です。"
-		}
-		n.relay = nil
-	}
-	n.cancel()
-	if n.stream != nil {
-		n.stream.Close()
-		n.stream = nil
-	}
-	n.status = message + " 同じモードで再試行するか、公式 WebView で開き直してください。"
-}
-
-func nativeDecoderFailure(message string, err error) string {
-	var failure interface{ MediaFoundationCodes() (uint32, uint32) }
-	if errors.As(err, &failure) {
-		code, extended := failure.MediaFoundationCodes()
-		message += fmt.Sprintf(" (Media Foundation %d, 0x%08X)", code, extended)
-	}
-	return message
-}
-
-// A startup deadline only requests a view rebuild. The current player checks
-// it on that frame, after any visibility change, so an old deadline cannot
-// close a replacement stream.
-func (n *nativePlayer) startExpired(c *ui.Context) bool {
-	elapsed, hidden := c.WindowVisibleTime()
-	if n.startDeadline == 0 {
-		n.startDeadline = elapsed + nativeStartTimeout
-	}
-	if hidden {
-		return false
-	}
-	remaining := n.startDeadline - elapsed
-	if remaining <= 0 {
-		return true
-	}
-	c.After(remaining)
-	return false
-}
-
-func readPlaybackCookie(list func(mygo.CookieFilter) ([]mygo.Cookie, error), now time.Time) (*http.Cookie, error) {
-	// Query the app's own WebView2 profile, not an external browser.
-	values, err := list(mygo.CookieFilter{URL: home + "api/watch/v3/sm9", Name: "user_session"})
-	if err != nil {
-		return nil, errSignIn
-	}
-	for _, value := range values {
-		if value.Name != "user_session" || !value.Secure || value.Domain != ".nicovideo.jp" ||
-			(!value.Expires.IsZero() && !value.Expires.After(now)) {
-			continue
-		}
-		c := &http.Cookie{Name: value.Name, Value: value.Value, Secure: true, HttpOnly: true}
-		if c.Value != "" && c.Valid() == nil {
-			return c, nil
-		}
-	}
-	return nil, errSignIn
-}
 
 func (b *browser) drawPlayer(p *playerWindow, c *ui.Context) {
 	var screen playerScreen
@@ -303,6 +102,36 @@ func (b *browser) drawPlayerContent(p *playerWindow, c *ui.Context, screen playe
 		return
 	}
 	full := screen != nil && screen.IsFullScreen()
+	b.prepareNativeView(c, p, n, full)
+	w, h := c.Size()
+	ui.Column(c).Fill().Background(c.Theme().Surface).Children(func() {
+		b.drawNativeToolbar(c, p, n, screen, full, h)
+		n.checkDecoder(c)
+		if n.stream == nil {
+			ui.Column(c).Grow(1).FillWidth().Padding(20).Justify(ui.Center).Children(func() {
+				ui.Text(c, n.status).Role(ui.RoleStatus).Wrap()
+				if !n.loadingStream && ui.Button(c, "独自プレーヤーで再試行").Clicked() {
+					go mygo.RunOnMain(func() {
+						if b.ownsNative(p, n) {
+							route := routeFor(p.target)
+							b.loadNativePlayerQuality(p, route, n.quality, b.captureNativeQuality(n, route))
+						}
+					})
+				}
+			})
+			return
+		}
+
+		frame := b.sampleNativeFrame(p, n)
+		b.drawNativePicture(c, p, n, frame.current, w, h)
+		b.drawNativeTransport(c, n, frame, h)
+	})
+	b.finishNativeFrame(c, p, n, screen, full)
+}
+
+// Apply the current preferences and pending edits exactly once before
+// toolbar actions. A quality switch can restore a different playback rate.
+func (b *browser) prepareNativeView(c *ui.Context, p *playerWindow, n *nativePlayer, full bool) {
 	changed := full != (n.fullScreen != nil)
 	if changed {
 		if full {
@@ -318,176 +147,125 @@ func (b *browser) drawPlayerContent(p *playerWindow, c *ui.Context, screen playe
 		}
 		b.fetchVisibleNativeComments(p, n)
 	}
-	t := c.Theme()
-	w, h := c.Size()
 	b.applyPendingCommentNG(n)
 	if s := n.stream; n.restorePlaybackRate != 0 && s != nil && s.Ready() && !s.Preparing() && s.Err() == nil {
 		n.applyRestoredPlaybackRate()
 	}
-	ui.Column(c).Fill().Background(t.Surface).Children(func() {
-		if p.progressSaveNotice != "" {
-			ui.Text(c, p.progressSaveNotice).Wrap().Role(ui.RoleStatus)
-		}
-		ui.Scroll(c.Key("player-toolbar")).FillWidth().MaxHeight(h * 0.15).Shrink(0).Children(func() {
-			ui.Row(c).FillWidth().Padding(8, 12).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "独自プレーヤー（試験版）").Bold()
-				b.drawNativeQuality(c, p, n, b.switchNativeQuality)
-				n.drawPlaybackRate(c)
-				fullscreen := fullscreenButton(c, full).Disabled(screen == nil)
-				if playerToggleButton(c, fullscreen) {
-					screen.SetFullScreen(!full)
-					c.Invalidate()
-				}
-				if ui.Button(c, "操作キー").Checked(n.showKeys).Clicked() {
-					n.showKeys = !n.showKeys
-				}
-				if ui.Button(c, "公式 WebView で開く").Clicked() {
-					b.openPlayerMode(p.target, webPlayback)
-				}
-				if n.stream != nil && ui.Button(c, "弾幕を表示").Checked(n.showComments).Clicked() {
-					n.showComments = !n.showComments
-					n.danmaku.Prewarm.Reset()
-					b.nativeDisplay.Danmaku = "hide"
-					if n.showComments {
-						b.nativeDisplay.Danmaku = "show"
-						b.fetchVisibleNativeComments(p, n)
-					} else {
-						clear(n.danmaku.Layouts)
-					}
-					b.saveNativeDisplay()
-				}
-				if n.stream != nil && ui.Button(c, "コメント一覧").Bind(&n.commentButton).Checked(n.commentsVisible()).Clicked() {
-					b.toggleCommentPanel(p, n)
-				}
-				p.drawNativeSharing(c, n)
-				if n.loadingStream {
-					if playerToggleButton(c, playbackButton(c, !n.pauseRequested)) {
-						n.pauseRequested = !n.pauseRequested
-					}
-				}
-			})
-			if n.showKeys {
-				ui.Text(c, "Space: 再生・一時停止 / M: ミュート / F11: 全画面切替 / Esc: 全画面解除。フォーカス中のボタン・コメント一覧・メニュー・スライダーの操作を優先します。").Wrap()
+}
+
+func (b *browser) drawNativeToolbar(c *ui.Context, p *playerWindow, n *nativePlayer, screen playerScreen, full bool, h float32) {
+	if p.progressSaveNotice != "" {
+		ui.Text(c, p.progressSaveNotice).Wrap().Role(ui.RoleStatus)
+	}
+	ui.Scroll(c.Key("player-toolbar")).FillWidth().MaxHeight(h * 0.15).Shrink(0).Children(func() {
+		ui.Row(c).FillWidth().Padding(8, 12).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "独自プレーヤー（試験版）").Bold()
+			b.drawNativeQuality(c, p, n, b.switchNativeQuality)
+			n.drawPlaybackRate(c)
+			fullscreen := fullscreenButton(c, full).Disabled(screen == nil)
+			if playerToggleButton(c, fullscreen) {
+				screen.SetFullScreen(!full)
+				c.Invalidate()
 			}
-			if b.nativeDisplayNotice != "" {
-				ui.Text(c, b.nativeDisplayNotice).Role(ui.RoleStatus).Wrap()
+			if ui.Button(c, "操作キー").Checked(n.showKeys).Clicked() {
+				n.showKeys = !n.showKeys
 			}
-			if b.nativeQualityNotice != "" {
-				ui.Text(c, b.nativeQualityNotice).Role(ui.RoleStatus).Wrap()
+			if ui.Button(c, "公式 WebView で開く").Clicked() {
+				b.openPlayerMode(p.target, webPlayback)
+			}
+			if n.stream != nil && ui.Button(c, "弾幕を表示").Checked(n.showComments).Clicked() {
+				b.toggleNativeDanmaku(p, n)
+			}
+			if n.stream != nil && ui.Button(c, "コメント一覧").Bind(&n.commentButton).Checked(n.commentsVisible()).Clicked() {
+				b.toggleCommentPanel(p, n)
+			}
+			p.drawNativeSharing(c, n)
+			if n.loadingStream {
+				if playerToggleButton(c, playbackButton(c, !n.pauseRequested)) {
+					n.pauseRequested = !n.pauseRequested
+				}
 			}
 		})
-		if n.playbackRateNotice != "" {
-			ui.Text(c, n.playbackRateNotice).Role(ui.RoleStatus).Wrap()
+		if n.showKeys {
+			ui.Text(c, "Space: 再生・一時停止 / M: ミュート / F11: 全画面切替 / Esc: 全画面解除。フォーカス中のボタン・コメント一覧・メニュー・スライダーの操作を優先します。").Wrap()
 		}
-		s := n.stream
-		if s != nil {
-			switch decodeErr := s.Err(); {
-			case decodeErr != nil:
-				message := "Windows の動画再生機能で最初の映像を準備できませんでした。"
-				if s.Ready() && !s.Preparing() {
-					message = "Windows の動画再生機能で再生が止まりました。"
-				}
-				n.failStream(nativeDecoderFailure(message, decodeErr))
-			case (s.Preparing() || !s.Ready()) && n.startExpired(c):
-				if s.Ready() {
-					n.failStream("最初の映像を取得しましたが、表示が完了しませんでした。")
-				} else {
-					n.failStream("制限時間内に最初の映像を取得できませんでした。")
-				}
-			}
-			s = n.stream
+		if b.nativeDisplayNotice != "" {
+			ui.Text(c, b.nativeDisplayNotice).Role(ui.RoleStatus).Wrap()
 		}
-		if s == nil {
-			ui.Column(c).Grow(1).FillWidth().Padding(20).Justify(ui.Center).Children(func() {
-				ui.Text(c, n.status).Role(ui.RoleStatus).Wrap()
-				if !n.loadingStream && ui.Button(c, "独自プレーヤーで再試行").Clicked() {
-					go mygo.RunOnMain(func() {
-						if !b.closed && b.player == p && p.native == n {
-							route := routeFor(p.target)
-							b.loadNativePlayerQuality(p, route, n.quality, b.captureNativeQuality(n, route))
-						}
-					})
-				}
-			})
-			return
-		}
-		duration := s.Duration()
-		if s.Ready() && !s.Preparing() {
-			n.installComments(b.commentNG.blocked)
-			if n.startAt > 0 && duration > 0 {
-				n.seek(min(n.startAt, duration), "startup")
-				n.startAt = 0
-			}
-			if !n.recorded {
-				n.recorded = b.recordVideo(p, p.target, p.title)
-			}
-		}
-		current, confirmed := s.ConfirmedPosition()
-		if confirmed {
-			n.retryAt, n.handoffKnown = current, true
-		} else {
-			current = s.Position()
-		}
-		// Reuse the position already sampled for video and controls. The
-		// share button samples again only when it is activated.
-		n.sharePositionInvalid = !validPlayerShareTime(current.Seconds())
-		compact := w < 780
-		var body ui.Element
-		if compact {
-			body = ui.Column(c)
-		} else {
-			body = ui.Row(c)
-		}
-		body.FillWidth().Grow(1).MinHeight(0).Gap(8).Padding(0, 8).AlignItems(ui.Stretch).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
-				b.drawNativeVideoInfo(c, n, h, p.previousViewAt)
-				n.danmakuFPS = b.nativeDisplay.DanmakuFPS
-				drawNativeVideo(c, n, current, b.commentNG.blocked)
-			})
-			if !n.commentsVisible() {
-				return
-			}
-			panel := ui.Column(c).Bind(&n.commentPanel).Padding(6, 8).Gap(5).Border(1, t.Border).Radius(6).Background(t.Background)
-			if compact {
-				commentsHeight := h * 0.21
-				if h < 520 {
-					commentsHeight = h * 0.16
-				}
-				panel.Height(min(144, commentsHeight)).Shrink(0).FillWidth()
-			} else {
-				panel.Width(max(246, min(340, w*0.30))).FillHeight()
-			}
-			panel.Children(func() { b.drawNativeComments(c, n, current) })
-		})
-		ui.Scroll(c.Key("player-controls")).FillWidth().MaxHeight(h * 0.15).Shrink(0).Children(func() {
-			ui.Row(c).FillWidth().Padding(8, 12).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
-				if playerToggleButton(c, playbackButton(c, s.Playing())) {
-					n.togglePlayback()
-				}
-				if target, changed := n.drawNativeSeekSlider(c, current, duration, s.Preparing(), !b.nativeDisplay.HideHeatmap); changed {
-					n.seek(target, "slider-adjustment")
-				}
-				displayAt := current
-				if preview, ok := n.scrub.Preview(); ok {
-					displayAt = time.Duration(preview * float64(time.Second))
-				}
-				ui.Text(c, playback.FormatTime(displayAt)+" / "+playback.FormatDuration(duration))
-				volume := s.Volume() * 100
-				if ui.Slider(c, &volume, 0, 100).Step(1).Width(94).Label("音量").Tooltip("音量").Changed() {
-					b.nativeVolume = volume
-					s.SetVolume(volume / 100)
-					b.saveNativeAudio()
-				}
-				ui.Text(c, strconv.Itoa(int(volume+0.5))+"%").Width(c.Theme().Rem(3)).TextAlign(ui.End)
-				if playerToggleButton(c, muteButton(c, s.Muted())) {
-					b.toggleNativeMute(s)
-				}
-			})
-		})
-		if b.nativeAudioNotice != "" {
-			ui.Text(c, b.nativeAudioNotice).Role(ui.RoleStatus).Wrap()
+		if b.nativeQualityNotice != "" {
+			ui.Text(c, b.nativeQualityNotice).Role(ui.RoleStatus).Wrap()
 		}
 	})
+	if n.playbackRateNotice != "" {
+		ui.Text(c, n.playbackRateNotice).Role(ui.RoleStatus).Wrap()
+	}
+}
+
+func (b *browser) drawNativePicture(c *ui.Context, p *playerWindow, n *nativePlayer, current time.Duration, w, h float32) {
+	t := c.Theme()
+	compact := w < 780
+	var body ui.Element
+	if compact {
+		body = ui.Column(c)
+	} else {
+		body = ui.Row(c)
+	}
+	body.FillWidth().Grow(1).MinHeight(0).Gap(8).Padding(0, 8).AlignItems(ui.Stretch).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
+			b.drawNativeVideoInfo(c, n, h, p.previousViewAt)
+			n.danmakuFPS = b.nativeDisplay.DanmakuFPS
+			drawNativeVideo(c, n, current, b.commentNG.blocked)
+		})
+		if !n.commentsVisible() {
+			return
+		}
+		panel := ui.Column(c).Bind(&n.commentPanel).Padding(6, 8).Gap(5).Border(1, t.Border).Radius(6).Background(t.Background)
+		if compact {
+			commentsHeight := h * 0.21
+			if h < 520 {
+				commentsHeight = h * 0.16
+			}
+			panel.Height(min(144, commentsHeight)).Shrink(0).FillWidth()
+		} else {
+			panel.Width(max(246, min(340, w*0.30))).FillHeight()
+		}
+		panel.Children(func() { b.drawNativeComments(c, n, current) })
+	})
+}
+
+func (b *browser) drawNativeTransport(c *ui.Context, n *nativePlayer, frame nativeFrame, h float32) {
+	s, current, duration := frame.stream, frame.current, frame.duration
+	ui.Scroll(c.Key("player-controls")).FillWidth().MaxHeight(h * 0.15).Shrink(0).Children(func() {
+		ui.Row(c).FillWidth().Padding(8, 12).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
+			if playerToggleButton(c, playbackButton(c, s.Playing())) {
+				n.togglePlayback()
+			}
+			if target, changed := n.drawNativeSeekSlider(c, current, duration, s.Preparing(), !b.nativeDisplay.HideHeatmap); changed {
+				n.seek(target, "slider-adjustment")
+			}
+			displayAt := current
+			if preview, ok := n.scrub.Preview(); ok {
+				displayAt = time.Duration(preview * float64(time.Second))
+			}
+			ui.Text(c, playback.FormatTime(displayAt)+" / "+playback.FormatDuration(duration))
+			volume := s.Volume() * 100
+			if ui.Slider(c, &volume, 0, 100).Step(1).Width(94).Label("音量").Tooltip("音量").Changed() {
+				b.nativeVolume = volume
+				s.SetVolume(volume / 100)
+				b.saveNativeAudio()
+			}
+			ui.Text(c, strconv.Itoa(int(volume+0.5))+"%").Width(c.Theme().Rem(3)).TextAlign(ui.End)
+			if playerToggleButton(c, muteButton(c, s.Muted())) {
+				b.toggleNativeMute(s)
+			}
+		})
+	})
+	if b.nativeAudioNotice != "" {
+		ui.Text(c, b.nativeAudioNotice).Role(ui.RoleStatus).Wrap()
+	}
+}
+
+func (b *browser) finishNativeFrame(c *ui.Context, p *playerWindow, n *nativePlayer, screen playerScreen, full bool) {
 	// Drawing the video first synchronizes the engine's latest state. The
 	// final frame can then record completion even if no next frame is scheduled.
 	b.recordPlaybackProgress(p, c.Now(), false)

@@ -8,7 +8,7 @@ import (
 )
 
 func (b *browser) acceptsNativeMetadata(p *playerWindow, n *nativePlayer, tag bool, generation uint64) bool {
-	if b.closed || p == nil || b.player != p || p.native != n || n.metadataCtx == nil || n.metadataCtx.Err() != nil || routeFor(p.target).link != n.metadataRoute.link {
+	if !b.ownsNative(p, n) || n.metadataCtx == nil || n.metadataCtx.Err() != nil || routeFor(p.target).link != n.metadataRoute.link {
 		return false
 	}
 	if tag {

@@ -107,7 +107,7 @@ func (b *browser) drawNativeQuality(c *ui.Context, p *playerWindow, n *nativePla
 	names := []string{"自動", "通信量を抑える", "高画質"}
 	current := names[n.quality]
 	if ui.Select(c, &current, names).Label("配信画質").Tooltip("自動は利用可能な画質からHLSプレーヤーが選択します").Width(156).Disabled(n.loadingStream).Changed() &&
-		!b.closed && b.player == p && p.native == n {
+		b.ownsNative(p, n) {
 		if index := slices.Index(names, current); index >= 0 {
 			quality := delivery.Quality(index)
 			b.rememberNativeQuality(quality)
@@ -120,7 +120,7 @@ func (b *browser) switchNativeQuality(p *playerWindow, n *nativePlayer, quality 
 	route := routeFor(p.target)
 	state := b.captureNativeQuality(n, route)
 	go mygo.RunOnMain(func() {
-		if !b.closed && b.player == p && p.native == n {
+		if b.ownsNative(p, n) {
 			b.loadNativePlayerQuality(p, route, quality, state)
 		}
 	})

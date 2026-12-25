@@ -163,6 +163,32 @@ func playbackSessionEndpoint(u *url.URL, method string) bool {
 	return false
 }
 
+// The decoder only receives the local relay URL. The relay retains its
+// own delivery cookies for the lifetime of the playback context.
+type nativeOpening struct {
+	local, title string
+	relay        *hlsRelay
+	watch        watchData
+}
+
+func prepareNativeSource(ctx context.Context, id string, session *http.Cookie, quality delivery.Quality) (nativeOpening, error) {
+	request, cancel := context.WithTimeout(ctx, 25*time.Second)
+	source, err := nativeStreamQuality(request, id, session, quality)
+	cancel()
+	opened := nativeOpening{watch: source.watch, title: source.title}
+	if err != nil {
+		return opened, err
+	}
+	if err := ctx.Err(); err != nil {
+		return opened, err
+	}
+	opened.local, opened.relay, err = startHLS(ctx, source)
+	if err != nil {
+		return opened, errors.New("配信のローカル中継を開始できませんでした。")
+	}
+	return opened, nil
+}
+
 func nativeStream(ctx context.Context, id string, session *http.Cookie) (nativeSource, error) {
 	return nativeStreamQuality(ctx, id, session, delivery.Auto)
 }
