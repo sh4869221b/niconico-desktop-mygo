@@ -12,7 +12,7 @@ func TestSearchTagBatchForAuthenticatedAndGuestResults(t *testing.T) {
 	for _, auth := range []bool{false, true} {
 		for _, button := range []string{"検索", "タグ検索"} {
 			t.Run(button+map[bool]string{true: "/authenticated", false: "/guest"}[auth], func(t *testing.T) {
-				tagBackSynctest(t, func(t *testing.T) {
+				headlessSynctest(t, func(t *testing.T) {
 					batches, primary, sessionReads := 0, 0, 0
 					const term = "レッツゴー！陰陽師"
 					expectedTags := []string{"陰陽師", "レッツゴー！陰陽師", "公式", "音楽", "ゲーム", "3月6日投稿動画", "新・豪血寺一族", "ぷよぷよ禁止令", "重要ニコニコ文化財", "全てはここから始まった", "矢部野ピコ麻呂"}
@@ -107,7 +107,7 @@ func TestSearchTagBatchForAuthenticatedAndGuestResults(t *testing.T) {
 func TestAuthenticatedMissingTagsAndBatchTimeoutStayUnknown(t *testing.T) {
 	for _, button := range []string{"検索", "タグ検索"} {
 		t.Run(button, func(t *testing.T) {
-			tagBackSynctest(t, func(t *testing.T) {
+			headlessSynctest(t, func(t *testing.T) {
 				batches := 0
 				b, v, pump := newTagBackFixture(t, func(req *http.Request) (*http.Response, error) {
 					batches++

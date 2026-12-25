@@ -154,7 +154,7 @@ func TestThumbnailRejectsFailedAndOversizedResponses(t *testing.T) {
 }
 
 func TestThumbnailCancelledViewportJobsDoNotHideVisibleRows(t *testing.T) {
-	tagBackSynctest(t, func(t *testing.T) {
+	headlessSynctest(t, func(t *testing.T) {
 		var pngData bytes.Buffer
 		if err := png.Encode(&pngData, image.NewRGBA(image.Rect(0, 0, 640, 360))); err != nil {
 			t.Fatal(err)

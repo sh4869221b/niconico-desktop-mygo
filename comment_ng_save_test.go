@@ -5,16 +5,24 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 )
 
 func TestNGMenuDoesNotWaitForStorageAndCommitsEditsInOrder(t *testing.T) {
+	// Rendering the menu under -race can itself take longer than the
+	// production lock deadline. Keep the real file lock and UI, but let
+	// the test control how much time passes between user actions.
+	headlessSynctest(t, testNGMenuCommitOrder)
+}
+
+func testNGMenuCommitOrder(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "comment-ng.json")
 	author, other := commentAuthor{ID: "123"}, commentAuthor{ID: "456"}
 	b := &browser{commentNG: commentNG{path: path}}
-	receive := startNGSaveTest(t, b)
+	results, receive := startNGSaveTest(t, b)
 	external := commentNG{path: path}
 	if err := external.change(other, true); err != nil {
 		t.Fatal(err)
@@ -36,10 +44,13 @@ func TestNGMenuDoesNotWaitForStorageAndCommitsEditsInOrder(t *testing.T) {
 	view := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560)
 
 	unlock := holdLibraryTestLock(t, path)
+	defer unlock()
 	chooseFixtureNG(t, view, "Block this author")
+	synctest.Wait()
 	if !b.commentNGSaves.running || b.commentNG.blocked[author] || !view.HasText("NG設定を保存しています") {
 		t.Fatal("the menu did not return while the save was pending")
 	}
+	time.Sleep(100 * time.Millisecond)
 	view.Advance(100 * time.Millisecond)
 	if len(n.danmaku.Active) == 0 || b.commentNG.blocked[author] {
 		t.Fatal("overlay did not render the unchanged cues while the save was blocked")
@@ -56,6 +67,10 @@ func TestNGMenuDoesNotWaitForStorageAndCommitsEditsInOrder(t *testing.T) {
 	newPlayer := &nativePlayer{allComments: slices.Clone(n.allComments)}
 	newPlayer.applyCommentNG(nil)
 	b.player = &playerWindow{native: newPlayer}
+	synctest.Wait()
+	if len(results) != 0 {
+		t.Fatal("save completed while the file lock was held")
+	}
 	unlock()
 
 	receive()
@@ -73,6 +88,39 @@ func TestNGMenuDoesNotWaitForStorageAndCommitsEditsInOrder(t *testing.T) {
 	if !settings.HasText("ユーザーID 456") || settings.HasText("ユーザーID 123") {
 		t.Fatal("settings view did not use the committed NG state")
 	}
+}
+
+func TestNGSaveLockDeadlineCancelsCloseWithoutCommitting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "comment-ng.json")
+	headlessSynctest(t, func(t *testing.T) {
+		b := &browser{commentNG: commentNG{path: path}}
+		_, receive := startNGSaveTest(t, b)
+		unlock := holdLibraryTestLock(t, path)
+		defer unlock()
+		author := commentAuthor{ID: "123"}
+		start := time.Now()
+		b.submitCommentNGEdit(&b.settingsNG, commentNGEdit{author, true})
+		if b.requestCommentNGClose() {
+			t.Fatal("accepted edit must delay closing")
+		}
+		receive()
+		if elapsed := time.Since(start); elapsed != time.Second {
+			t.Fatalf("lock deadline changed: %v", elapsed)
+		}
+		if b.commentNGSaves.running || b.commentNGSaves.closing || b.saveCloseNotice == "" || b.commentNG.blocked[author] {
+			t.Fatal("a timed out edit committed or continued closing")
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("timed out edit touched the NG document: %v", err)
+		}
+		unlock()
+		b.submitCommentNGEdit(&b.settingsNG, commentNGEdit{author, true})
+		receive()
+		saved, err := loadCommentNG(path)
+		if err != nil || !saved.blocked[author] || !b.commentNG.blocked[author] || !b.requestCommentNGClose() {
+			t.Fatalf("retry did not commit after the lock was released: %v", err)
+		}
+	})
 }
 
 func TestAsyncNGSaveFailureLeavesRowsAndAllowsExplicitRetry(t *testing.T) {
@@ -93,7 +141,7 @@ func TestAsyncNGSaveFailureLeavesRowsAndAllowsExplicitRetry(t *testing.T) {
 	n.applyCommentNG(nil)
 	p := &playerWindow{native: n}
 	b := &browser{commentNG: commentNG{path: path}, player: p}
-	receive := startNGSaveTest(t, b)
+	_, receive := startNGSaveTest(t, b)
 	view := ui.NewTester(func(c *ui.Context) { b.drawPlayer(p, c) }, 960, 560)
 	chooseFixtureNG(t, view, "Block this author")
 	receive()
@@ -195,11 +243,11 @@ func TestAppSaveCloseKeepsWindowOpenAfterNGFailure(t *testing.T) {
 	}
 }
 
-func startNGSaveTest(t *testing.T, b *browser) func() {
+func startNGSaveTest(t *testing.T, b *browser) (<-chan func(), func()) {
 	t.Helper()
 	queue := make(chan func(), maxPendingCommentNGEdits)
 	b.startCommentNGSaves(func(fn func()) { queue <- fn })
-	return func() {
+	return queue, func() {
 		t.Helper()
 		select {
 		case fn := <-queue:

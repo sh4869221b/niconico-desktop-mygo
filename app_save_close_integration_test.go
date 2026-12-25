@@ -14,7 +14,7 @@ import (
 
 func TestAppSaveCloseSessionEndKeepsAudioWaitBounded(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "playback.json")
-	tagBackSynctest(t, func(t *testing.T) {
+	headlessSynctest(t, func(t *testing.T) {
 		b := &browser{nativeVolume: 40, playbackPath: path}
 		pump := startAudioSaveTest(b)
 		release := make(chan struct{})

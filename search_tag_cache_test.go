@@ -15,7 +15,7 @@ import (
 func TestSignedInSearchReusesPublicTagsAcrossQueries(t *testing.T) {
 	for _, overlap := range []int{0, 16, 24} {
 		t.Run(strconv.Itoa(overlap), func(t *testing.T) {
-			tagBackSynctest(t, func(t *testing.T) {
+			headlessSynctest(t, func(t *testing.T) {
 				const latency = 40 * time.Millisecond
 				b, view, pump := newTagBackFixture(t, nil)
 				var batches []int
@@ -112,7 +112,7 @@ func TestSignedInSearchReusesPublicTagsAcrossQueries(t *testing.T) {
 }
 
 func TestSignedInSearchDiscardsLatePublicTagsOnLoginChange(t *testing.T) {
-	tagBackSynctest(t, func(t *testing.T) {
+	headlessSynctest(t, func(t *testing.T) {
 		const latency = 40 * time.Millisecond
 		batches := 0
 		b, view, pump := newTagBackFixture(t, func(req *http.Request) (*http.Response, error) {

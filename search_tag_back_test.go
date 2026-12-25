@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"net/http"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -65,22 +64,13 @@ func clickTagBackFixture(t *testing.T, v *ui.Tester, label string, pump func()) 
 	pump()
 }
 
-func tagBackSynctest(t *testing.T, test func(*testing.T)) {
-	t.Helper()
-	// MyGo's raster workers are process-wide. Do not start persistent helpers
-	// inside the isolated clock used by these tests.
-	previous := runtime.GOMAXPROCS(1)
-	defer runtime.GOMAXPROCS(previous)
-	synctest.Test(t, test)
-}
-
 func TestCachedTagLookupRestartsAfterBack(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		stayOnSearch bool
 	}{{"already back", true}, {"left again", false}} {
 		t.Run(tc.name, func(t *testing.T) {
-			tagBackSynctest(t, func(t *testing.T) {
+			headlessSynctest(t, func(t *testing.T) {
 				calls := 0
 				firstCanceled := false
 				releaseLate := make(chan struct{})
@@ -169,7 +159,7 @@ func TestCachedTagLookupRestartsAfterBack(t *testing.T) {
 func TestCachedTagLookupDoesNotRetryTerminalResults(t *testing.T) {
 	for _, outcome := range []string{"timeout", "HTTP 503", "empty"} {
 		t.Run(outcome, func(t *testing.T) {
-			tagBackSynctest(t, func(t *testing.T) {
+			headlessSynctest(t, func(t *testing.T) {
 				calls := 0
 				b, v, pump := newTagBackFixture(t, func(req *http.Request) (*http.Response, error) {
 					calls++
@@ -202,7 +192,7 @@ func TestCachedTagLookupDoesNotRetryTerminalResults(t *testing.T) {
 }
 
 func TestCachedTagLookupDoesNotRetrySecondDeparture(t *testing.T) {
-	tagBackSynctest(t, func(t *testing.T) {
+	headlessSynctest(t, func(t *testing.T) {
 		calls := 0
 		b, v, pump := newTagBackFixture(t, func(req *http.Request) (*http.Response, error) {
 			calls++

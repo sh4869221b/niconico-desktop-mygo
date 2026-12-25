@@ -14,7 +14,7 @@ import (
 )
 
 func TestCollectionRefilterAndSearchTagsSurviveHistoryNavigation(t *testing.T) {
-	tagBackSynctest(t, func(t *testing.T) {
+	headlessSynctest(t, func(t *testing.T) {
 		b, view, pump := newTagBackFixture(t, nil)
 		b.catalog.session = func(string) (*http.Cookie, error) {
 			return &http.Cookie{Name: "user_session", Value: "synthetic", Secure: true}, nil
@@ -81,7 +81,7 @@ func TestCollectionRefilterAndSearchTagsSurviveHistoryNavigation(t *testing.T) {
 }
 
 func TestPublicCollectionNarrowingReusesOnlyTheCurrentCompleteScan(t *testing.T) {
-	tagBackSynctest(t, func(t *testing.T) {
+	headlessSynctest(t, func(t *testing.T) {
 		const latency = 20 * time.Millisecond
 		var pages []string
 		isPublic := true
@@ -203,7 +203,7 @@ func TestPublicCollectionDuplicateAndPrivateScansAreNeverReused(t *testing.T) {
 func TestPublicCollectionRefilterDistinguishesCompleteEmptyAndInterruptedScans(t *testing.T) {
 	for _, status := range []string{"complete empty", "incomplete", "canceled"} {
 		t.Run(status, func(t *testing.T) {
-			tagBackSynctest(t, func(t *testing.T) {
+			headlessSynctest(t, func(t *testing.T) {
 				var requests atomic.Int32
 				c := newCatalog(nil)
 				c.http.Transport = requestFunc(func(req *http.Request) (*http.Response, error) {
