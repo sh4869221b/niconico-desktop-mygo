@@ -326,5 +326,16 @@ try {
 } finally {
     Pop-Location
     $env:GOMAXPROCS, $env:CGO_ENABLED = $oldProcs, $oldCGO
-    if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force }
+    # On Windows on ARM the last x64 test EXE can still be locked just
+    # after exit. Retry only cleanup, never the comparison or its checks.
+    for ($retry = 0; (Test-Path -LiteralPath $tmp); $retry++) {
+        try {
+            Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction Stop
+            break
+        } catch [UnauthorizedAccessException], [IO.IOException] {
+            if ($retry -ge 5) { throw }
+            Write-Verbose "Retrying removal of the temporary comparison directory."
+            Start-Sleep -Milliseconds (100 -shl $retry)
+        }
+    }
 }
