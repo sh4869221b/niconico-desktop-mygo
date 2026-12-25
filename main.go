@@ -6,13 +6,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/delivery"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
-	"github.com/sh4869221b/niconico-desktop-mygo/internal/settingsfile"
 	"github.com/sh4869221b/niconico-mygo-shared/mygo"
 	"github.com/sh4869221b/niconico-mygo-shared/mygo/transfer"
 	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
@@ -461,170 +459,6 @@ func (b *browser) currentTitle() string {
 	return title
 }
 
-func persistLibraryEdits(path string, pendingEdits []func(*library) bool, edit func(*library) bool) (latest library, changed bool, err error) {
-	latest, changed, _, err = persistLibraryTransaction(path, pendingEdits, edit, libraryProgress{}, nil)
-	return latest, changed, err
-}
-
-func persistLibraryTransaction(path string, pendingEdits []func(*library) bool, edit func(*library) bool, progress libraryProgress, snapshot *libraryProgressSnapshot) (latest library, changed, unchangedSnapshot bool, err error) {
-	if len(pendingEdits) != 0 {
-		snapshot = nil
-	}
-	err = observeLibrary60("transaction", func() error {
-		return settingsfile.WithLock(path, func() error {
-			raw, err := readLibrary(path)
-			if err != nil {
-				return err
-			}
-			if snapshot != nil {
-				if snapshot.matches(progress, raw) {
-					unchangedSnapshot = true
-					return nil
-				}
-				*snapshot = libraryProgressSnapshot{}
-			}
-			latest, err = decodeLibrary(raw)
-			if err != nil {
-				return err
-			}
-			dirty := false
-			for _, pending := range pendingEdits {
-				dirty = pending(&latest) || dirty
-			}
-			changed = edit(&latest)
-			if dirty || changed {
-				return saveLibrary(path, latest)
-			}
-			if snapshot != nil && cap(raw) <= maxProgressSnapshotBytes && progress.recorded(latest.History) {
-				*snapshot = libraryProgressSnapshot{progress: progress, raw: raw}
-			}
-			return nil
-		})
-	})
-	return latest, changed, unchangedSnapshot, err
-}
-
-func (b *browser) changeLibrary(edit func(*library) bool) (changed, saved bool) {
-	defer b.forgetRemovedPlayerPreviousView()
-	defer b.invalidateLibraryLists()
-	if b.storeWarning != "" {
-		return edit(&b.data), false
-	}
-	latest, changed, err := persistLibraryEdits(b.libraryPath, b.pendingLibraryEdits, edit)
-	if err != nil {
-		changed = edit(&b.data)
-		if changed {
-			b.pendingLibraryEdits = append(b.pendingLibraryEdits, edit)
-		}
-		b.reportStatus("保存に失敗しました。次に登録や履歴を操作したときに再試行します。")
-		return changed, false
-	}
-	b.pendingLibraryEdits = nil
-	b.data = latest
-	return changed, true
-}
-
-func (b *browser) recordVideo(p *playerWindow, raw, title string) bool {
-	e, ok := makeEntry(raw, title)
-	if p == nil || b.player != p || !ok || e.Kind != "動画" {
-		return true
-	}
-	b.rememberPlayerPreviousView(p, e.URL)
-	if p.historyTarget != "" {
-		if saved, ok := makeEntry(p.historyTarget, title); ok && saved.URL == e.URL {
-			e = saved
-		} else {
-			p.historyTarget = ""
-		}
-	}
-	suppressHistory := p.historySuppressed[e.URL]
-	newVisit := p.historyVisitURL != e.URL
-	async := b.librarySaves != nil
-	visit := p.queuedHistoryVisit
-	if newVisit || visit == nil {
-		visit = new(time.Time)
-	}
-	canRecord := b.canRecordHistory
-	if async {
-		path := b.historySettingsPath
-		canRecord = func() bool { return canRecordAt(path) }
-	}
-	visitedAt := time.Now().UTC()
-	recording := false
-	var recordedAt time.Time
-	edit := func(data *library) bool {
-		recordedAt = time.Time{}
-		pinUpdated := data.fillPinTitle(e)
-		recording = !suppressHistory && canRecord()
-		if !recording {
-			return pinUpdated
-		}
-		next := e
-		next.LastViewedAt = visitedAt
-		i := slices.IndexFunc(data.History, func(x entry) bool { return x.URL == e.URL })
-		if async && !visit.IsZero() && (i < 0 || !data.History[i].LastViewedAt.Equal(*visit)) {
-			// A title event for an existing visit must not resurrect a removed
-			// entry or replace another process's newer visit.
-			return pinUpdated
-		}
-		if i >= 0 {
-			previous := data.History[i]
-			if async && visit.IsZero() && previous.LastViewedAt.After(visitedAt) {
-				return pinUpdated
-			}
-			next = copyHistoryProgress(next, previous)
-			if next.Title == next.URL {
-				next.Title = previous.Title
-			}
-			sameVisit := !newVisit
-			if async {
-				sameVisit = !visit.IsZero()
-			}
-			if !previous.LastViewedAt.IsZero() && (sameVisit || previous.LastViewedAt.After(visitedAt)) {
-				next.LastViewedAt = previous.LastViewedAt
-			}
-		}
-		recordedAt = next.LastViewedAt
-		if len(data.History) > 0 && data.History[0] == next {
-			return pinUpdated
-		}
-		data.History = putFirst(data.History, next, 100)
-		return true
-	}
-	if async {
-		request := librarySaveRequest{edit: edit, committed: func() {
-			if !recordedAt.IsZero() {
-				*visit = recordedAt
-			}
-		}}
-		accepted := b.submitLibrarySave(request)
-		if accepted && !suppressHistory {
-			if newVisit || p.queuedHistoryVisit == nil {
-				p.lastHistoryWrite = time.Time{}
-			}
-			p.historyVisitURL, p.queuedHistoryVisit = e.URL, visit
-		}
-		return accepted
-	}
-	b.changeLibrary(edit)
-	if recording {
-		if newVisit || p.historyVisitAt.IsZero() {
-			p.historyVisitAt, p.lastHistoryWrite = recordedAt, time.Time{}
-		}
-		p.historyVisitURL = e.URL
-	}
-	if b.win != nil {
-		b.win.Invalidate()
-	}
-	return true
-}
-
-func (b *browser) updatePinTitle(raw, title string) {
-	if e, ok := makeEntry(raw, title); ok && b.storeWarning == "" && (b.data.pinTitleUpdate(e) >= 0 || b.pendingPinAdds[e.URL] > 0 && e.Title != e.URL) {
-		b.mutateLibrary(func(data *library) bool { return data.fillPinTitle(e) }, nil)
-	}
-}
-
 func (b *browser) updateOfficialPinTitle() {
 	if b.loaded && b.officialTitleSource == b.source {
 		b.updatePinTitle(b.source, b.title)
@@ -635,61 +469,6 @@ func (b *browser) finishOfficialPage(raw string) {
 	b.source, b.loaded = raw, nicourl.ParseNavigation(raw) != nil
 	b.officialLoading = false
 	b.updateOfficialPinTitle()
-}
-
-func (b *browser) pinCurrent() {
-	e, ok := makeEntry(b.current(), b.currentTitle())
-	if !ok {
-		return
-	}
-	if b.storeWarning != "" {
-		b.reportStatus(b.storeWarning)
-		return
-	}
-	var added, renamed, duplicate bool
-	layoutRevision := b.layoutRevision
-	if b.mutateLibrary(func(data *library) bool {
-		added, renamed = false, false
-		duplicate = slices.ContainsFunc(data.Pins, func(item entry) bool { return item.URL == e.URL })
-		if duplicate {
-			renamed = data.fillPinTitle(e)
-			return renamed
-		}
-		if len(data.Pins) >= 500 {
-			return false
-		}
-		data.Pins = putFirst(data.Pins, e, 500)
-		added = true
-		return true
-	}, func(_, saved bool) {
-		if b.pendingPinAdds[e.URL] > 1 {
-			b.pendingPinAdds[e.URL]--
-		} else {
-			delete(b.pendingPinAdds, e.URL)
-		}
-		if added && b.layoutRevision == layoutRevision {
-			b.showLibrary = true
-		}
-		if !saved {
-			return
-		}
-		switch {
-		case renamed:
-			b.reportStatus("登録済みの仮の名前を更新しました。")
-		case duplicate:
-			b.reportStatus("登録済みです。")
-		case added:
-			b.reportStatus(e.Kind + "を登録しました。")
-		default:
-			b.reportStatus("登録は500件までです。登録済みタブから不要な項目を削除してください。")
-			b.history, b.showLibrary = false, true
-		}
-	}) && b.librarySaves != nil {
-		if b.pendingPinAdds == nil {
-			b.pendingPinAdds = make(map[string]int)
-		}
-		b.pendingPinAdds[e.URL]++
-	}
 }
 
 func (b *browser) copyCurrent() {
@@ -869,7 +648,7 @@ func (b *browser) toolbar(c *ui.Context) {
 			}
 			pin, canPin := makeEntry(b.current(), "")
 			pinLabel := "☆ 登録"
-			if canPin && slices.ContainsFunc(b.data.Pins, func(item entry) bool { return item.URL == pin.URL }) {
+			if canPin && b.data.hasPin(pin.URL) {
 				pinLabel = "★ 登録済み"
 			}
 			if ui.Button(c, pinLabel).Tooltip("表示中のページを登録").Disabled(!canPin).Clicked() {

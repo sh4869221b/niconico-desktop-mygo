@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/sh4869221b/niconico-mygo-shared/mygo"
@@ -133,5 +134,76 @@ func (b *browser) drawLibrarySaveStatus(c *ui.Context) {
 	if s.failed && ui.Button(c, "保存を再試行").Clicked() {
 		s.retry()
 		c.Invalidate()
+	}
+}
+
+func (b *browser) changeLibrary(edit func(*library) bool) (changed, saved bool) {
+	defer b.forgetRemovedPlayerPreviousView()
+	defer b.invalidateLibraryLists()
+	if b.storeWarning != "" {
+		return edit(&b.data), false
+	}
+	latest, changed, err := persistLibraryEdits(b.libraryPath, b.pendingLibraryEdits, edit)
+	if err != nil {
+		changed = edit(&b.data)
+		if changed {
+			b.pendingLibraryEdits = append(b.pendingLibraryEdits, edit)
+		}
+		b.reportStatus("保存に失敗しました。次に登録や履歴を操作したときに再試行します。")
+		return changed, false
+	}
+	b.pendingLibraryEdits = nil
+	b.data = latest
+	return changed, true
+}
+
+func (b *browser) updatePinTitle(raw, title string) {
+	if e, ok := makeEntry(raw, title); ok && b.storeWarning == "" && (b.data.pinTitleUpdate(e) >= 0 || b.pendingPinAdds[e.URL] > 0 && e.Title != e.URL) {
+		b.mutateLibrary(func(data *library) bool { return data.fillPinTitle(e) }, nil)
+	}
+}
+
+func (b *browser) pinCurrent() {
+	e, ok := makeEntry(b.current(), b.currentTitle())
+	if !ok {
+		return
+	}
+	if b.storeWarning != "" {
+		b.reportStatus(b.storeWarning)
+		return
+	}
+	var result pinResult
+	layoutRevision := b.layoutRevision
+	if b.mutateLibrary(func(data *library) bool {
+		result = data.addPin(e)
+		return result == pinAdded || result == pinRenamed
+	}, func(_, saved bool) {
+		if b.pendingPinAdds[e.URL] > 1 {
+			b.pendingPinAdds[e.URL]--
+		} else {
+			delete(b.pendingPinAdds, e.URL)
+		}
+		if result == pinAdded && b.layoutRevision == layoutRevision {
+			b.showLibrary = true
+		}
+		if !saved {
+			return
+		}
+		switch result {
+		case pinRenamed:
+			b.reportStatus("登録済みの仮の名前を更新しました。")
+		case pinDuplicate:
+			b.reportStatus("登録済みです。")
+		case pinAdded:
+			b.reportStatus(e.Kind + "を登録しました。")
+		case pinFull:
+			b.reportStatus(fmt.Sprintf("登録は%d件までです。登録済みタブから不要な項目を削除してください。", libraryPinLimit))
+			b.history, b.showLibrary = false, true
+		}
+	}) && b.librarySaves != nil {
+		if b.pendingPinAdds == nil {
+			b.pendingPinAdds = make(map[string]int)
+		}
+		b.pendingPinAdds[e.URL]++
 	}
 }

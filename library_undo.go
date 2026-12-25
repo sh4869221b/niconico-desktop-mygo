@@ -98,9 +98,9 @@ func (b *browser) undoLibraryRemoval() {
 	}
 	var full bool
 	if b.mutateLibrary(func(data *library) bool {
-		items, limit := &data.Pins, 500
+		items, limit := &data.Pins, libraryPinLimit
 		if u.history {
-			items, limit = &data.History, 100
+			items, limit = &data.History, libraryHistoryLimit
 		}
 		if slices.ContainsFunc(*items, func(x entry) bool { return x.URL == u.item.URL }) {
 			full = false
