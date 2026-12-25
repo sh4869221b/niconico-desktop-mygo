@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/delivery"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/settingsfile"
 	"github.com/sh4869221b/niconico-mygo-shared/mygo"
@@ -117,7 +118,7 @@ type browser struct {
 	nativeMuted                  bool
 	nativeAudioNotice            string
 	nativeAudioSaves             *nativeAudioSaver
-	nativeQuality                streamQuality
+	nativeQuality                delivery.Quality
 	nativeQualityNotice          string
 	nativeQualitySaves           *nativeQualitySaver
 

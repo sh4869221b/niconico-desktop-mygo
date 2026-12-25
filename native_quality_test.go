@@ -6,24 +6,26 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/delivery"
 )
 
 func TestQualityOnlyUsesAvailableTracks(t *testing.T) {
-	v := []mediaTrack{{ID: "high", IsAvailable: true, QualityLevel: 9}, {ID: "denied", QualityLevel: 99}, {ID: "low", IsAvailable: true, QualityLevel: 1}, {IsAvailable: true}, {ID: "low", IsAvailable: true, QualityLevel: 1}}
-	a := []mediaTrack{{ID: "a-high", IsAvailable: true, QualityLevel: 5}, {ID: "a-low", IsAvailable: true, QualityLevel: 1}}
+	v := []delivery.Track{{ID: "high", IsAvailable: true, QualityLevel: 9}, {ID: "denied", QualityLevel: 99}, {ID: "low", IsAvailable: true, QualityLevel: 1}, {IsAvailable: true}, {ID: "low", IsAvailable: true, QualityLevel: 1}}
+	a := []delivery.Track{{ID: "a-high", IsAvailable: true, QualityLevel: 5}, {ID: "a-low", IsAvailable: true, QualityLevel: 1}}
 	for _, tc := range []struct {
-		quality streamQuality
+		quality delivery.Quality
 		want    [][2]string
 	}{
-		{qualityEconomy, [][2]string{{"low", "a-low"}}},
-		{qualityHigh, [][2]string{{"high", "a-high"}}},
-		{qualityAuto, [][2]string{{"low", "a-low"}, {"low", "a-high"}, {"high", "a-low"}, {"high", "a-high"}}},
+		{delivery.Economy, [][2]string{{"low", "a-low"}}},
+		{delivery.High, [][2]string{{"high", "a-high"}}},
+		{delivery.Auto, [][2]string{{"low", "a-low"}, {"low", "a-high"}, {"high", "a-low"}, {"high", "a-high"}}},
 	} {
-		if got := qualityOutputs(v, a, tc.quality); !slices.Equal(got, tc.want) {
+		if got := delivery.Outputs(v, a, tc.quality); !slices.Equal(got, tc.want) {
 			t.Fatalf("quality %d: %v", tc.quality, got)
 		}
 	}
-	if qualityOutputs(nil, a, qualityAuto) != nil {
+	if delivery.Outputs(nil, a, delivery.Auto) != nil {
 		t.Fatal("accepted missing video tracks")
 	}
 }
@@ -33,8 +35,8 @@ func TestQualityAccessRequestUsesSelectedOutputs(t *testing.T) {
 	watch.Video.ID, watch.Video.Title = "sm9", "fixture"
 	watch.Client.WatchTrackID = "fixture-track"
 	watch.Media.Domand.AccessRightKey = "fixture-key"
-	watch.Media.Domand.Videos = []mediaTrack{{ID: "low", IsAvailable: true, QualityLevel: 1}, {ID: "high", IsAvailable: true, QualityLevel: 9}, {ID: "unavailable", QualityLevel: 99}}
-	watch.Media.Domand.Audios = []mediaTrack{{ID: "audio", IsAvailable: true, QualityLevel: 1}}
+	watch.Media.Domand.Videos = []delivery.Track{{ID: "low", IsAvailable: true, QualityLevel: 1}, {ID: "high", IsAvailable: true, QualityLevel: 9}, {ID: "unavailable", QualityLevel: 99}}
+	watch.Media.Domand.Audios = []delivery.Track{{ID: "audio", IsAvailable: true, QualityLevel: 1}}
 	body, _ := json.Marshal(map[string]any{"meta": map[string]int{"status": 200}, "data": watch})
 	var requested [][2]string
 	prior := http.DefaultTransport
@@ -55,11 +57,11 @@ func TestQualityAccessRequestUsesSelectedOutputs(t *testing.T) {
 		return response, nil
 	})
 	t.Cleanup(func() { http.DefaultTransport = prior })
-	for _, quality := range []streamQuality{qualityAuto, qualityEconomy, qualityHigh} {
+	for _, quality := range []delivery.Quality{delivery.Auto, delivery.Economy, delivery.High} {
 		if _, err := nativeStreamQuality(t.Context(), "sm9", nil, quality); err != nil {
 			t.Fatal(err)
 		}
-		if want := qualityOutputs(watch.Media.Domand.Videos, watch.Media.Domand.Audios, quality); !slices.Equal(requested, want) {
+		if want := delivery.Outputs(watch.Media.Domand.Videos, watch.Media.Domand.Audios, quality); !slices.Equal(requested, want) {
 			t.Fatalf("permission request ignored selected quality: %v", requested)
 		}
 	}

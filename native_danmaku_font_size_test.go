@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/delivery"
 	"github.com/sh4869221b/niconico-mygo-shared/danmaku"
 	"github.com/sh4869221b/niconico-mygo-shared/mygo/ui"
 )
@@ -38,7 +39,7 @@ func TestDanmakuFontSizePreferences(t *testing.T) {
 			t.Fatal(err)
 		}
 		prefs, err := loadPlayback(path)
-		if err != nil || int(prefs.DanmakuFontSize.effective()) != tc.want || prefs.Player != nativePlayback || prefs.streamQuality() != qualityHigh {
+		if err != nil || int(prefs.DanmakuFontSize.effective()) != tc.want || prefs.Player != nativePlayback || prefs.streamQuality() != delivery.High {
 			t.Errorf("%s: %+v, %v", data, prefs, err)
 		}
 	}
@@ -92,7 +93,7 @@ func TestDanmakuFontSizeFromSettings(t *testing.T) {
 		{Body: "future", VposMs: 3400, Commands: []string{"shita", "small"}},
 	})
 	follow := commentFollow{manual: true, positioned: true, lastRow: 1, lastAt: time.Second}
-	n := &nativePlayer{stream: stream, recorded: true, showComments: true, hideCommentPanel: true, comments: cues, quality: qualityHigh, follow: follow}
+	n := &nativePlayer{stream: stream, recorded: true, showComments: true, hideCommentPanel: true, comments: cues, quality: delivery.High, follow: follow}
 	p := &playerWindow{native: n}
 	b := &browser{index: -1, closed: true, player: p, playMode: nativePlayback, closeHelpAcknowledged: true,
 		nativeDisplay: nativeDisplayPreferences{Danmaku: "show", HideComments: true},
@@ -155,7 +156,7 @@ func TestDanmakuFontSizeFromSettings(t *testing.T) {
 		t.Fatal("confirmed size did not invalidate lane placement and both measurement caches")
 	}
 	view.Frame()
-	if !stream.Paused() || stream.Position() != current || n.stream != stream || n.quality != qualityHigh || n.follow != follow {
+	if !stream.Paused() || stream.Position() != current || n.stream != stream || n.quality != delivery.High || n.follow != follow {
 		t.Fatal("applying size disturbed playback or comment-list follow")
 	}
 	if len(d.Active) != len(original) || d.Active[0].Height <= original[0].Height || d.Active[1].Y <= original[1].Y ||
@@ -171,7 +172,7 @@ func TestDanmakuFontSizeFromSettings(t *testing.T) {
 		t.Fatalf("upcoming glyph still uses old measurement: %v vs %v", got, prepared)
 	}
 	prefs, err := loadPlayback(b.playbackPath)
-	if err != nil || prefs.DanmakuFontSize != 39 || prefs.Player != nativePlayback || prefs.streamQuality() != qualityHigh {
+	if err != nil || prefs.DanmakuFontSize != 39 || prefs.Player != nativePlayback || prefs.streamQuality() != delivery.High {
 		t.Fatalf("reloaded player settings: %+v, %v", prefs, err)
 	}
 	restarted := &browser{danmakuFontSize: prefs.DanmakuFontSize}
@@ -189,7 +190,7 @@ func TestDanmakuFontSizeFromSettings(t *testing.T) {
 	stream.Play()
 	click(resetLabel)
 	view.Frame()
-	if !stream.Playing() || n.stream != stream || n.quality != qualityHigh || n.follow != follow {
+	if !stream.Playing() || n.stream != stream || n.quality != delivery.High || n.follow != follow {
 		t.Fatal("reset disturbed playback or comment-list follow")
 	}
 	stream.Pause()

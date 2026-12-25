@@ -13,19 +13,14 @@ import (
 	"net/http"
 	"net/url"
 	"path"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/delivery"
 	"github.com/sh4869221b/niconico-mygo-shared/bounded"
 )
-
-func deliveryURL(u *url.URL) bool {
-	return u != nil && u.Scheme == "https" && (u.Host == deliveryHost || u.Host == "asset.domand.nicovideo.jp" && (path.Ext(u.Path) == ".cmfa" || path.Ext(u.Path) == ".cmfv")) && u.User == nil && u.Fragment == "" && u.Opaque == "" &&
-		strings.HasPrefix(u.Path, "/") && !strings.HasPrefix(u.Path, "//") && !strings.Contains(u.Path, "\\")
-}
 
 type hlsRelay struct {
 	server      *http.Server
@@ -39,7 +34,7 @@ type hlsRelay struct {
 
 func startHLS(ctx context.Context, source nativeSource) (string, *hlsRelay, error) {
 	u, err := url.Parse(source.playlist)
-	if err != nil || !deliveryURL(u) {
+	if err != nil || !delivery.Allowed(u) {
 		return "", nil, errors.New("invalid HLS address")
 	}
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -67,15 +62,7 @@ func (p *hlsRelay) playlistRouter() func(*url.URL) string {
 		// The MAC authorizes only URLs seen in the upstream playlist and expires
 		// when this playback closes. No credentials are passed to Media Foundation.
 		raw := u.String()
-		ext := path.Ext(u.Path)
-		if raw == p.playlist || strings.EqualFold(ext, ".m3u8") {
-			ext = ".m3u8"
-		}
-		switch ext {
-		case ".m3u8", ".mp4", ".m4s", ".ts", ".aac", ".cmfa", ".cmfv", ".key":
-		default:
-			ext = ".bin"
-		}
+		ext := delivery.Extension(u.Path, raw == p.playlist)
 		m.Reset()
 		data := []byte(raw)
 		m.Write(data)
@@ -89,25 +76,32 @@ func (p *hlsRelay) fail(w http.ResponseWriter, status int, reason string) {
 	w.WriteHeader(status)
 }
 
-func (p *hlsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+// Only resolve addresses previously issued by this relay. The upstream
+// request is built separately so local headers never become credentials.
+func (p *hlsRelay) authorizedTarget(r *http.Request) *url.URL {
 	if r.Host != p.host || (r.Method != http.MethodGet && r.Method != http.MethodHead) || r.URL.RawQuery != "" || len(r.URL.Path) > 16000 {
-		http.NotFound(w, r)
-		return
+		return nil
 	}
 	token, encoded, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSuffix(encoded, path.Ext(encoded)))
 	if !ok || err != nil {
-		http.NotFound(w, r)
-		return
+		return nil
 	}
 	m := hmac.New(sha256.New, p.key[:])
 	m.Write(raw)
 	if !hmac.Equal([]byte(token), []byte(base64.RawURLEncoding.EncodeToString(m.Sum(nil)))) {
-		http.NotFound(w, r)
-		return
+		return nil
 	}
 	target, err := url.Parse(string(raw))
-	if err != nil || !deliveryURL(target) {
+	if err != nil || !delivery.Allowed(target) {
+		return nil
+	}
+	return target
+}
+
+func (p *hlsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	target := p.authorizedTarget(r)
+	if target == nil {
 		http.NotFound(w, r)
 		return
 	}
@@ -119,12 +113,12 @@ func (p *hlsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	request.Header.Set("Origin", "https://"+watchHost)
 	request.Header.Set("Referer", home)
-	playlist := address == p.playlist || strings.EqualFold(path.Ext(target.Path), ".m3u8")
+	playlist := delivery.Extension(target.Path, address == p.playlist) == ".m3u8"
 	if v := r.Header.Get("Range"); v != "" && !playlist {
 		request.Header.Set("Range", v)
 	}
 	for _, c := range p.cookies {
-		if target.Host == deliveryHost && c.Name == "domand_bid" {
+		if target.Host == delivery.Host && c.Name == "domand_bid" {
 			request.AddCookie(c)
 		}
 	}
@@ -150,23 +144,7 @@ func (p *hlsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	if playlist || strings.Contains(strings.ToLower(res.Header.Get("Content-Type")), "mpegurl") {
-		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-		if r.Method == http.MethodHead {
-			return
-		}
-		const maxPlaylist = 2 << 20
-		body, err := bounded.Read(res.Body, res.ContentLength, maxPlaylist)
-		if err != nil || len(body) > maxPlaylist {
-			p.fail(w, http.StatusBadGateway, "プレイリストを読み取れませんでした")
-			return
-		}
-		modified, err := rewriteHLS(string(body), target, p.playlistRouter())
-		if err != nil {
-			p.fail(w, http.StatusBadGateway, "配信プレイリストの形式に対応していません")
-			return
-		}
-		w.Header().Set("Content-Length", strconv.Itoa(len(modified)))
-		io.WriteString(w, modified)
+		p.servePlaylist(w, r, res, target)
 		return
 	}
 	for _, k := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"} {
@@ -180,46 +158,22 @@ func (p *hlsRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-var hlsURI = regexp.MustCompile(`\bURI="([^"]+)"`)
-
-func rewriteHLS(body string, base *url.URL, route func(*url.URL) string) (string, error) {
-	if !strings.HasPrefix(body, "#EXTM3U") {
-		return "", errors.New("not an HLS playlist")
+func (p *hlsRelay) servePlaylist(w http.ResponseWriter, r *http.Request, res *http.Response, target *url.URL) {
+	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+	if r.Method == http.MethodHead {
+		return
 	}
-	lines := strings.Split(body, "\n")
-	resolve := func(ref string) (string, error) {
-		u, err := base.Parse(ref)
-		if err != nil || !deliveryURL(u) {
-			return "", errors.New("unsupported HLS playlist address")
-		}
-		return route(u), nil
+	const maxPlaylist = 2 << 20
+	body, err := bounded.Read(res.Body, res.ContentLength, maxPlaylist)
+	if err != nil || len(body) > maxPlaylist {
+		p.fail(w, http.StatusBadGateway, "プレイリストを読み取れませんでした")
+		return
 	}
-	for i, line := range lines {
-		line = strings.TrimSpace(line)
-		var err error
-		switch {
-		case strings.HasPrefix(line, "#EXT-X-DEFINE:") || strings.HasPrefix(line, "#EXT-X-CONTENT-STEERING:"):
-			return "", errors.New("unsupported HLS indirection")
-		case strings.HasPrefix(line, "#"):
-			if !strings.Contains(line, `URI="`) {
-				break
-			}
-			// URI attributes include alternate audio, init segments, and HLS keys.
-			line = hlsURI.ReplaceAllStringFunc(line, func(s string) string {
-				if err != nil {
-					return ""
-				}
-				var u string
-				u, err = resolve(s[5 : len(s)-1])
-				return "URI=\"" + u + "\""
-			})
-		case line != "":
-			line, err = resolve(line)
-		}
-		if err != nil {
-			return "", err
-		}
-		lines[i] = line
+	modified, err := delivery.RewritePlaylist(string(body), target, p.playlistRouter())
+	if err != nil {
+		p.fail(w, http.StatusBadGateway, "配信プレイリストの形式に対応していません")
+		return
 	}
-	return strings.Join(lines, "\n"), nil
+	w.Header().Set("Content-Length", strconv.Itoa(len(modified)))
+	io.WriteString(w, modified)
 }

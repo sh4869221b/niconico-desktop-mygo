@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/delivery"
 	"github.com/sh4869221b/niconico-mygo-shared/danmaku"
 	"github.com/sh4869221b/niconico-mygo-shared/density"
 	"github.com/sh4869221b/niconico-mygo-shared/mygo"
@@ -59,7 +60,7 @@ type nativePlayer struct {
 	tagNotice             string
 	selectedComment       int
 	focusCommentList      bool
-	quality               streamQuality
+	quality               delivery.Quality
 	qualityRestore        *nativeQualityState
 	playbackRate          float64 // Last accepted speed, also kept after a playback error.
 	restorePlaybackRate   float64 // Applied once the replacement stream is ready.
@@ -121,7 +122,7 @@ func (b *browser) loadNativePlayer(p *playerWindow, route screenRoute) {
 	b.loadNativePlayerQuality(p, route, b.nativeQuality, nil)
 }
 
-func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, quality streamQuality, restore *nativeQualityState) {
+func (b *browser) loadNativePlayerQuality(p *playerWindow, route screenRoute, quality delivery.Quality, restore *nativeQualityState) {
 	p.stopNative()
 	ctx, cancel := context.WithCancel(context.Background())
 	n := newNativeAttempt(route, route.startTime(), false, cancel)

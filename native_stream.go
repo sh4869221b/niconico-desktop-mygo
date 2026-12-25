@@ -14,18 +14,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sh4869221b/niconico-desktop-mygo/internal/delivery"
 	"github.com/sh4869221b/niconico-mygo-shared/bounded"
 	"github.com/sh4869221b/niconico-mygo-shared/comment"
 )
 
 const watchHost = "www.nicovideo.jp"
-const deliveryHost = "delivery.domand.nicovideo.jp"
 
-type mediaTrack struct {
-	ID           string
-	IsAvailable  bool
-	QualityLevel int
-}
 type watchData struct {
 	Video          struct{ ID, Title, Description string }
 	Owner, Channel publisherMetadata
@@ -33,7 +28,7 @@ type watchData struct {
 	Client         struct{ WatchTrackID string }
 	Media          struct {
 		Domand struct {
-			Videos, Audios []mediaTrack
+			Videos, Audios []delivery.Track
 			AccessRightKey string
 		}
 	}
@@ -176,10 +171,10 @@ func playbackSessionEndpoint(u *url.URL, method string) bool {
 }
 
 func nativeStream(ctx context.Context, id string, session *http.Cookie) (nativeSource, error) {
-	return nativeStreamQuality(ctx, id, session, qualityAuto)
+	return nativeStreamQuality(ctx, id, session, delivery.Auto)
 }
 
-func nativeStreamQuality(ctx context.Context, id string, session *http.Cookie, quality streamQuality) (nativeSource, error) {
+func nativeStreamQuality(ctx context.Context, id string, session *http.Cookie, quality delivery.Quality) (nativeSource, error) {
 	var result nativeSource
 	if !watchSegment.MatchString(id) {
 		return result, errors.New("無効な動画IDです")
@@ -196,7 +191,7 @@ func nativeStreamQuality(ctx context.Context, id string, session *http.Cookie, q
 		return result, fmt.Errorf("動画情報の取得に失敗しました。 %w", err)
 	}
 	m := w.Media.Domand
-	outputs := qualityOutputs(m.Videos, m.Audios, quality)
+	outputs := delivery.Outputs(m.Videos, m.Audios, quality)
 	if len(outputs) == 0 || m.AccessRightKey == "" || w.Client.WatchTrackID == "" {
 		return result, errors.New("独自プレーヤーで利用できる配信がありません")
 	}
@@ -207,7 +202,7 @@ func nativeStreamQuality(ctx context.Context, id string, session *http.Cookie, q
 		return result, fmt.Errorf("HLS 配信許可の取得に失敗しました。 %w", err)
 	}
 	u, err := url.Parse(stream.ContentURL)
-	if err != nil || !deliveryURL(u) || u.Host != deliveryHost {
+	if err != nil || !delivery.Allowed(u) || u.Host != delivery.Host {
 		return result, errors.New("未対応の配信アドレスです")
 	}
 	for _, c := range jar.Cookies(u) {
