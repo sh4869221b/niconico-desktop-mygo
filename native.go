@@ -474,9 +474,8 @@ func listSearchNotice(kind screenKind) string {
 }
 
 func searchSourceNotice(mode string) string {
-	if mode == "スナップショット検索" {
+	if mode == snapshotSearchMode {
 		return "スナップショット検索に切り替えました。選択した並び順を保持しています。検索インデックスの更新には時差があり、最新の結果と異なる場合があります。更新時刻は取得できません。"
 	}
 	return mode + "の結果です。結果の更新時刻は取得できません。最新の状況は公式ページでも確認できます。"
 }
-

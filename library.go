@@ -7,8 +7,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-
-	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 )
 
 const (
@@ -33,22 +31,8 @@ type library struct {
 	History []entry
 }
 
-type entryURL struct {
-	canonical, kind string
-	route           screenRoute
-}
-
-func classifyEntryURL(raw string) entryURL {
-	if r, ok := desktopWatchRoute(raw); ok {
-		return entryURL{canonical: raw, kind: "動画", route: r}
-	}
-	parsed := nicourl.ParseNavigation(raw)
-	link, kind := canonicalNavigation(parsed)
-	return entryURL{canonical: link, kind: kind, route: routeForNavigation(raw, parsed, link, kind)}
-}
-
 func makeEntry(raw, title string) (entry, bool) {
-	x := classifyEntryURL(raw)
+	x := resolveNavigation(raw)
 	if x.canonical == "" {
 		return entry{}, false
 	}
@@ -56,7 +40,7 @@ func makeEntry(raw, title string) (entry, bool) {
 	return e, true
 }
 
-func (x entryURL) identity() string {
+func (x navigationTarget) identity() string {
 	if x.route.officialBrowse {
 		// Preserve the conditions that require an official browse page.
 		return x.route.target
@@ -64,7 +48,7 @@ func (x entryURL) identity() string {
 	return x.canonical
 }
 
-func (x entryURL) makeEntry(title string) (entry, screenRoute) {
+func (x navigationTarget) makeEntry(title string) (entry, screenRoute) {
 	r, u := x.route, x.identity()
 	title = strings.TrimSpace(strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
@@ -109,13 +93,13 @@ func normalize(xs []entry, limit int, videosOnly bool) []entry {
 	seen := make(map[string]bool, min(len(xs), limit))
 	out := make([]entry, 0, min(len(xs), limit))
 	for _, original := range xs {
-		var x entryURL
+		var x navigationTarget
 		if original.Target != "" {
-			x = classifyEntryURL(original.Target)
+			x = resolveNavigation(original.Target)
 		}
 		// A persisted target must still identify the stored resource.
 		if x.canonical == "" || x.canonical != original.URL {
-			x = classifyEntryURL(original.URL)
+			x = resolveNavigation(original.URL)
 		}
 		if x.canonical == "" || videosOnly && x.kind != "動画" {
 			continue

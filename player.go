@@ -421,15 +421,6 @@ func (b *browser) queueWebNavigationProgress(p *playerWindow) bool {
 	return b.reportPlaybackProgressAcceptance(p, accepted)
 }
 
-func (r screenRoute) browsesInMain() bool {
-	return r.officialBrowse || r.kind != screenVideo && r.kind != screenOfficial
-}
-
-func (r screenRoute) isSearchPage() bool {
-	return r.kind == screenSearch || r.officialBrowse &&
-		(strings.HasPrefix(r.link, home+"search/") || strings.HasPrefix(r.link, home+"tag/"))
-}
-
 func (b *browser) browseFromPlayer(p *playerWindow, dest screenRoute, alreadyNavigated bool) bool {
 	if !dest.browsesInMain() {
 		return false

@@ -2,9 +2,7 @@ package main
 
 import (
 	"fmt"
-	"net/http"
 	"os"
-	"time"
 
 	"github.com/sh4869221b/niconico-desktop-mygo/internal/nicourl"
 	"github.com/sh4869221b/niconico-mygo-shared/mygo"
@@ -59,11 +57,8 @@ func (b *browser) start(initial string) {
 	b.startCommentNGSaves(mygo.RunOnMain)
 	b.startNativeQualitySaves(mygo.RunOnMain)
 	b.bindShutdown()
-	session := mygo.NewSession("niconico-desktop-mygo")
-	b.session = session
-	b.catalog = newCatalog(func(target string) (*http.Cookie, error) {
-		return readSessionCookie(session.Cookies.List, target, time.Now())
-	})
+	b.session = mygo.NewSession("niconico-desktop-mygo")
+	b.catalog = newSessionCatalog(b.session)
 	b.thumbnails = newThumbnails(func() {
 		if !b.closed {
 			b.win.Invalidate()
